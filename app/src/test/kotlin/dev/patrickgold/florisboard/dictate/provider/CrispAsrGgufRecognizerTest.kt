@@ -89,7 +89,7 @@ class CrispAsrGgufRecognizerTest {
 
     @Test
     fun `backend ids match the native enum and are unique`() {
-        assertEquals(listOf(0, 1, 2, 3, 4), CrispAsrBackend.entries.map { it.nativeId })
+        assertEquals(listOf(0, 1, 2, 3, 4, 5), CrispAsrBackend.entries.map { it.nativeId })
     }
 
     @Test

@@ -2,11 +2,11 @@
 set -euo pipefail
 # Builds the native CrispASR/ggml speech runtime (Qwen3-ASR, Granite Speech, Cohere Transcribe,
 # Moonshine streaming). CrispASR (MIT) and its ggml submodule (MIT), pinned for reproducibility.
-# License sources: https://github.com/CrispStrobe/CrispASR/blob/eb633d908120cc5f44b8af8cd4aeb1191f16bfd8/LICENSE
+# License sources: https://github.com/CrispStrobe/CrispASR/blob/328e046a018610c4ac0354b1cc0d6fe2a9694f8e/LICENSE
 # and ggml/LICENSE in that checkout. See NOTICE and app/src/main/assets/licenses/qwen-native.txt in this project.
 root=$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)
-revision=eb633d908120cc5f44b8af8cd4aeb1191f16bfd8
-ggml_revision=c36dab89b662838f0f5d4826c399198c0b90bbfc
+revision=328e046a018610c4ac0354b1cc0d6fe2a9694f8e
+ggml_revision=1c9bc9943061adb75142f0b1385f779c76379539
 source_dir=${CRISPASR_SOURCE:-"$root/build/qwen-native/source"}
 mode=${1:-android}
 if [[ "$mode" != android && "$mode" != host ]]; then echo 'usage: build-qwen-native.sh [android|host]' >&2; exit 2; fi

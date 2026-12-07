@@ -32,8 +32,11 @@ endif()
 add_subdirectory("${CRISPASR_SOURCE}/ggml" ggml)
 add_library(qwen-runtime STATIC qwen_adapter.cpp crispasr_engines.cpp
     "${CRISPASR_SOURCE}/src/qwen3_asr.cpp"
+    "${CRISPASR_SOURCE}/src/core/qwen3_ultra_sidecar.cpp"
     "${CRISPASR_SOURCE}/src/granite_speech.cpp"
     "${CRISPASR_SOURCE}/src/cohere.cpp"
+    "${CRISPASR_SOURCE}/src/cohere_v2.cpp"
+    "${CRISPASR_SOURCE}/src/align.cpp"
     "${CRISPASR_SOURCE}/src/moonshine_streaming.cpp"
     "${CRISPASR_SOURCE}/src/moonshine-tokenizer.cpp"
     "${CRISPASR_SOURCE}/src/core/gguf_loader.cpp"

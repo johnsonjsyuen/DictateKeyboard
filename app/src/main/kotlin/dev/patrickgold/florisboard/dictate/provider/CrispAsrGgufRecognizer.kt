@@ -14,6 +14,7 @@ enum class CrispAsrBackend(val nativeId: Int, val label: String) {
     MOONSHINE_STREAMING(3, "Moonshine"),
     /** Same runtime and prompt template as [GRANITE_SPEECH], asked for punctuated, truecased output. */
     GRANITE_SPEECH_4_1(4, "Granite Speech"),
+    COHERE_V2(5, "Cohere Transcribe 2"),
 }
 
 /** Native boundary kept injectable so handle ownership and UTF-8 can be tested without Android. */

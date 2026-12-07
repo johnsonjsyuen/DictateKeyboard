@@ -25,6 +25,7 @@ enum class Backend : int {
     MoonshineStreaming = 3,
     /** Granite Speech 4.1: same runtime and template as 4.0, asked for punctuated, truecased output. */
     GraniteSpeech41 = 4,
+    CohereV2 = 5,
 };
 
 /** Throws std::invalid_argument for bad input and std::runtime_error when loading fails. */

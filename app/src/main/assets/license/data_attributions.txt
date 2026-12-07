@@ -79,6 +79,10 @@ One-shot models — these transcribe after you stop speaking:
     GGUF conversions by cstr (CrispStrobe), Apache-2.0:
     https://huggingface.co/cstr/granite-speech-4.1-2b-GGUF
     https://huggingface.co/cstr/granite-speech-4.0-1b-GGUF
+  - Cohere Transcribe 2 and Nano (14 languages) — © Cohere Labs, Apache-2.0.
+    https://huggingface.co/CohereLabs/cohere-transcribe-2.0
+    https://huggingface.co/CohereLabs/cohere-transcribe-2.0-nano
+    GGUF conversions by cstr (CrispStrobe), Apache-2.0.
   - Cohere Transcribe 03-2026 (14 languages) — © Cohere Labs, Apache-2.0.
     https://huggingface.co/CohereLabs/cohere-transcribe-03-2026
     GGUF conversion by cstr (CrispStrobe), Apache-2.0: https://huggingface.co/cstr/cohere-transcribe-03-2026-GGUF

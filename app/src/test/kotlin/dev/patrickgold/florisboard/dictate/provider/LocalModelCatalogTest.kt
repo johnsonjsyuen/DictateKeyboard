@@ -66,7 +66,7 @@ class LocalModelCatalogTest {
             val files = names(spec)
             when (spec.kind) {
                 LocalModelKind.QWEN_GGUF, LocalModelKind.GRANITE_4_1_GGUF, LocalModelKind.COHERE_GGUF,
-                LocalModelKind.MOONSHINE_GGUF -> {
+                LocalModelKind.COHERE_V2_GGUF, LocalModelKind.MOONSHINE_GGUF -> {
                     assertTrue(LocalTranscriptionProvider.GGUF in files, "${spec.id} needs embedded model and tokenizer")
                     assertTrue(tokens !in files && encoder !in files && decoder !in files)
                     assertEquals(setOf("arm64-v8a"), spec.supportedAbis, "${spec.id}: the GGUF runtime is ARM64 only")
@@ -370,7 +370,17 @@ class LocalModelCatalogTest {
     }
 
     @Test
-    fun `only Canary and Cohere have to be told their language`() {
+    fun `both Transcribe 2 sizes use the native language detecting backend`() {
+        for (spec in listOf(LocalModelCatalog.COHERE_TRANSCRIBE_2, LocalModelCatalog.COHERE_TRANSCRIBE_2_NANO)) {
+            assertTrue(spec in LocalModelCatalog.all)
+            assertTrue(spec.detectsLanguage)
+            assertEquals(CrispAsrBackend.COHERE_V2, spec.kind.crispAsrBackend)
+            assertEquals(14, spec.languages.size)
+        }
+    }
+
+    @Test
+    fun `only Canary and original Cohere have to be told their language`() {
         val told = LocalModelCatalog.all.filter { !it.detectsLanguage }
         assertEquals(
             setOf(LocalModelCatalog.CANARY_180M_FLASH.id, LocalModelCatalog.COHERE_TRANSCRIBE.id),
