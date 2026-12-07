@@ -1,7 +1,7 @@
 // Host checks for the multi-backend engine layer, plus an optional real-model run:
 //   crispasr-smoke --self-test
 //   crispasr-smoke BACKEND MODEL.gguf AUDIO.f32 [language] [threads]
-// BACKEND is qwen3 | granite | granite-4.1 | cohere | moonshine-streaming; AUDIO is little-endian float32 mono 16 kHz.
+// BACKEND is qwen3 | granite | granite-4.1 | cohere | cohere-v2 | moonshine-streaming; AUDIO is little-endian float32 mono 16 kHz.
 #include "crispasr_engines.h"
 #include <chrono>
 #include <fstream>
@@ -23,11 +23,12 @@ int main(int argc, char** argv) {
     using dictate::Backend;
     try {
         if (argc == 2 && std::string(argv[1]) == "--self-test") {
-            for (int b = 0; b <= 4; ++b)
+            for (int b = 0; b <= static_cast<int>(Backend::CohereV2); ++b)
                 rejects([&] { dictate::load_engine(Backend(b), "/does/not/exist.gguf", 2); }, "Invalid path accepted");
-            const std::string fake = "/tmp/dictate-engine-test-" + std::to_string(getpid()) + ".bin";
+            const std::string fake = "dictate-engine-test-" + std::to_string(getpid()) + ".bin";
             { std::ofstream file(fake); file << "NOPE"; }
             rejects([&] { dictate::load_engine(Backend::Cohere, fake, 2); }, "Non-GGUF file accepted");
+            rejects([&] { dictate::load_engine(Backend::CohereV2, fake, 2); }, "Non-GGUF file accepted");
             rejects([&] { dictate::load_engine(Backend::GraniteSpeech, fake, 0); }, "Zero threads accepted");
             rejects([&] { dictate::load_engine(Backend(42), fake, 2); }, "Unknown backend accepted");
             std::remove(fake.c_str());
@@ -52,7 +53,7 @@ int main(int argc, char** argv) {
         if (argc < 4 || argc > 6) throw std::invalid_argument("usage: crispasr-smoke BACKEND MODEL.gguf AUDIO.f32 [language] [threads]");
         const std::map<std::string, Backend> names = {
             {"qwen3", Backend::Qwen3Asr}, {"granite", Backend::GraniteSpeech}, {"granite-4.1", Backend::GraniteSpeech41},
-            {"cohere", Backend::Cohere}, {"moonshine-streaming", Backend::MoonshineStreaming}};
+            {"cohere-v2", Backend::CohereV2}, {"cohere", Backend::Cohere}, {"moonshine-streaming", Backend::MoonshineStreaming}};
         auto backend = names.find(argv[1]);
         if (backend == names.end()) throw std::invalid_argument("Unknown backend name");
         std::ifstream file(argv[3], std::ios::binary | std::ios::ate);

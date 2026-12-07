@@ -61,6 +61,7 @@ enum class LocalModelKind {
 
     /** Cohere Transcribe GGUF: must be *told* its language, like Canary — it has no detection. */
     COHERE_GGUF,
+    COHERE_V2_GGUF,
 
     /** Moonshine v2 streaming-architecture GGUF (English), decoded one segment at a time here. */
     MOONSHINE_GGUF,
@@ -71,6 +72,7 @@ val LocalModelKind.crispAsrBackend: CrispAsrBackend?
     get() = when (this) {
         LocalModelKind.QWEN_GGUF -> CrispAsrBackend.QWEN3_ASR
         LocalModelKind.GRANITE_4_1_GGUF -> CrispAsrBackend.GRANITE_SPEECH_4_1
+        LocalModelKind.COHERE_V2_GGUF -> CrispAsrBackend.COHERE_V2
         LocalModelKind.COHERE_GGUF -> CrispAsrBackend.COHERE
         LocalModelKind.MOONSHINE_GGUF -> CrispAsrBackend.MOONSHINE_STREAMING
         else -> null
@@ -201,7 +203,7 @@ data class LocalModelSpec(
         get() = files.any { it.destName == LocalTranscriptionProvider.VAD }
 
     /**
-     * False for a model that has to be *told* which language it is hearing — Canary and Cohere
+     * False for a model that has to be *told* which language it is hearing — Canary and original Cohere
      * Transcribe, which is why they are kept out of [LocalModelCatalog.onboardingPicks].
      */
     val detectsLanguage: Boolean get() = kind != LocalModelKind.CANARY && kind != LocalModelKind.COHERE_GGUF
@@ -1005,6 +1007,46 @@ object LocalModelCatalog {
         ),
     )
 
+    val COHERE_TRANSCRIBE_2 = LocalModelSpec(
+        id = "cohere-transcribe-2.0",
+        displayName = "Cohere Transcribe 2",
+        languages = COHERE_TRANSCRIBE.languages,
+        punctuates = true,
+        credit = ModelCredit(
+            "Cohere Labs", "Apache-2.0", "https://huggingface.co/CohereLabs/cohere-transcribe-2.0",
+        ),
+        kind = LocalModelKind.COHERE_V2_GGUF,
+        supportedAbis = setOf("arm64-v8a"),
+        files = listOf(
+            LocalModelFile(
+                "https://huggingface.co/cstr/cohere-transcribe-2.0-GGUF/resolve/2965d8452a2b9f951439f66bc287ec469a4118af/cohere-transcribe-2-q4_k.gguf",
+                LocalTranscriptionProvider.GGUF, 1_251_917_792L,
+                "1d20179c4e6a1025b88be8b688e0fd3889064d81e78ba035c5dc9d1e1a722960",
+            ),
+            VAD_FILE,
+        ),
+    )
+
+    val COHERE_TRANSCRIBE_2_NANO = LocalModelSpec(
+        id = "cohere-transcribe-2.0-nano",
+        displayName = "Cohere Transcribe 2 Nano",
+        languages = COHERE_TRANSCRIBE.languages,
+        punctuates = true,
+        credit = ModelCredit(
+            "Cohere Labs", "Apache-2.0", "https://huggingface.co/CohereLabs/cohere-transcribe-2.0-nano",
+        ),
+        kind = LocalModelKind.COHERE_V2_GGUF,
+        supportedAbis = setOf("arm64-v8a"),
+        files = listOf(
+            LocalModelFile(
+                "https://huggingface.co/cstr/cohere-transcribe-2.0-nano-GGUF/resolve/9a191d6b52e9f34aeb69411cb801c0ec4931f857/cohere-transcribe-2-nano-q4_k.gguf",
+                LocalTranscriptionProvider.GGUF, 283_641_920L,
+                "8371a9b6f043166d2775094de78bf070f949959abb5739be247c5300b8deb3b6",
+            ),
+            VAD_FILE,
+        ),
+    )
+
     /**
      * ~190 MB. Moonshine v2 Streaming Medium (245M parameters, English, Open ASR average 6.65): a
      * streaming architecture, decoded here one VAD segment at a time like the other one-shot models.
@@ -1153,6 +1195,8 @@ object LocalModelCatalog {
         PARAKEET_TDT_V3,
         PARAKEET_UNIFIED_EN,
         GRANITE_SPEECH_4_1,
+        COHERE_TRANSCRIBE_2,
+        COHERE_TRANSCRIBE_2_NANO,
         COHERE_TRANSCRIBE,
         QWEN3_ASR_06B,
         QWEN3_ASR_Q4,

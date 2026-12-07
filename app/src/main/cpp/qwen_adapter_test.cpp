@@ -48,7 +48,7 @@ const char* qwen3_asr_token_text(qwen3_asr_context*, int id) {
 }
 }
 int main() {
-    std::string path = "/tmp/dictate-adapter-test-" + std::to_string(getpid()) + ".gguf";
+    std::string path = "dictate-adapter-test-" + std::to_string(getpid()) + ".gguf";
     try {
         { std::ofstream file(path); file << "GGUF"; }
         dictate::Qwen model(path, 2);

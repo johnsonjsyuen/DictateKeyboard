@@ -52,12 +52,14 @@ This is [johnsonjsyuen/DictateKeyboard](https://github.com/johnsonjsyuen/Dictate
 ### Models in this fork
 
 Each is downloaded separately from the APK. Model files and native runtime revisions are pinned
-(Hugging Face commits, CrispASR v0.8.43), and every file is verified by size and SHA-256 before
+(Hugging Face commits, CrispASR v0.8.57), and every file is verified by size and SHA-256 before
 installation. After that, transcription runs without a network connection.
 
 | Model | Download | Languages | Notes |
 |---|---|---|---|
-| Granite Speech 4.1 2B (IBM) | ~2.27 GB | en, fr, de, es, pt, ja | Highest English accuracy here (Open ASR avg 5.33); punctuated output. ARM64. |
+| Granite Speech 4.1 2B (IBM) | ~2.27 GB | en, fr, de, es, pt, ja | Open ASR avg 5.33, punctuated output. ARM64. |
+| Cohere Transcribe 2 (Q4_K) | ~1.25 GB | 14 | Verbatim text with automatic or manual language selection. ARM64. |
+| Cohere Transcribe 2 Nano (Q4_K) | ~284 MB | 14 | Same language options and output mode in a smaller model. ARM64. |
 | Cohere Transcribe | ~1.51 GB | 14 | Open ASR avg 5.42. Cannot detect the language: set your input language, or it assumes English. ARM64. |
 | Qwen3-ASR 1.7B (Q5_K / Q4_K) | ~1.74 / 1.49 GB | 30 | Detects the language itself; Q5_K is slightly more accurate. ARM64. |
 | Qwen3-ASR 0.6B (Q4_K) | ~0.63 GB | 30 | About a third of the 1.7B's compute. ARM64. |
@@ -122,6 +124,7 @@ Native host regression tests: `tools/test-qwen-native.sh`.
   `tools/test-qwen-native.sh MODEL.gguf AUDIO.f32` runs two transcriptions with the same loaded
   model. The JFK smoke test was validated on the build host.
 - **Any backend:** `build/qwen-native/host/crispasr-smoke BACKEND MODEL.gguf AUDIO.f32 [language]`.
+- For either Transcribe 2 size, use backend `cohere-v2`. Omit the language for detection or pass a code such as `en`.
 - **On a phone:** the Android ARM64 library is cross-compiled, so inference on a physical device is
   a separate acceptance check.
 

@@ -555,7 +555,7 @@ private object RecognizerCache {
         }
         val modelConfig = when (kind) {
             LocalModelKind.QWEN_GGUF, LocalModelKind.GRANITE_4_1_GGUF, LocalModelKind.COHERE_GGUF,
-            LocalModelKind.MOONSHINE_GGUF -> error("GGUF models are handled by the native CrispASR runtime")
+            LocalModelKind.COHERE_V2_GGUF, LocalModelKind.MOONSHINE_GGUF -> error("GGUF models are handled by the native CrispASR runtime")
             // NeMo Parakeet TDT (issue #154) and GigaAM (#255): encoder/decoder/joiner transducer.
             LocalModelKind.NEMO_TRANSDUCER -> OfflineModelConfig(
                 transducer = OfflineTransducerModelConfig(

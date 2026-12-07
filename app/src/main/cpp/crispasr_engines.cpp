@@ -2,6 +2,7 @@
 #include "qwen_adapter.h"
 
 #include "cohere.h"
+#include "cohere_v2.h"
 #include "core/greedy_decode.h"
 #include "core/ngram_loop_fix.h"
 #include "granite_speech.h"
@@ -163,6 +164,31 @@ private:
     bool punctuated_;
 };
 
+/** Both Transcribe 2 sizes use native language detection and verbatim output. */
+class CohereV2Engine final : public Engine {
+public:
+    CohereV2Engine(const std::string& path, int threads) {
+        auto params = cohere_v2_context_default_params();
+        params.n_threads = threads;
+        params.verbosity = 0;
+        params.use_gpu = false;
+        params.word_timestamps = false;
+        ctx_ = cohere_v2_init_from_file(path.c_str(), params);
+        if (!ctx_) throw std::runtime_error("Cohere Transcribe 2 GGUF loading failed");
+    }
+    ~CohereV2Engine() override { cohere_v2_free(ctx_); }
+
+    std::string decode(const float* samples, size_t count, const std::string& language) override {
+        const char* lang = !language.empty() && cohere_v2_is_supported_language(ctx_, language.c_str())
+            ? language.c_str() : "auto";
+        auto text = owned(cohere_v2_transcribe(ctx_, samples, int(count), lang), "Cohere Transcribe 2 failed");
+        return trimmed(text.get());
+    }
+
+private:
+    cohere_v2_context* ctx_ = nullptr;
+};
+
 /** Cohere Transcribe: encoder-decoder that must be told its language (it cannot detect one). */
 class CohereEngine final : public Engine {
 public:
@@ -267,6 +293,7 @@ std::unique_ptr<Engine> load_engine(Backend backend, const std::string& path, in
         case Backend::Qwen3Asr: engine = std::make_unique<QwenEngine>(path, threads); break;
         case Backend::GraniteSpeech: engine = std::make_unique<GraniteEngine>(path, threads, false); break;
         case Backend::GraniteSpeech41: engine = std::make_unique<GraniteEngine>(path, threads, true); break;
+        case Backend::CohereV2: engine = std::make_unique<CohereV2Engine>(path, threads); break;
         case Backend::Cohere: engine = std::make_unique<CohereEngine>(path, threads); break;
         case Backend::MoonshineStreaming: engine = std::make_unique<MoonshineStreamingEngine>(path, threads); break;
         default: throw std::invalid_argument("Unknown speech backend");
