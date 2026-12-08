@@ -1,6 +1,7 @@
 name: Main debug APK
 
 on:
+  workflow_dispatch:
   push:
     branches: [main]
   pull_request:
@@ -84,7 +85,7 @@ jobs:
 
   release:
     if: >-
-      (github.event_name == 'push' && github.ref == 'refs/heads/main') ||
+      ((github.event_name == 'push' || github.event_name == 'workflow_dispatch') && github.ref == 'refs/heads/main') ||
       (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository)
     needs: build
     runs-on: ubuntu-24.04
