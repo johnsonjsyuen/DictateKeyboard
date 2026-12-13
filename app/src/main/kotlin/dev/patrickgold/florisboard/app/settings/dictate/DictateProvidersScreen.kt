@@ -209,6 +209,9 @@ fun DictateProvidersScreen() = FlorisScreen {
             TranscriptionProviderPreference(
                 entries = ProviderListing.transcriptionChoices(accounts, activeTranscriptionId, isInstalled),
             )
+            if (activeTranscriptionId == ProviderRegistry.OPENROUTER.id) {
+                OpenRouterFallbackDelayTopLevelPreference()
+            }
             // When the active transcription provider runs single-call multimodal (#130), rewording happens
             // inside that one call, so the rewording provider here is currently unused — surfaced as a
             // trailing info "i" on this row (same pattern as the Punctuation/Style prompt info).
@@ -477,6 +480,7 @@ private fun TranscriptionProviderPreference(entries: List<Pair<String, String>>)
             ProviderRegistry.byId(sel)?.transcriptionApi == TranscriptionApi.LOCAL_ONDEVICE
         JetPrefAlertDialog(
             title = stringRes(R.string.dictate__providers_active_transcription),
+            scrollModifier = florisDialogScroll(),
             confirmLabel = stringRes(R.string.action__ok),
             dismissLabel = stringRes(R.string.action__cancel),
             onConfirm = {
@@ -489,32 +493,22 @@ private fun TranscriptionProviderPreference(entries: List<Pair<String, String>>)
             },
             onDismiss = { open = false },
         ) {
-            val scrollState = rememberScrollState()
-            val scrollbarColor = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.5f)
             Column {
-                Column(
-                    modifier = Modifier
-                        .heightIn(max = 320.dp)
-                        .persistentVerticalScrollbar(scrollState, scrollbarColor)
-                        .verticalScroll(scrollState)
-                        .padding(end = 6.dp),
-                ) {
-                    entries.forEach { (id, label) ->
-                        Row(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .clickable { sel = id },
-                            verticalAlignment = Alignment.CenterVertically,
-                        ) {
-                            RadioButton(selected = sel == id, onClick = { sel = id })
-                            Text(label, modifier = Modifier.padding(start = 8.dp))
-                        }
+                entries.forEach { (id, label) ->
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clickable { sel = id },
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        RadioButton(selected = sel == id, onClick = { sel = id })
+                        Text(label, modifier = Modifier.padding(start = 8.dp))
                     }
-                    AddProviderPickerRow(onClick = {
-                        open = false
-                        navController.navigate(Routes.Settings.DictateProvidersAdd)
-                    })
                 }
+                AddProviderPickerRow(onClick = {
+                    open = false
+                    navController.navigate(Routes.Settings.DictateProvidersAdd)
+                })
                 // Extra item at the bottom: offline fallback (only when the choice isn't already local).
                 if (!selectionIsLocal) {
                     HorizontalDivider(modifier = Modifier.padding(vertical = 4.dp))
@@ -544,17 +538,93 @@ private fun TranscriptionProviderPreference(entries: List<Pair<String, String>>)
     }
 }
 
+private val OPENROUTER_FALLBACK_DELAY_OPTIONS = listOf(0, 2, 4, 8)
+
+@Composable
+private fun OpenRouterFallbackDelayTopLevelPreference() {
+    val prefs by FlorisPreferenceStore
+    val scope = rememberCoroutineScope()
+    val fallbackEnabled by prefs.dictate.localFallbackEnabled.collectAsState()
+    val fallbackDelay by prefs.dictate.openRouterFallbackDelaySeconds.collectAsState()
+    var open by remember { mutableStateOf(false) }
+
+    Preference(
+        icon = Icons.Default.Timer,
+        modifier = Modifier.settingsSearchAnchor("dictate__openrouter_fallback_delay_title"),
+        title = stringRes(R.string.dictate__openrouter_fallback_delay_title),
+        summary = if (!fallbackEnabled) {
+            stringRes(R.string.dictate__openrouter_fallback_delay_disabled)
+        } else {
+            openRouterFallbackDelayLabel(fallbackDelay)
+        },
+        onClick = { open = true },
+    )
+
+    if (open) {
+        var sel by remember { mutableIntStateOf(if (fallbackEnabled) fallbackDelay else 0) }
+        JetPrefAlertDialog(
+            title = stringRes(R.string.dictate__openrouter_fallback_delay_title),
+            scrollModifier = florisDialogScroll(),
+            confirmLabel = stringRes(R.string.action__ok),
+            dismissLabel = stringRes(R.string.action__cancel),
+            onConfirm = {
+                scope.launch {
+                    prefs.dictate.openRouterFallbackDelaySeconds.set(sel)
+                    if (sel > 0 && !fallbackEnabled) {
+                        prefs.dictate.localFallbackEnabled.set(true)
+                    }
+                }
+                open = false
+            },
+            onDismiss = { open = false },
+        ) {
+            Column {
+                OPENROUTER_FALLBACK_DELAY_OPTIONS.forEach { option ->
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clickable { sel = option },
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        RadioButton(selected = sel == option, onClick = { sel = option })
+                        Text(openRouterFallbackDelayLabel(option), modifier = Modifier.padding(start = 8.dp))
+                    }
+                }
+            }
+        }
+    }
+}
+
 @Composable
 private fun OpenRouterFallbackDelayPreference(seconds: Int, onSelect: (Int) -> Unit) {
     var expanded by remember { mutableStateOf(false) }
-    Box {
-        Preference(
-            title = stringRes(R.string.dictate__openrouter_fallback_delay_title),
-            summary = openRouterFallbackDelayLabel(seconds),
-            onClick = { expanded = true },
-        )
+    Box(modifier = Modifier.fillMaxWidth()) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .clickable { expanded = true }
+                .padding(start = 12.dp, top = 8.dp, bottom = 8.dp, end = 4.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Column(modifier = Modifier.weight(1f)) {
+                Text(
+                    text = stringRes(R.string.dictate__openrouter_fallback_delay_title),
+                    style = MaterialTheme.typography.bodyLarge,
+                )
+                Text(
+                    text = openRouterFallbackDelayLabel(seconds),
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+            }
+            Icon(
+                imageVector = Icons.Default.ArrowDropDown,
+                contentDescription = null,
+                tint = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+        }
         DropdownMenu(expanded = expanded, onDismissRequest = { expanded = false }) {
-            listOf(0, 2, 4, 8).forEach { option ->
+            OPENROUTER_FALLBACK_DELAY_OPTIONS.forEach { option ->
                 DropdownMenuItem(
                     text = { Text(openRouterFallbackDelayLabel(option)) },
                     onClick = {

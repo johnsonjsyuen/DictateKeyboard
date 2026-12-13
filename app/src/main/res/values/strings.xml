@@ -2198,6 +2198,7 @@
     <string name="dictate__local_fallback_summary" comment="Explains the offline fallback toggle">When offline, transcribe on-device with the downloaded model after the provider fails</string>
     <string name="dictate__openrouter_fallback_delay_title">OpenRouter fallback delay</string>
     <string name="dictate__openrouter_fallback_delay_off">Off (failure only)</string>
+    <string name="dictate__openrouter_fallback_delay_disabled">Off (offline fallback disabled)</string>
     <string name="dictate__openrouter_fallback_delay_seconds">%1$d seconds</string>
 
     <!-- Dictate recording settings -->
