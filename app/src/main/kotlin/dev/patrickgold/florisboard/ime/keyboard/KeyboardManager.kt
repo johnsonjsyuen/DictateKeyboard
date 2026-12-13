@@ -736,7 +736,7 @@ class KeyboardManager(context: Context) : InputKeyEventReceiver {
      * question.
      */
     private fun endOfWord(): SuggestionCandidate? {
-        val candidate = nlpManager.getAutoCommitCandidate()
+        val candidate = nlpManager.getAutoCommitCandidate(editorInstance.activeContent.composingText)
         if (candidate != null) {
             commitAutoCorrection(candidate)
             lastTypedWord = null
@@ -839,7 +839,9 @@ class KeyboardManager(context: Context) : InputKeyEventReceiver {
             // itself — commitCompletion would treat the trailing token as something to replace. The
             // completion brings its own "=" when none was typed yet (issue #440).
             is MathSuggestionCandidate -> editorInstance.commitText(candidate.completion)
-            else -> editorInstance.commitCompletion(candidate)
+            // A tapped word replaces the whole word the cursor stands in; the correction a space applies
+            // does not, because a space typed inside a word is splitting it.
+            else -> editorInstance.commitCompletion(candidate, wholeWord = byUser)
         }
     }
 
@@ -2146,7 +2148,7 @@ class KeyboardManager(context: Context) : InputKeyEventReceiver {
             KeyCode.VIEW_SYMBOLS2 -> activeState.keyboardMode = KeyboardMode.SYMBOLS2
             else -> {
                 if (activeState.imeUiMode == ImeUiMode.MEDIA) {
-                    nlpManager.getAutoCommitCandidate()?.let { commitAutoCorrection(it) }
+                    nlpManager.getAutoCommitCandidate(editorInstance.activeContent.composingText)?.let { commitAutoCorrection(it) }
                     editorInstance.commitText(data.asString(isForDisplay = false))
                     return@batchEdit
                 }
