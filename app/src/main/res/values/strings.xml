@@ -1966,6 +1966,8 @@
     <string name="dictate__prompts_layout_panel_description">Open the prompts in their own panel via the magic-wand button.</string>
     <string name="dictate__prompts_layout_row_label">Always-on row</string>
     <string name="dictate__prompts_layout_row_description">Pin the prompts in an extra row above the keyboard.</string>
+    <string name="dictate__prompts_layout_manual_label">Prompt bar off</string>
+    <string name="dictate__prompts_layout_manual_description">Hide the prompt row and keep typing suggestions when selecting text. Open prompts with the magic-wand button.</string>
     <string name="dictate__status_idle" comment="Status shown on the Dictate panel when ready to record">Tap to dictate</string>
     <string name="dictate__status_recording" comment="Status shown while recording audio">Recording – tap to stop</string>
     <string name="dictate__status_transcribing" comment="Status shown while the audio is being transcribed">Transcribing…</string>
