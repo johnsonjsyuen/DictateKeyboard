@@ -1,0 +1,408 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Pi Code Mode Benchmark — Summary</title>
+<style>
+:root {
+  --ink: #132033;
+  --muted: #526277;
+  --line: #d6e0ea;
+  --bg: #f7f9fc;
+  --card: #ffffff;
+  --direct: #334eb4;
+  --mode: #047857;
+  --mode-bg: #e6f6f0;
+  --warn: #b45309;
+  --warn-bg: #fef3e7;
+  --neg: #b91c1c;
+  --neg-bg: #fdecec;
+  font: 15.5px/1.55 "Inter", "Segoe UI", system-ui, -apple-system, sans-serif;
+  color: var(--ink);
+  background: var(--bg);
+  font-variant-numeric: tabular-nums;
+}
+* { box-sizing: border-box; }
+body { margin: 0; padding: 2rem clamp(1rem, 4vw, 2.5rem) 3rem; }
+.wrap { max-width: 68rem; margin: 0 auto; }
+a { color: var(--direct); text-underline-offset: .18em; }
+header { margin-bottom: 1.75rem; }
+.eyebrow {
+  display: flex; justify-content: space-between; flex-wrap: wrap; gap: .5rem 1rem;
+  font-size: .85rem; color: var(--muted); text-transform: uppercase; letter-spacing: .04em; font-weight: 600;
+}
+h1 { font-size: clamp(1.9rem, 4.5vw, 2.7rem); line-height: 1.12; letter-spacing: -.03em; margin: .55rem 0 .6rem; }
+h2 { font-size: 1.25rem; letter-spacing: -.02em; margin: 0 0 .85rem; }
+h3 { font-size: 1rem; margin: 0 0 .45rem; }
+.lead { font-size: 1.08rem; color: #24354c; max-width: 66ch; margin: 0; }
+.kpis {
+  display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: .85rem;
+  margin: 1.5rem 0;
+}
+.kpi {
+  background: var(--card); border: 1px solid var(--line); border-radius: .65rem;
+  padding: .95rem 1.05rem;
+}
+.kpi .label { font-size: .8rem; color: var(--muted); font-weight: 600; text-transform: uppercase; letter-spacing: .03em; }
+.kpi .val { font-size: 1.65rem; font-weight: 750; letter-spacing: -.03em; margin: .2rem 0 .15rem; color: var(--ink); }
+.kpi .sub { font-size: .83rem; color: var(--muted); }
+.kpi.good .val { color: var(--mode); }
+.panel {
+  background: var(--card); border: 1px solid var(--line); border-radius: .75rem;
+  padding: 1.25rem 1.35rem; margin-bottom: 1.25rem;
+}
+.two-col { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 1rem; margin-bottom: 1.25rem; }
+.verdict { border-radius: .75rem; padding: 1.15rem 1.25rem; border: 1px solid var(--line); background: var(--card); }
+.verdict.win { border-top: 4px solid var(--mode); }
+.verdict.skip { border-top: 4px solid var(--warn); }
+.verdict ul { margin: .45rem 0 0; padding-left: 1.15rem; }
+.verdict li { margin: .38rem 0; font-size: .94rem; }
+.badge {
+  display: inline-block; font-size: .75rem; font-weight: 700; padding: .12rem .48rem;
+  border-radius: 999px; letter-spacing: .02em; vertical-align: middle;
+}
+.badge.good { background: var(--mode-bg); color: var(--mode); }
+.badge.bad { background: var(--neg-bg); color: var(--neg); }
+.badge.flat { background: #edf1f7; color: var(--muted); }
+.chart-legend { display: flex; gap: 1.25rem; font-size: .85rem; color: var(--muted); margin-bottom: .75rem; flex-wrap: wrap; }
+.swatch { display: inline-block; width: .75rem; height: .75rem; border-radius: 2px; vertical-align: -1px; margin-right: .35rem; }
+.chart { display: grid; gap: .6rem; }
+.chart-row {
+  display: grid; grid-template-columns: 13.5rem 1fr 1fr; gap: .75rem; align-items: center;
+  padding: .42rem 0; border-bottom: 1px solid #eef2f7; font-size: .88rem;
+}
+.chart-row:last-child { border-bottom: 0; }
+.chart-row .tname { font-weight: 600; color: var(--ink); }
+.chart-row .tmeta { display: block; font-size: .77rem; font-weight: 400; color: var(--muted); }
+.divbar {
+  display: grid; grid-template-columns: 1fr 1px 1fr; align-items: center; gap: 0;
+  height: 1.35rem; position: relative;
+}
+.divbar .axis { height: 100%; background: #b8c6d8; }
+.divbar .left { display: flex; justify-content: flex-end; align-items: center; padding-right: 4px; gap: 5px; }
+.divbar .right { display: flex; justify-content: flex-start; align-items: center; padding-left: 4px; gap: 5px; }
+.divbar .fill { height: .62rem; border-radius: 2px; min-width: 3px; }
+.divbar .fill.save { background: var(--mode); }
+.divbar .fill.cost { background: var(--neg); }
+.divbar .num { font-size: .78rem; font-weight: 650; white-space: nowrap; }
+.divbar .num.save { color: var(--mode); }
+.divbar .num.cost { color: var(--neg); }
+.chart-head {
+  display: grid; grid-template-columns: 13.5rem 1fr 1fr; gap: .75rem;
+  font-size: .78rem; font-weight: 700; color: var(--muted); text-transform: uppercase; letter-spacing: .03em;
+  padding-bottom: .4rem; border-bottom: 1px solid var(--line); margin-bottom: .25rem;
+}
+.chart-head span:not(:first-child) { text-align: center; }
+.scroll { overflow-x: auto; }
+table { width: 100%; border-collapse: collapse; font-size: .88rem; white-space: nowrap; }
+th, td { padding: .52rem .6rem; border-bottom: 1px solid #e7edf4; text-align: right; }
+th:first-child, td:first-child { text-align: left; }
+thead th { background: #f1f5fa; color: var(--muted); font-size: .78rem; text-transform: uppercase; letter-spacing: .03em; }
+tr.group td {
+  background: #f8fafd; font-weight: 700; font-size: .8rem; color: var(--muted);
+  text-transform: uppercase; letter-spacing: .04em; text-align: left; padding-top: .7rem;
+}
+tr.total td, tr.total th { font-weight: 700; background: #f3f7fc; border-top: 2px solid var(--line); }
+.delta-good { color: var(--mode); font-weight: 650; }
+.delta-bad { color: var(--neg); font-weight: 650; }
+.muted { color: var(--muted); font-size: .84rem; }
+footer {
+  margin-top: 1.25rem; font-size: .85rem; color: var(--muted);
+  display: flex; justify-content: space-between; flex-wrap: wrap; gap: .5rem 1.5rem;
+}
+@media (max-width: 52rem) {
+  .kpis { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .two-col { grid-template-columns: 1fr; }
+  .chart-head, .chart-row { grid-template-columns: 1fr; gap: .35rem; }
+  .chart-head { display: none; }
+}
+@media print {
+  body { background: #fff; padding: 0; }
+  .panel, .kpi, .verdict { break-inside: avoid; }
+}
+</style>
+</head>
+<body>
+<div class="wrap">
+  <header>
+    <div class="eyebrow">
+      <span>DictateKeyboard · Pi 1.10.0 Benchmark Summary</span>
+      <span>22 Pairs · 44 Runs · Dec 2026</span>
+    </div>
+    <h1>When does Pi code mode pay off?</h1>
+    <p class="lead">
+      Across <strong>7 real repository tasks (21 paired runs)</strong>, code mode was faster in <strong>17/21 pairs</strong> and lowered total estimated API spend by <strong>13.1%</strong> ($6.43 → $5.59). The advantage concentrates in multi-file edits and repo-wide work; small single-file tasks finish slightly faster but cost more due to uncached prompt overhead.
+    </p>
+  </header>
+
+  <section class="kpis" aria-label="Headline metrics across 21 repository pairs">
+    <div class="kpi good">
+      <div class="label">Faster with code mode</div>
+      <div class="val">17 / 21</div>
+      <div class="sub">repo pairs (7/9 Sol · 10/12 Astra)</div>
+    </div>
+    <div class="kpi good">
+      <div class="label">Fewer turns</div>
+      <div class="val">16 / 21</div>
+      <div class="sub">repo pairs (9/9 Sol · 7/12 Astra)</div>
+    </div>
+    <div class="kpi good">
+      <div class="label">Total est. API cost</div>
+      <div class="val">−13.1%</div>
+      <div class="sub">$6.43 direct → $5.59 code mode</div>
+    </div>
+    <div class="kpi">
+      <div class="label">Audit quality (blind scores)</div>
+      <div class="val">88 → 91</div>
+      <div class="sub">median, direct → code mode; one reviewer</div>
+    </div>
+  </section>
+
+  <section class="two-col" aria-label="Practical takeaway">
+    <div class="verdict win">
+      <h3>Largest gains: coordinated, multi-file work</h3>
+      <ul>
+        <li><strong>Large refactor (28 files):</strong> clearest win — <strong>−47.2%</strong> time, <strong>−32.8%</strong> cost, <strong>−32.0%</strong> tokens. Code mode was faster, used fewer tokens and cost less in all three pairs.</li>
+        <li><strong>Multi-file features:</strong> OpenRouter fallback (<strong>−31.9%</strong> time, <strong>−7.6%</strong> cost) and Prompt bar (<strong>−23.3%</strong> time, <strong>−7.9%</strong> cost).</li>
+        <li><strong>Repo-wide audit:</strong> <strong>−11.2%</strong> cost and higher blind quality (91 vs 88 median), though +5.6% median wall time.</li>
+      </ul>
+    </div>
+    <div class="verdict skip">
+      <h3>Small tasks were faster but costlier</h3>
+      <ul>
+        <li><strong>Single-file changes:</strong> Hello World (<strong>+59.5%</strong> cost), OkHttp version bump (<strong>+17.3%</strong>), and 1-line Glide fix (<strong>+15.2%</strong>) save 1–5 s at higher API cost.</li>
+        <li><strong>Isolated test writing:</strong> <strong>+46.4%</strong> cost and <strong>+46.9%</strong> tokens for a 6 s speed gain (33/33 vs 31/33 hidden mutations).</li>
+        <li><strong>Why:</strong> Code mode adds upfront uncached input; it needs multiple batched tool calls to amortize that overhead.</li>
+      </ul>
+    </div>
+  </section>
+
+  <section class="panel" aria-label="Time and cost change chart">
+    <h2>Code mode vs. Direct tools (% change by task)</h2>
+    <div class="chart-legend">
+      <span><i class="swatch" style="background:var(--mode)"></i>Left = Code mode lower (faster / cheaper)</span>
+      <span><i class="swatch" style="background:var(--neg)"></i>Right = Code mode higher (slower / costlier)</span>
+    </div>
+    <div class="chart-head">
+      <span>Task (ordered by cost saving)</span>
+      <span>Median Wall Time Δ</span>
+      <span>Total Est. Cost Δ</span>
+    </div>
+    <div class="chart">
+      <!-- Scale: max 60% = 78% of half-bar width -->
+      <div class="chart-row">
+        <div class="tname">Floating-button refactor<span class="tmeta">28 files · Astra · 3 pairs</span></div>
+        <div class="divbar"><div class="left"><span class="num save">−47.2%</span><div class="fill save" style="width:62%"></div></div><div class="axis"></div><div class="right"></div></div>
+        <div class="divbar"><div class="left"><span class="num save">−32.8%</span><div class="fill save" style="width:43%"></div></div><div class="axis"></div><div class="right"></div></div>
+      </div>
+      <div class="chart-row">
+        <div class="tname">Privacy &amp; security audit<span class="tmeta">Repo-wide · Astra · 3 pairs</span></div>
+        <div class="divbar"><div class="left"></div><div class="axis"></div><div class="right"><div class="fill cost" style="width:8%"></div><span class="num cost">+5.6%</span></div></div>
+        <div class="divbar"><div class="left"><span class="num save">−11.2%</span><div class="fill save" style="width:15%"></div></div><div class="axis"></div><div class="right"></div></div>
+      </div>
+      <div class="chart-row">
+        <div class="tname">Prompt bar feature<span class="tmeta">3 files · Sol · 3 pairs</span></div>
+        <div class="divbar"><div class="left"><span class="num save">−23.3%</span><div class="fill save" style="width:31%"></div></div><div class="axis"></div><div class="right"></div></div>
+        <div class="divbar"><div class="left"><span class="num save">−7.9%</span><div class="fill save" style="width:11%"></div></div><div class="axis"></div><div class="right"></div></div>
+      </div>
+      <div class="chart-row">
+        <div class="tname">OpenRouter fallback<span class="tmeta">Multi-file · Sol · 3 pairs</span></div>
+        <div class="divbar"><div class="left"><span class="num save">−31.9%</span><div class="fill save" style="width:42%"></div></div><div class="axis"></div><div class="right"></div></div>
+        <div class="divbar"><div class="left"><span class="num save">−7.6%</span><div class="fill save" style="width:10%"></div></div><div class="axis"></div><div class="right"></div></div>
+      </div>
+      <div class="chart-row">
+        <div class="tname">One-line glide fix<span class="tmeta">1 file · Astra · 3 pairs</span></div>
+        <div class="divbar"><div class="left"><span class="num save">−25.0%</span><div class="fill save" style="width:33%"></div></div><div class="axis"></div><div class="right"></div></div>
+        <div class="divbar"><div class="left"></div><div class="axis"></div><div class="right"><div class="fill cost" style="width:20%"></div><span class="num cost">+15.2%</span></div></div>
+      </div>
+      <div class="chart-row">
+        <div class="tname">OkHttp dependency bump<span class="tmeta">1 line · Sol · 3 pairs</span></div>
+        <div class="divbar"><div class="left"><span class="num save">−9.8%</span><div class="fill save" style="width:13%"></div></div><div class="axis"></div><div class="right"></div></div>
+        <div class="divbar"><div class="left"></div><div class="axis"></div><div class="right"><div class="fill cost" style="width:23%"></div><span class="num cost">+17.3%</span></div></div>
+      </div>
+      <div class="chart-row">
+        <div class="tname">Transcript regression tests<span class="tmeta">1 file · Astra · 3 pairs</span></div>
+        <div class="divbar"><div class="left"><span class="num save">−14.7%</span><div class="fill save" style="width:19%"></div></div><div class="axis"></div><div class="right"></div></div>
+        <div class="divbar"><div class="left"></div><div class="axis"></div><div class="right"><div class="fill cost" style="width:61%"></div><span class="num cost">+46.4%</span></div></div>
+      </div>
+      <div class="chart-row">
+        <div class="tname">Hello World pilot<span class="tmeta">1 file · Sol · 1 pair</span></div>
+        <div class="divbar"><div class="left"><span class="num save">−18.6%</span><div class="fill save" style="width:25%"></div></div><div class="axis"></div><div class="right"></div></div>
+        <div class="divbar"><div class="left"></div><div class="axis"></div><div class="right"><div class="fill cost" style="width:78%"></div><span class="num cost">+59.5%</span></div></div>
+      </div>
+    </div>
+  </section>
+
+  <section class="panel" aria-label="Full task table">
+    <h2>All benchmark results</h2>
+    <div class="scroll">
+      <table>
+        <thead>
+          <tr>
+            <th>Task</th>
+            <th>Scope</th>
+            <th>Median Time (D → CM)</th>
+            <th>Time Δ</th>
+            <th>Median Tokens (D → CM)</th>
+            <th>Turns</th>
+            <th>Est. Cost (D → CM)</th>
+            <th>Cost Δ</th>
+            <th>Validation</th>
+          </tr>
+        </thead>
+        <tbody>
+          <tr class="group"><td colspan="9">GPT-6.2 Sol · Low reasoning ($2 / $0.10 / $10 per 1M in / cached / out)</td></tr>
+          <tr>
+            <td>OkHttp update</td>
+            <td class="muted">1 line</td>
+            <td>11.0s → 10.0s</td>
+            <td class="delta-good">−9.8%</td>
+            <td>8.7k → 6.9k</td>
+            <td>4 → 3</td>
+            <td>$0.031 → $0.036</td>
+            <td class="delta-bad">+17.3%</td>
+            <td>6/6 exact · 10/10 tests</td>
+          </tr>
+          <tr>
+            <td>Prompt bar feature</td>
+            <td class="muted">3 files</td>
+            <td>31.3s → 24.0s</td>
+            <td class="delta-good">−23.3%</td>
+            <td>91.1k → 49.0k</td>
+            <td>11 → 6</td>
+            <td>$0.156 → $0.143</td>
+            <td class="delta-good">−7.9%</td>
+            <td>6/6 patches · 6 JVM checks per patch</td>
+          </tr>
+          <tr>
+            <td>OpenRouter fallback</td>
+            <td class="muted">Multi-file</td>
+            <td>155.9s → 106.3s</td>
+            <td class="delta-good">−31.9%</td>
+            <td>263.4k → 177.4k</td>
+            <td>18 → 13</td>
+            <td>$0.398 → $0.367</td>
+            <td class="delta-good">−7.6%</td>
+            <td>6/6 built · 8 tests per patch</td>
+          </tr>
+          <tr class="total">
+            <td>Sol repo subtotal (9 pairs)</td>
+            <td></td>
+            <td>Faster 7/9 pairs</td>
+            <td></td>
+            <td>Lower 7/9 pairs</td>
+            <td>9/9 fewer</td>
+            <td>$0.584 → $0.547</td>
+            <td class="delta-good">−6.4%</td>
+            <td>18/18 runs passed</td>
+          </tr>
+
+          <tr class="group"><td colspan="9">GPT-6.3 Astra · Medium reasoning ($8 / $0.40 / $40 per 1M in / cached / out)</td></tr>
+          <tr>
+            <td>One-line glide fix</td>
+            <td class="muted">1 line</td>
+            <td>18.9s → 14.2s</td>
+            <td class="delta-good">−25.0%</td>
+            <td>10.2k → 10.8k</td>
+            <td>5 → 4</td>
+            <td>$0.121 → $0.139</td>
+            <td class="delta-bad">+15.2%</td>
+            <td>6/6 exact · 40/40 tests</td>
+          </tr>
+          <tr>
+            <td>Transcript tests</td>
+            <td class="muted">1 file</td>
+            <td>40.8s → 34.8s</td>
+            <td class="delta-good">−14.7%</td>
+            <td>21.2k → 31.2k</td>
+            <td>5 → 5</td>
+            <td>$0.325 → $0.476</td>
+            <td class="delta-bad">+46.4%</td>
+            <td>Mutants: 31 → 33 / 33</td>
+          </tr>
+          <tr>
+            <td>Floating-button refactor</td>
+            <td class="muted">28 files</td>
+            <td>173.7s → 91.8s</td>
+            <td class="delta-good">−47.2%</td>
+            <td>214.3k → 145.8k</td>
+            <td>17 → 11</td>
+            <td>$1.702 → $1.143</td>
+            <td class="delta-good">−32.8%</td>
+            <td>6/6 built · 9/9 checks</td>
+          </tr>
+          <tr>
+            <td>Privacy &amp; security audit</td>
+            <td class="muted">Repo-wide</td>
+            <td>247.3s → 261.2s</td>
+            <td class="delta-bad">+5.6%</td>
+            <td>675.5k → 602.6k</td>
+            <td>17 → 17</td>
+            <td>$3.702 → $3.287</td>
+            <td class="delta-good">−11.2%</td>
+            <td>Blind score: 88 → 91</td>
+          </tr>
+          <tr class="total">
+            <td>Astra subtotal (12 pairs)</td>
+            <td></td>
+            <td>Faster 10/12 pairs</td>
+            <td></td>
+            <td>Lower 5/12 pairs</td>
+            <td>7/12 fewer</td>
+            <td>$5.851 → $5.046</td>
+            <td class="delta-good">−13.7%</td>
+            <td>All passed / ranked</td>
+          </tr>
+
+          <tr class="group"><td colspan="9">Overall &amp; Pilot</td></tr>
+          <tr class="total">
+            <td>All 7 repo tasks (21 pairs)</td>
+            <td></td>
+            <td>Faster 17/21 pairs</td>
+            <td></td>
+            <td>Lower 12/21 pairs</td>
+            <td>16/21 fewer</td>
+            <td>$6.435 → $5.593</td>
+            <td class="delta-good">−13.1%</td>
+            <td>Checks varied by task</td>
+          </tr>
+          <tr>
+            <td class="muted">Hello World pilot (1 pair, Sol)</td>
+            <td class="muted">Empty dir</td>
+            <td class="muted">8.8s → 7.2s</td>
+            <td class="delta-good">−18.6%</td>
+            <td class="muted">4.2k → 3.9k</td>
+            <td class="muted">3 → 2</td>
+            <td class="muted">$0.006 → $0.009</td>
+            <td class="delta-bad">+59.5%</td>
+            <td class="muted">2/2 · 3/3 checks</td>
+          </tr>
+        </tbody>
+      </table>
+    </div>
+    <p class="muted" style="margin:.8rem 0 0">
+      Times and tokens are medians per run (3 runs per setup for every repo task; 1 for the pilot). Costs sum all runs per setup at published standard API rates (runs used Codex auth; external validation and judging excluded).
+    </p>
+  </section>
+
+  <section class="panel" aria-label="Method and outputs">
+    <h2>Method, caveats &amp; resulting PRs</h2>
+    <p style="margin:.2rem 0 .65rem; font-size:.93rem">
+      Each pair ran Pi 1.10.0 in fresh, isolated clones with alternating execution order (Direct first, Code mode first, Direct first) and identical prompts, changing only the tool allowlist. Historical replays stripped subsequent Git history so Pi could not read the original commits. Three pairs per task is a descriptive sample, with provider caching and machine load not fully controlled. Patch validation used task-specific source, compilation, unit or mutation checks; no on-device UI testing was performed. Audit scores reflect one blinded reviewer and are not functional test results.
+    </p>
+    <p style="margin:0; font-size:.93rem">
+      <strong>PRs raised from benchmark outputs:</strong>
+      <a href="https://github.com/johnsonjsyuen/DictateKeyboard/pull/22">PR #22 (Prompt bar off)</a> ·
+      <a href="https://github.com/johnsonjsyuen/DictateKeyboard/pull/23">PR #23 (OpenRouter fallback delay)</a> ·
+      <a href="https://github.com/johnsonjsyuen/DictateKeyboard/pull/25">PR #25 (TranscriptJoinTest edge cases)</a>
+    </p>
+  </section>
+
+  <footer>
+    <span>This summary omits raw trials and private audit reports.</span>
+    <span>See the <a href="README.md">benchmark methodology</a></span>
+  </footer>
+</div>
+</body>
+</html>
