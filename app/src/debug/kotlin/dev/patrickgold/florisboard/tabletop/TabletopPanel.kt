@@ -22,23 +22,29 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.nativeCanvas
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.height
 import androidx.compose.ui.unit.sp
+import androidx.compose.ui.unit.width
 import androidx.core.content.FileProvider
 import dev.patrickgold.florisboard.editorInstance
 import dev.patrickgold.florisboard.ime.ImeUiMode
 import dev.patrickgold.florisboard.ime.editor.FlorisEditorInfo
 import dev.patrickgold.florisboard.ime.editor.InputAttributes
 import dev.patrickgold.florisboard.ime.keyboard.FlorisImeSizing
+import dev.patrickgold.florisboard.ime.window.LocalWindowController
 import dev.patrickgold.florisboard.keyboardManager
 import kotlinx.coroutines.delay
 import java.io.File
+import kotlin.math.roundToInt
 
 internal const val SHARE_TTL_MS = 15 * 60 * 1000L
 
@@ -51,6 +57,7 @@ fun stopTabletopSession() {
 }
 
 private val Ink = Color(0xff101820)
+private val Scrim = Color(0x99101820)
 private val Mint = Color(0xff7ce8ca)
 private val Coral = Color(0xffff9787)
 
@@ -84,11 +91,18 @@ fun TabletopEntry() {
 @Composable
 fun TabletopPanel() {
     val context = LocalContext.current
+    val windowController = LocalWindowController.current
     val keyboard by context.keyboardManager()
     val editor by context.editorInstance()
     val info by editor.activeInfoFlow.collectAsState()
     val state by keyboard.activeState.collectAsState()
+    val rootInsets by windowController.activeRootInsets.collectAsState()
     val lock = remember { context.getSystemService(KeyguardManager::class.java) }
+    val panelHeight = computeTabletopPanelHeightDp(
+        rootWidthDp = rootInsets.boundsDp.width.value,
+        rootHeightDp = rootInsets.boundsDp.height.value,
+        defaultPanelHeightDp = FlorisImeSizing.panelUiHeight().value,
+    ).dp
     fun exit() {
         stopTabletopSession()
         keyboard.activeState.imeUiMode = ImeUiMode.TEXT
@@ -102,18 +116,29 @@ fun TabletopPanel() {
         onDispose { context.unregisterReceiver(receiver) }
     }
 
-    Column(Modifier.fillMaxWidth().height(FlorisImeSizing.panelUiHeight()).background(Ink),
-        horizontalAlignment = Alignment.CenterHorizontally) {
+    Box(Modifier.fillMaxWidth().height(panelHeight).background(Ink)) {
         if (!info.permitsCamera() || state.isIncognitoMode || lock.isKeyguardLocked) {
-            Action("Camera unavailable here · Back to keys", onClick = ::exit)
+            Column(
+                Modifier.fillMaxSize().safeDrawingPadding(),
+                horizontalAlignment = Alignment.CenterHorizontally,
+                verticalArrangement = Arrangement.Center,
+            ) {
+                Action("Camera unavailable here · Back to keys", onClick = ::exit)
+            }
         } else if (context.checkSelfPermission(Manifest.permission.CAMERA) != PackageManager.PERMISSION_GRANTED) {
-            Action("Back to keys", onClick = ::exit)
-            Text("Track your hands locally. Only practice recording saves frames.",
-                Modifier.padding(16.dp), color = Color.White)
-            Action("Allow rear camera") {
-                exit()
-                context.startActivity(Intent(context, CameraPermissionActivity::class.java)
-                    .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+            Column(
+                Modifier.fillMaxSize().safeDrawingPadding(),
+                horizontalAlignment = Alignment.CenterHorizontally,
+                verticalArrangement = Arrangement.Center,
+            ) {
+                Action("Back to keys", onClick = ::exit)
+                Text("Track your hands locally. Only practice recording saves frames.",
+                    Modifier.padding(16.dp), color = Color.White)
+                Action("Allow rear camera") {
+                    exit()
+                    context.startActivity(Intent(context, CameraPermissionActivity::class.java)
+                        .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+                }
             }
         } else {
             LivePanel(::exit) { key ->
@@ -130,7 +155,7 @@ private enum class Mode { PREVIEW, TYPE, RECORDING, SAVING, REVIEW }
 private val prompts = listOf("asdf jkl", "the quick brown fox", "jump over lazy dogs", "Hover without tapping")
 
 @Composable
-private fun ColumnScope.LivePanel(exit: () -> Unit, insert: (Char) -> Unit) {
+private fun LivePanel(exit: () -> Unit, insert: (Char) -> Unit) {
     val context = LocalContext.current
     val recognizer = remember { TapRecognizer() }
     val recorder = remember { PracticeRecorder(context) }
@@ -141,6 +166,10 @@ private fun ColumnScope.LivePanel(exit: () -> Unit, insert: (Char) -> Unit) {
     var prompt by remember { mutableIntStateOf(0) }
     var seconds by remember { mutableIntStateOf(15) }
     var clip by remember { mutableStateOf<File?>(null) }
+    var wideAngle by remember { mutableStateOf(true) }
+    var minZoom by remember { mutableFloatStateOf(1f) }
+    var activeZoom by remember { mutableFloatStateOf(1f) }
+    var fillViewport by remember { mutableStateOf(true) }
     DisposableEffect(recorder) {
         val discard: () -> Unit = {
             recorder.close()
@@ -172,69 +201,31 @@ private fun ColumnScope.LivePanel(exit: () -> Unit, insert: (Char) -> Unit) {
         }
     }
     if (message == null && mode != Mode.REVIEW && mode != Mode.SAVING) {
-        TrackingCamera(onFrame = { bitmap, frame ->
-            val key = recognizer.accept(frame, bitmap.width.toFloat() / bitmap.height)
-            preview = bitmap to frame
-            if (mode == Mode.RECORDING) recorder.append(bitmap, frame, key)
-            if (!recognizer.ready && mode == Mode.TYPE) {
-                typed = ""
-                mode = Mode.PREVIEW
-            }
-            if (key != null) {
-                typed = (typed + key).takeLast(24)
-                if (mode == Mode.TYPE) insert(key)
-            }
-        }, onError = {
-            message = it
-            if (mode == Mode.RECORDING) stopRecording() else mode = Mode.PREVIEW
-            typed = ""
-        })
-    }
-
-    Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState())) {
-        Action("‹ Keys", onClick = exit)
-        when (mode) {
-            Mode.PREVIEW -> if (message == null) {
-                if (recognizer.ready) Action("Type") {
-                    recognizer.awaitRelease()
+        TrackingCamera(
+            wideAngle = wideAngle,
+            onZoomChanged = { min, active ->
+                minZoom = min
+                activeZoom = active
+            },
+            onFrame = { bitmap, frame ->
+                val key = recognizer.accept(frame, bitmap.width.toFloat() / bitmap.height)
+                preview = bitmap to frame
+                if (mode == Mode.RECORDING) recorder.append(bitmap, frame, key)
+                if (!recognizer.ready && mode == Mode.TYPE) {
                     typed = ""
-                    mode = Mode.TYPE
-                }
-                Action("Reset") { recognizer.reset(); typed = ""; preview = null }
-                if (preview != null) Action("Record 15s", Coral) {
-                    typed = ""
-                    seconds = 15
-                    recognizer.awaitRelease()
-                    recorder.start(prompts[prompt])
-                    mode = Mode.RECORDING
-                }
-                Action("Next drill") { prompt = (prompt + 1) % prompts.size }
-            }
-            Mode.TYPE -> Action("Typing · Pause", Coral) {
-                typed = ""
-                mode = Mode.PREVIEW
-            }
-            Mode.RECORDING -> Action("● Recording  ${seconds}s · Stop", Coral, ::stopRecording)
-            Mode.SAVING -> Text("Saving…", color = Color.White)
-            Mode.REVIEW -> {
-                Action("Share ZIP") {
-                    val file = clip ?: return@Action
-                    runCatching { share(context, file) }.onSuccess {
-                        // The chooser may be cancelled. Bound retention either way.
-                        Handler(Looper.getMainLooper()).postDelayed({ file.delete() }, SHARE_TTL_MS)
-                        clip = null
-                        exit()
-                    }.onFailure { message = "Could not open Android sharing." }
-                }
-                Action("Delete", Coral) {
-                    clip?.delete()
-                    clip = null
-                    preview = null
-                    recognizer.reset()
                     mode = Mode.PREVIEW
                 }
-            }
-        }
+                if (key != null) {
+                    typed = (typed + key).takeLast(24)
+                    if (mode == Mode.TYPE) insert(key)
+                }
+            },
+            onError = {
+                message = it
+                if (mode == Mode.RECORDING) stopRecording() else mode = Mode.PREVIEW
+                typed = ""
+            },
+        )
     }
 
     val current = preview
@@ -248,12 +239,117 @@ private fun ColumnScope.LivePanel(exit: () -> Unit, insert: (Char) -> Unit) {
         mode == Mode.TYPE -> "Live input · Tap and lift"
         else -> "Practice only · Tap and lift"
     }
-    Text(status, color = Color.White, fontSize = 13.sp, modifier = Modifier.padding(horizontal = 8.dp))
-    Box(Modifier.fillMaxWidth().weight(1f), contentAlignment = Alignment.Center) {
-        if (current != null) HandPreview(current.first, current.second, recognizer.keys)
+
+    Box(Modifier.fillMaxSize()) {
+        if (current != null) {
+            HandPreview(current.first, current.second, recognizer.keys, fillViewport = fillViewport)
+        } else {
+            Text(
+                status,
+                color = Color.White,
+                fontSize = 14.sp,
+                modifier = Modifier.align(Alignment.Center).padding(horizontal = 16.dp),
+            )
+        }
+
+        Column(
+            Modifier
+                .align(Alignment.TopCenter)
+                .fillMaxWidth()
+                .background(Scrim)
+                .windowInsetsPadding(WindowInsets.displayCutout.only(WindowInsetsSides.Horizontal)),
+        ) {
+            Row(
+                Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Action("‹ Keys", onClick = exit)
+                when (mode) {
+                    Mode.PREVIEW -> if (message == null) {
+                        if (recognizer.ready) Action("Type") {
+                            recognizer.awaitRelease()
+                            typed = ""
+                            mode = Mode.TYPE
+                        }
+                        Action("Reset") { recognizer.reset(); typed = ""; preview = null }
+                        if (preview != null) Action("Record 15s", Coral) {
+                            typed = ""
+                            seconds = 15
+                            recognizer.awaitRelease()
+                            recorder.start(prompts[prompt])
+                            mode = Mode.RECORDING
+                        }
+                        Action("Next drill") { prompt = (prompt + 1) % prompts.size }
+                    }
+                    Mode.TYPE -> Action("Typing · Pause", Coral) {
+                        typed = ""
+                        mode = Mode.PREVIEW
+                    }
+                    Mode.RECORDING -> Action("● Recording  ${seconds}s · Stop", Coral, ::stopRecording)
+                    Mode.SAVING -> Text("Saving…", color = Color.White, modifier = Modifier.padding(horizontal = 12.dp))
+                    Mode.REVIEW -> {
+                        Action("Share ZIP") {
+                            val file = clip ?: return@Action
+                            runCatching { share(context, file) }.onSuccess {
+                                // The chooser may be cancelled. Bound retention either way.
+                                Handler(Looper.getMainLooper()).postDelayed({ file.delete() }, SHARE_TTL_MS)
+                                clip = null
+                                exit()
+                            }.onFailure { message = "Could not open Android sharing." }
+                        }
+                        Action("Delete", Coral) {
+                            clip?.delete()
+                            clip = null
+                            preview = null
+                            recognizer.reset()
+                            mode = Mode.PREVIEW
+                        }
+                    }
+                }
+                if (message == null && (mode == Mode.PREVIEW || mode == Mode.TYPE)) {
+                    if (minZoom < 0.95f) {
+                        val label = if (wideAngle) "${formatZoomRatio(activeZoom)}×" else "1×"
+                        Action(label) {
+                            wideAngle = !wideAngle
+                            recognizer.reset()
+                            typed = ""
+                            if (mode == Mode.TYPE) mode = Mode.PREVIEW
+                        }
+                    }
+                    Action(if (fillViewport) "Fill" else "Fit") {
+                        fillViewport = !fillViewport
+                    }
+                }
+            }
+            if (current != null || message != null) {
+                Text(
+                    status,
+                    color = Color.White,
+                    fontSize = 12.sp,
+                    maxLines = 1,
+                    modifier = Modifier.padding(start = 12.dp, end = 12.dp, bottom = 4.dp),
+                )
+            }
+        }
+
+        Box(
+            Modifier
+                .align(Alignment.BottomCenter)
+                .fillMaxWidth()
+                .background(Scrim)
+                .navigationBarsPadding()
+                .windowInsetsPadding(WindowInsets.displayCutout.only(WindowInsetsSides.Horizontal))
+                .padding(horizontal = 12.dp, vertical = 5.dp),
+            contentAlignment = Alignment.Center,
+        ) {
+            Text(
+                if (mode == Mode.TYPE) "Detected: $typed" else "${prompts[prompt]}   →   $typed",
+                color = Mint,
+                fontSize = 14.sp,
+                maxLines = 1,
+            )
+        }
     }
-    Text(if (mode == Mode.TYPE) "Detected: $typed" else "${prompts[prompt]}   →   $typed",
-        color = Mint, fontSize = 14.sp, maxLines = 1)
 }
 
 private fun share(context: Context, file: File) {
@@ -265,23 +361,36 @@ private fun share(context: Context, file: File) {
 }
 
 @Composable
-private fun HandPreview(bitmap: Bitmap, frame: HandsFrame, keys: Map<Char, Point3>) {
+private fun HandPreview(
+    bitmap: Bitmap,
+    frame: HandsFrame,
+    keys: Map<Char, Point3>,
+    fillViewport: Boolean,
+) {
     val paint = remember { Paint(Paint.ANTI_ALIAS_FLAG).apply {
         color = android.graphics.Color.WHITE
         textAlign = Paint.Align.CENTER
         setShadowLayer(4f, 0f, 1f, android.graphics.Color.BLACK)
     } }
-    Canvas(Modifier.aspectRatio(bitmap.width.toFloat() / bitmap.height)) {
-        drawImage(bitmap.asImageBitmap(), dstSize = IntSize(size.width.toInt(), size.height.toInt()))
-        fun Point3.at() = Offset(x * size.width, y * size.height)
+    Canvas(Modifier.fillMaxSize().clipToBounds()) {
+        val viewport = computeViewport(bitmap.width, bitmap.height, size.width, size.height, fillViewport)
+        drawImage(
+            image = bitmap.asImageBitmap(),
+            dstOffset = IntOffset(viewport.offsetX.roundToInt(), viewport.offsetY.roundToInt()),
+            dstSize = IntSize(viewport.drawWidth.roundToInt(), viewport.drawHeight.roundToInt()),
+        )
+        fun Point3.at(): Offset {
+            val (px, py) = viewport.map(x, y)
+            return Offset(px, py)
+        }
         for (hand in frame.hands) {
             for (i in 1..20) {
                 val parent = if (i % 4 == 1) 0 else i - 1
-                drawLine(Mint, hand[parent].at(), hand[i].at(), 1.dp.toPx())
-                if (i % 4 == 0) drawCircle(Coral, 3.dp.toPx(), hand[i].at())
+                drawLine(Mint, hand[parent].at(), hand[i].at(), 1.5.dp.toPx())
+                if (i % 4 == 0) drawCircle(Coral, 3.5.dp.toPx(), hand[i].at())
             }
         }
-        paint.textSize = minOf(14.dp.toPx(), size.width / 18f)
+        paint.textSize = minOf(16.dp.toPx(), viewport.drawWidth / 22f)
         for ((key, center) in keys) {
             val pos = center.at()
             drawContext.canvas.nativeCanvas.drawText(if (key == ' ') "␣" else key.uppercase(),

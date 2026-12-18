@@ -10,6 +10,8 @@ import android.content.Context
 import android.content.pm.PackageManager
 import android.graphics.Bitmap
 import android.graphics.Matrix
+import android.hardware.camera2.CameraCharacteristics
+import android.hardware.camera2.CameraMetadata
 import android.hardware.display.DisplayManager
 import android.os.Handler
 import android.os.Looper
@@ -17,16 +19,25 @@ import android.util.Log
 import android.util.Size
 import android.view.Surface
 import android.view.View
+import androidx.annotation.OptIn
+import androidx.camera.camera2.interop.Camera2CameraInfo
+import androidx.camera.camera2.interop.ExperimentalCamera2Interop
+import androidx.camera.core.Camera
+import androidx.camera.core.CameraInfo
 import androidx.camera.core.CameraSelector
 import androidx.camera.core.CameraState
 import androidx.camera.core.ImageAnalysis
 import androidx.camera.core.ImageProxy
+import androidx.camera.core.ZoomState
 import androidx.camera.core.resolutionselector.ResolutionSelector
 import androidx.camera.core.resolutionselector.ResolutionStrategy
 import androidx.camera.lifecycle.ProcessCameraProvider
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberUpdatedState
+import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalView
 import androidx.core.content.ContextCompat
 import androidx.lifecycle.Lifecycle
@@ -40,6 +51,7 @@ import com.google.mediapipe.tasks.vision.handlandmarker.HandLandmarker
 import java.util.concurrent.Executors
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
+import kotlin.math.abs
 
 /**
  * Composing this opens the rear camera. The caller grants permission first and removes this when
@@ -55,27 +67,47 @@ internal fun stopTabletopCamera() {
 }
 
 @Composable
-fun TrackingCamera(onFrame: (Bitmap, HandsFrame) -> Unit, onError: (String) -> Unit) {
+fun TrackingCamera(
+    wideAngle: Boolean = true,
+    onZoomChanged: (minZoom: Float, activeZoom: Float) -> Unit = { _, _ -> },
+    onFrame: (Bitmap, HandsFrame) -> Unit,
+    onError: (String) -> Unit,
+) {
     val view = LocalView.current
+    val configuration = LocalConfiguration.current
     val currentOnFrame = rememberUpdatedState(onFrame)
     val currentOnError = rememberUpdatedState(onError)
+    val currentOnZoomChanged = rememberUpdatedState(onZoomChanged)
+    val sessionHolder = remember(view) { arrayOfNulls<TrackingCameraSession>(1) }
     DisposableEffect(view) {
         val session = TrackingCameraSession(
-            view,
+            view = view,
+            initialWideAngle = wideAngle,
+            onZoomChanged = { minZoom, activeZoom -> currentOnZoomChanged.value(minZoom, activeZoom) },
             onFrame = { bitmap, frame -> currentOnFrame.value(bitmap, frame) },
             onError = { currentOnError.value(it) },
         )
+        sessionHolder[0] = session
         stopTabletopCamera()
         activeCamera = session
         session.start()
         onDispose {
+            sessionHolder[0] = null
             if (activeCamera === session) stopTabletopCamera() else session.close()
         }
+    }
+    LaunchedEffect(view, wideAngle) {
+        sessionHolder[0]?.setWideAngle(wideAngle)
+    }
+    LaunchedEffect(view, configuration.orientation, configuration.screenWidthDp, configuration.screenHeightDp) {
+        view.display?.rotation?.let { sessionHolder[0]?.updateRotation(it) }
     }
 }
 
 private class TrackingCameraSession(
     private val view: View,
+    initialWideAngle: Boolean,
+    private val onZoomChanged: (Float, Float) -> Unit,
     private val onFrame: (Bitmap, HandsFrame) -> Unit,
     private val onError: (String) -> Unit,
 ) : LifecycleOwner {
@@ -94,8 +126,19 @@ private class TrackingCameraSession(
     // Binding, display updates, callbacks, and shutdown are main-thread only.
     private var provider: ProcessCameraProvider? = null
     private var analysis: ImageAnalysis? = null
+    private var camera: Camera? = null
     private var displayManager: DisplayManager? = null
-    private val frameTimeout = Runnable { fail(CAMERA_UNAVAILABLE) }
+    private var wantWideAngle: Boolean = initialWideAngle
+    private var lastAppliedZoom: Float? = null
+    private var usingAuxWideCamera: Boolean = false
+    private var receivedFirstFrame: Boolean = false
+    private val frameTimeout = Runnable {
+        if (usingAuxWideCamera && !receivedFirstFrame) {
+            fallbackToDefaultCamera()
+        } else {
+            fail(CAMERA_UNAVAILABLE)
+        }
+    }
     private val rotationListener = object : DisplayManager.DisplayListener {
         override fun onDisplayAdded(displayId: Int) = Unit
         override fun onDisplayRemoved(displayId: Int) = Unit
@@ -103,6 +146,17 @@ private class TrackingCameraSession(
             val display = view.display ?: return
             if (display.displayId == displayId) analysis?.targetRotation = display.rotation
         }
+    }
+
+    fun setWideAngle(enabled: Boolean) {
+        if (closed.get()) return
+        wantWideAngle = enabled
+        applyZoom()
+    }
+
+    fun updateRotation(rotation: Int) {
+        if (closed.get()) return
+        analysis?.targetRotation = rotation
     }
 
     fun start() {
@@ -158,7 +212,7 @@ private class TrackingCameraSession(
         }
     }
 
-    private fun bind(cameraProvider: ProcessCameraProvider) {
+    private fun bind(cameraProvider: ProcessCameraProvider, allowAuxiliaryWide: Boolean = true) {
         val useCase = ImageAnalysis.Builder()
             .setBackpressureStrategy(ImageAnalysis.STRATEGY_KEEP_ONLY_LATEST)
             // Keep the default YUV stream; toBitmap converts only the frames we actually analyze.
@@ -171,13 +225,41 @@ private class TrackingCameraSession(
             .build()
         provider = cameraProvider
         analysis = useCase
-        displayManager = context.getSystemService(DisplayManager::class.java)?.also {
-            it.registerDisplayListener(rotationListener, main)
+        if (displayManager == null) {
+            displayManager = context.getSystemService(DisplayManager::class.java)?.also {
+                it.registerDisplayListener(rotationListener, main)
+            }
         }
         useCase.setAnalyzer(worker, ::analyze)
-        val camera = cameraProvider.bindToLifecycle(this, CameraSelector.DEFAULT_BACK_CAMERA, useCase)
-        camera.cameraInfo.cameraState.observe(this) { state ->
+        val auxWide = if (allowAuxiliaryWide) findAuxiliaryWideBackSelector(cameraProvider) else null
+        val bound = if (auxWide != null) {
+            try {
+                usingAuxWideCamera = true
+                cameraProvider.bindToLifecycle(this, auxWide, useCase)
+            } catch (e: Exception) {
+                Log.w(TAG, "Auxiliary wide rear camera unavailable; falling back to default back camera", e)
+                usingAuxWideCamera = false
+                cameraProvider.unbind(useCase)
+                cameraProvider.bindToLifecycle(this, CameraSelector.DEFAULT_BACK_CAMERA, useCase)
+            }
+        } else {
+            usingAuxWideCamera = false
+            cameraProvider.bindToLifecycle(this, CameraSelector.DEFAULT_BACK_CAMERA, useCase)
+        }
+        camera = bound
+        lastAppliedZoom = null
+        bound.cameraInfo.zoomState.observe(this) { state ->
+            if (closed.get() || camera !== bound) return@observe
+            applyZoom(state)
+            onZoomChanged(state.minZoomRatio, state.zoomRatio)
+        }
+        bound.cameraInfo.cameraState.observe(this) { state ->
+            if (closed.get() || camera !== bound) return@observe
             val error = state.error ?: return@observe
+            if (usingAuxWideCamera && !receivedFirstFrame) {
+                main.post { fallbackToDefaultCamera() }
+                return@observe
+            }
             val message = when (error.code) {
                 CameraState.ERROR_CAMERA_DISABLED ->
                     "Tabletop camera is disabled. Check Android camera access and permissions."
@@ -190,6 +272,81 @@ private class TrackingCameraSession(
         }
         registry.currentState = Lifecycle.State.STARTED
     }
+
+    private fun fallbackToDefaultCamera() {
+        if (closed.get() || !usingAuxWideCamera) return
+        val cameraProvider = provider ?: return fail(CAMERA_UNAVAILABLE)
+        usingAuxWideCamera = false
+        camera = null
+        lastAppliedZoom = null
+        analysis?.let { useCase ->
+            cleanup { useCase.clearAnalyzer() }
+            cleanup { cameraProvider.unbind(useCase) }
+        }
+        analysis = null
+        armFrameTimeout()
+        try {
+            bind(cameraProvider, allowAuxiliaryWide = false)
+        } catch (e: Exception) {
+            cameraFailure(e)
+        }
+    }
+
+    private fun applyZoom(state: ZoomState? = camera?.cameraInfo?.zoomState?.value) {
+        val bound = camera ?: return
+        val zoom = state ?: return
+        val target = if (wantWideAngle) {
+            zoom.minZoomRatio.coerceAtMost(1f)
+        } else {
+            1f.coerceIn(zoom.minZoomRatio, zoom.maxZoomRatio)
+        }
+        if (lastAppliedZoom != null && abs(lastAppliedZoom!! - target) < 0.01f) return
+        lastAppliedZoom = target
+        bound.cameraControl.setZoomRatio(target)
+    }
+
+    @OptIn(ExperimentalCamera2Interop::class)
+    private fun findAuxiliaryWideBackSelector(cameraProvider: ProcessCameraProvider): CameraSelector? {
+        val available = cameraProvider.availableCameraInfos
+        val defaultInfo = runCatching {
+            CameraSelector.DEFAULT_BACK_CAMERA.filter(available).firstOrNull()
+        }.getOrNull() ?: return null
+        val defaultMinZoom = defaultInfo.zoomState.value?.minZoomRatio ?: 1f
+        if (defaultMinZoom < 0.95f) return null
+        val defaultFov = horizontalFovScore(defaultInfo) ?: return null
+        var bestId: String? = null
+        var bestFov = defaultFov * 1.15f
+        for (info in available) {
+            if (info === defaultInfo || info.lensFacing != CameraSelector.LENS_FACING_BACK) continue
+            val fov = horizontalFovScore(info) ?: continue
+            if (fov > bestFov) {
+                val id = runCatching { Camera2CameraInfo.from(info).cameraId }.getOrNull() ?: continue
+                bestFov = fov
+                bestId = id
+            }
+        }
+        val chosenId = bestId ?: return null
+        return CameraSelector.Builder()
+            .requireLensFacing(CameraSelector.LENS_FACING_BACK)
+            .addCameraFilter { infos ->
+                infos.filter { runCatching { Camera2CameraInfo.from(it).cameraId }.getOrNull() == chosenId }
+            }
+            .build()
+    }
+
+    @OptIn(ExperimentalCamera2Interop::class)
+    private fun horizontalFovScore(info: CameraInfo): Float? = runCatching {
+        val c2 = Camera2CameraInfo.from(info)
+        val caps = c2.getCameraCharacteristic(CameraCharacteristics.REQUEST_AVAILABLE_CAPABILITIES)
+        if (caps == null || CameraMetadata.REQUEST_AVAILABLE_CAPABILITIES_BACKWARD_COMPATIBLE !in caps) {
+            return@runCatching null
+        }
+        val focals = c2.getCameraCharacteristic(CameraCharacteristics.LENS_INFO_AVAILABLE_FOCAL_LENGTHS)
+        val sensor = c2.getCameraCharacteristic(CameraCharacteristics.SENSOR_INFO_PHYSICAL_SIZE)
+        val minFocal = focals?.filter { it > 0f }?.minOrNull() ?: return@runCatching null
+        val width = sensor?.width?.takeIf { it > 0f } ?: return@runCatching null
+        width / minFocal
+    }.getOrNull()
 
     private fun analyze(image: ImageProxy) {
         try {
@@ -212,6 +369,7 @@ private class TrackingCameraSession(
                 main.post {
                     deliveryPending.set(false)
                     if (!closed.get()) {
+                        receivedFirstFrame = true
                         armFrameTimeout()
                         onFrame(bitmap, frame)
                     }
@@ -248,6 +406,7 @@ private class TrackingCameraSession(
         if (!closed.compareAndSet(false, true)) return
         main.removeCallbacksAndMessages(null)
         cleanup { displayManager?.unregisterDisplayListener(rotationListener) }
+        camera = null
         val useCase = analysis
         if (useCase != null) {
             cleanup { useCase.clearAnalyzer() }

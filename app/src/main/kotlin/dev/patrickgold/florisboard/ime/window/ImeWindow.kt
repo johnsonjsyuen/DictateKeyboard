@@ -156,11 +156,15 @@ fun ImeRootWindow() {
  */
 @Composable
 fun BoxScope.ImeWindow() {
+    val context = LocalContext.current
     val density = LocalDensity.current
     val windowController = LocalWindowController.current
+    val keyboardManager by context.keyboardManager()
 
+    val state by keyboardManager.activeState.collectAsState()
     val windowSpec by windowController.activeWindowSpec.collectAsState()
     val windowConfig by windowController.activeWindowConfig.collectAsState()
+    val isTabletop = state.imeUiMode == ImeUiMode.TABLETOP
 
     val attributes = remember(windowConfig.mode) {
         mapOf(
@@ -175,14 +179,19 @@ fun BoxScope.ImeWindow() {
         attributes = attributes,
         modifier = Modifier
             .align(Alignment.BottomStart)
-            .ifIsInstance<ImeWindowProps.Fixed>(windowSpec.props) {
-                Modifier
-                    .fillMaxWidth()
+            .conditional(isTabletop) {
+                Modifier.fillMaxWidth()
             }
-            .ifIsInstance<ImeWindowProps.Floating>(windowSpec.props) { props ->
+            .conditional(!isTabletop) {
                 Modifier
-                    .offset(props.offsetLeft, -props.offsetBottom)
-                    .width(props.keyboardWidth)
+                    .ifIsInstance<ImeWindowProps.Fixed>(windowSpec.props) {
+                        Modifier.fillMaxWidth()
+                    }
+                    .ifIsInstance<ImeWindowProps.Floating>(windowSpec.props) { props ->
+                        Modifier
+                            .offset(props.offsetLeft, -props.offsetBottom)
+                            .width(props.keyboardWidth)
+                    }
             }
             .wrapContentHeight()
             .onGloballyPositioned { coords ->
@@ -193,11 +202,11 @@ fun BoxScope.ImeWindow() {
         supportsBackgroundImage = true,
         allowClip = false,
     ) {
-        OneHandedPanel()
+        if (!isTabletop) OneHandedPanel()
         ProvideKeyboardRowBaseHeight {
             ImeInnerWindow()
         }
-        ImeWindowResizeHandlesFloating()
+        if (!isTabletop) ImeWindowResizeHandlesFloating()
     }
 }
 
@@ -230,23 +239,31 @@ private fun ImeInnerWindow() {
         }
     }
 
+    val isTabletop = state.imeUiMode == ImeUiMode.TABLETOP
+
     SnyggBox(
         elementName = FlorisImeUi.WindowInner.elementName,
         modifier = Modifier
             .fillMaxWidth()
             .wrapContentHeight()
-            .ifIsInstance<ImeWindowProps.Fixed>(windowSpec.props) { props ->
-                Modifier
-                    .safeDrawingPadding()
-                    .systemGestureExclusion()
-                    .padding(
-                        start = props.paddingLeft.coerceAtLeast(0.dp),
-                        end = props.paddingRight.coerceAtLeast(0.dp),
-                        bottom = props.paddingBottom.coerceAtLeast(0.dp),
-                    )
-            }
-            .ifIsInstance<ImeWindowProps.Floating>(windowSpec.props) {
+            .conditional(isTabletop) {
                 Modifier.systemGestureExclusion()
+            }
+            .conditional(!isTabletop) {
+                Modifier
+                    .ifIsInstance<ImeWindowProps.Fixed>(windowSpec.props) { props ->
+                        Modifier
+                            .safeDrawingPadding()
+                            .systemGestureExclusion()
+                            .padding(
+                                start = props.paddingLeft.coerceAtLeast(0.dp),
+                                end = props.paddingRight.coerceAtLeast(0.dp),
+                                bottom = props.paddingBottom.coerceAtLeast(0.dp),
+                            )
+                    }
+                    .ifIsInstance<ImeWindowProps.Floating>(windowSpec.props) {
+                        Modifier.systemGestureExclusion()
+                    }
             },
         allowClip = false,
     ) {
@@ -308,9 +325,9 @@ private fun ImeInnerWindow() {
                 // mirror — the actual one keeps the header's back arrow pointing the way out.
                 ImeUiMode.SCAN -> ProvideActualLayoutDirection { ScanPanel() }
             }
-            ImeSystemUiFloating()
+            if (!isTabletop) ImeSystemUiFloating()
         }
-        ImeWindowResizeHandlesFixed()
+        if (!isTabletop) ImeWindowResizeHandlesFixed()
     }
 }
 
