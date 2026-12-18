@@ -8,6 +8,7 @@ package dev.patrickgold.florisboard.tabletop
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFalse
+import kotlin.test.assertNotNull
 import kotlin.test.assertNull
 import kotlin.test.assertTrue
 
@@ -17,10 +18,10 @@ class TapRecognizerTest {
     private var time = 0L
 
     @Test
-    fun calibratesContinuousTwoSecondHomeAndClearsOnReset() {
-        repeat(40) { i -> assertNull(feed(if (i % 2 == 0) home else home.reversed())) }
+    fun calibratesContinuousHomeAndClearsOnReset() {
+        repeat(16) { i -> assertNull(feed(if (i % 2 == 0) home else home.reversed())) }
         assertFalse(recognizer.ready)
-        assertTrue(recognizer.progress in 0.9f..<1f)
+        assertTrue(recognizer.progress in 0.85f..<1f)
         assertTrue(recognizer.keys.isEmpty())
         feed()
         assertTrue(recognizer.ready)
@@ -40,11 +41,29 @@ class TapRecognizerTest {
     }
 
     @Test
+    fun calibrationToleratesMonocularZNoiseAndSingleFrameGlitch() {
+        repeat(19) { i ->
+            val noisy = if (i == 8) {
+                listOf(home.first()) // 1-frame tracking glitch
+            } else {
+                val zJitter = if (i % 2 == 0) 0.025f else -0.025f // 0.50 pitches of monocular Z noise
+                home.map { h ->
+                    h.mapIndexed { idx, p ->
+                        if (idx == 8 || idx == 12) p.copy(z = p.z + zJitter) else p
+                    }
+                }
+            }
+            assertNull(feed(noisy))
+        }
+        assertTrue(recognizer.ready)
+    }
+
+    @Test
     fun slowContinuousDriftDoesNotAccumulateCalibrationTime() {
         repeat(41) { feed(translate(x = it * 0.002f)) }
         assertFalse(recognizer.ready)
         val stopped = translate(x = 0.08f)
-        repeat(41) { assertNull(feed(stopped)) }
+        repeat(17) { assertNull(feed(stopped)) }
         assertTrue(recognizer.ready)
     }
 
@@ -71,6 +90,36 @@ class TapRecognizerTest {
     }
 
     @Test
+    fun detectsIsolatedTapDespiteWholeHandTiltAndSympatheticNeighborDip() {
+        calibrate()
+        // Tilt all four right fingers up (-0.020f = -0.40 pitches) relative to palm.
+        val tilted = home.mapIndexed { side, h ->
+            if (side != 1) h else h.mapIndexed { idx, p ->
+                if (idx in listOf(8, 12, 16, 20)) p.copy(z = p.z - 0.020f) else p
+            }
+        }
+        val j = home[1][8]
+        // Press right index down by +0.020f (so raw z is only 0.000f, but isolated depth is +0.40p).
+        // Also let right middle dip slightly (+0.005f) sympathetically.
+        val pressed = tilted.mapIndexed { side, h ->
+            if (side != 1) h else h.mapIndexed { idx, p ->
+                when (idx) {
+                    8 -> Point3(j.x, j.y, p.z + 0.020f)
+                    12 -> p.copy(z = p.z + 0.005f)
+                    else -> p
+                }
+            }
+        }
+        assertNull(feed(tilted, step = 100))
+        assertNull(feed(pressed))
+        assertTrue(recognizer.feedback.pressed)
+        assertEquals('j', recognizer.feedback.targetKey)
+        assertNotNull(recognizer.feedback.activeTip)
+        assertNull(feed(pressed))
+        assertEquals('j', feed(tilted))
+    }
+
+    @Test
     fun ignoresHoverSingleFrameOutlierAndCommonDepthMotion() {
         calibrate()
         repeat(8) { i ->
@@ -81,6 +130,7 @@ class TapRecognizerTest {
         val spike = move(0, 8, f.x, f.y, 0.038f)
         assertNull(feed(spike))
         assertNull(feed())
+        assertNotNull(recognizer.feedback.note)
         repeat(3) { assertNull(feed(translate(z = 0.045f))) }
         assertNull(feed())
         assertEquals('f', tap(spike))
@@ -91,7 +141,7 @@ class TapRecognizerTest {
         calibrate()
         val f = home[0][8]
         val pressed = move(0, 8, f.x, f.y, 0.038f)
-        val between = move(0, 8, f.x, f.y, 0.016f)
+        val between = move(0, 8, f.x, f.y, 0.010f)
         assertNull(feed(pressed))
         assertNull(feed(between))
         assertNull(feed(pressed))
@@ -104,8 +154,9 @@ class TapRecognizerTest {
         calibrate()
         val f = home[0][8]
         val fPressed = move(0, 8, f.x, f.y, 0.038f)
-        repeat(10) { assertNull(feed(fPressed)) }
+        repeat(12) { assertNull(feed(fPressed)) }
         assertNull(feed())
+        assertNotNull(recognizer.feedback.note)
         val j = home[1][8]
         val both = move(1, 8, j.x, j.y, 0.038f, fPressed)
         assertNull(tap(both))
@@ -125,29 +176,40 @@ class TapRecognizerTest {
     }
 
     @Test
-    fun trackingLossCancelsPendingTapAndRequiresFullRecalibration() {
+    fun briefTrackingGlitchCancelsPendingTapWithoutLosingCalibration() {
         calibrate()
         val f = home[0][8]
         val pressed = move(0, 8, f.x, f.y, 0.038f)
         assertNull(feed(pressed))
         assertNull(feed(pressed.reversed()))
+        // One brief 1-hand frame (within 400ms grace period) cancels the tap but preserves layout.
         assertNull(feed(listOf(home.first())))
-        assertFalse(recognizer.ready)
-        assertTrue(recognizer.keys.isEmpty())
-        assertNull(feed())
-        assertEquals(0f, recognizer.progress)
-        repeat(40) { assertNull(feed()) }
         assertTrue(recognizer.ready)
+        assertNull(feed())
         assertEquals('f', tap(pressed))
     }
 
     @Test
-    fun droppedFramesOrPalmDisplacementInvalidateCalibration() {
+    fun sustainedTrackingLossRequiresFullRecalibration() {
+        calibrate()
+        repeat(10) { assertNull(feed(listOf(home.first()))) } // 500ms > 400ms grace period
+        assertFalse(recognizer.ready)
+        assertTrue(recognizer.keys.isEmpty())
+        assertNull(feed())
+        assertEquals(0f, recognizer.progress)
+        repeat(16) { assertNull(feed()) }
+        assertTrue(recognizer.ready)
+        val f = home[0][8]
+        assertEquals('f', tap(move(0, 8, f.x, f.y, 0.038f)))
+    }
+
+    @Test
+    fun droppedFramesOrSustainedPalmDisplacementInvalidateCalibration() {
         calibrate()
         assertNull(feed(step = 500))
         assertFalse(recognizer.ready)
         calibrate()
-        assertNull(feed(translate(x = 0.075f)))
+        repeat(10) { assertNull(feed(translate(x = 0.085f))) } // 1.7 pitches > 1.45p for > 400ms
         assertFalse(recognizer.ready)
     }
 
@@ -155,7 +217,7 @@ class TapRecognizerTest {
     fun aHoverCannotClaimTheNextFingerPress() {
         calibrate()
         val f = home[0][8]
-        assertNull(feed(move(0, 8, f.x, f.y, 0.016f)))
+        assertNull(feed(move(0, 8, f.x, f.y, 0.010f)))
         val j = home[1][8]
         val pressed = move(1, 8, j.x, j.y, 0.038f)
         repeat(2) { assertNull(feed(pressed)) }
@@ -175,10 +237,20 @@ class TapRecognizerTest {
     }
 
     @Test
+    fun confirmsStrongSingleFrameTapAtLowFrameRate() {
+        calibrate()
+        val f = home[0][8]
+        val pressed = move(0, 8, f.x, f.y, dz = 0.038f)
+        assertNull(feed(step = 100))
+        assertNull(feed(pressed, step = 80))
+        assertEquals('f', feed(step = 80))
+    }
+
+    @Test
     fun rowPitchIsConsistentInPixelsInEitherOrientation() {
         for (aspect in listOf(0.75f, 4f / 3f)) {
             recognizer.reset()
-            repeat(41) { recognizer.accept(HandsFrame(it * 50L, home), aspect) }
+            repeat(17) { recognizer.accept(HandsFrame(it * 50L, home), aspect) }
             val row = home[0][8].y - recognizer.keys.getValue('r').y
             assertEquals(0.05f * 0.75f, row / aspect, 0.0001f)
         }
@@ -192,7 +264,7 @@ class TapRecognizerTest {
     }
 
     private fun calibrate() {
-        repeat(41) { assertNull(feed()) }
+        repeat(17) { assertNull(feed()) }
         assertTrue(recognizer.ready)
     }
 
