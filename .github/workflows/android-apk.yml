@@ -56,7 +56,7 @@ jobs:
 
       - name: On-device model and glide unit tests
         run: |
-          ./gradlew :app:testDebugUnitTest --no-daemon --no-configuration-cache --max-workers=2 \
+          bash .github/ci/gradle.sh :app:testDebugUnitTest --no-daemon --no-configuration-cache --max-workers=2 \
             -Dorg.gradle.jvmargs=-Xmx2048m -Pkotlin.compiler.execution.strategy=in-process \
             --tests 'dev.patrickgold.florisboard.dictate.provider.*' \
             --tests 'dev.patrickgold.florisboard.ime.text.gestures.*' \
@@ -64,7 +64,7 @@ jobs:
 
       - name: Build debug APK
         run: |
-          ./gradlew :app:assembleDebug --no-daemon --no-configuration-cache --max-workers=2 \
+          bash .github/ci/gradle.sh :app:assembleDebug --no-daemon --no-configuration-cache --max-workers=2 \
             -Dorg.gradle.jvmargs=-Xmx2048m -Pkotlin.compiler.execution.strategy=in-process \
             -PprojectVersionCode="$((1000000 + GITHUB_RUN_NUMBER))"
 
