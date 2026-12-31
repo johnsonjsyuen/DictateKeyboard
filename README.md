@@ -29,19 +29,20 @@ This is [johnsonjsyuen/DictateKeyboard](https://github.com/johnsonjsyuen/Dictate
 [DevEmperor/DictateKeyboard](https://github.com/DevEmperor/DictateKeyboard). It tracks upstream
 (currently v6.4.0), so everything below about Dictate still applies. What is different for you as a user:
 
-- **More on-device (offline) speech models.** They are under **Settings → AI providers → On-device
-  (offline)**, next to everything upstream offers (see the table below).
-- **Most of the new models need a 64-bit ARM phone.** Granite, Cohere, Qwen3 and Moonshine run on a
-  separate native engine that only exists for ARM64. They are hidden on other devices. Parakeet
-  Unified and Nemotron run everywhere upstream's models do.
+- **English-capable offline speech models.** Find them under **Settings → AI providers → On-device
+  (offline)**. Cohere Transcribe 2 Nano is the only small download; larger multilingual models
+  remain available if they support English. Retired models already installed still work and can
+  be removed normally.
+- **Some models need a 64-bit ARM phone.** Granite, Cohere, Qwen3 and Odesa run on an ARM64-only
+  native engine. Parakeet, TranscribePsy2, GigaAM Multilingual and Nemotron use sherpa-onnx and
+  are available on the other supported architectures too.
 - **Faster on recent phones.** That engine automatically uses a faster build on processors with
   ARMv8.2 dot-product support (most phones from about 2018 on) and falls back to a compatible one
   on older chips.
 - **Newer speech runtime.** sherpa-onnx 1.13.8 instead of upstream's 1.13.3. Among other fixes, it
   repairs live decoding for NVIDIA's streaming models.
-- **Big downloads, more memory.** These models are 0.2–2.3 GB each and need at least that much free
-  RAM while transcribing. Speed depends heavily on the phone, so try a smaller one first if a large
-  one feels slow.
+- **Big downloads, more memory.** Models range from 284 MB to about 4.08 GB. Size on disk is
+  not a RAM requirement; speed and peak memory depend on the phone. Start with Nano when available.
 - **Downloads come from Hugging Face.** The new models are fetched from their Hugging Face
   repositories, not from upstream's GitHub mirror. Upstream's privacy policy does not mention this.
   As with every on-device model, your audio never leaves the phone. If you want the whole dictation
@@ -57,18 +58,21 @@ installation. After that, transcription runs without a network connection.
 
 | Model | Download | Languages | Notes |
 |---|---|---|---|
-| Granite Speech 4.1 2B (IBM) | ~2.27 GB | en, fr, de, es, pt, ja | Open ASR avg 5.33, punctuated output. ARM64. |
-| Cohere Transcribe 2 (Q4_K) | ~1.25 GB | 14 | Verbatim text with automatic or manual language selection. ARM64. |
-| Cohere Transcribe 2 Nano (Q4_K) | ~284 MB | 14 | Same language options and output mode in a smaller model. ARM64. |
+| Cohere Transcribe 2 Nano (Q4_K) | ~284 MB | 14 incl. en | Verbatim text with automatic or manual language selection. ARM64. |
+| Cohere Transcribe 2 (Q4_K) | ~1.25 GB | 14 incl. en | Full-size alternative to Nano. ARM64. |
+| Granite Speech 4.1 2B (IBM) | ~2.27 GB | en, fr, de, es, pt, ja | Punctuated output. ARM64. |
+| Granite Speech 5.0 2B (IBM, Q4_K) | ~4.08 GB | en, fr, de, es, pt, ja | Punctuated output. ARM64; substantial RAM and storage needed. |
 | Cohere Transcribe | ~1.51 GB | 14 | Open ASR avg 5.42. Cannot detect the language: set your input language, or it assumes English. ARM64. |
 | Qwen3-ASR 1.7B (Q5_K / Q4_K) | ~1.74 / 1.49 GB | 30 | Detects the language itself; Q5_K is slightly more accurate. ARM64. |
-| Qwen3-ASR 0.6B (Q4_K) | ~0.63 GB | 30 | About a third of the 1.7B's compute. ARM64. |
-| Parakeet Unified English (NVIDIA) | ~0.66 GB | en | Open ASR avg 5.91 at Parakeet speed (sherpa-onnx). |
-| Moonshine Medium | ~0.19 GB | en | Small and fast. ARM64. |
+| Odesa-1 Mini (Q4_K) | ~1.61 GB | en | English fine-tune of Qwen3-ASR 1.7B. ARM64. |
+| Parakeet Unified English (NVIDIA) | ~0.66 GB | en | Offline English recognition (sherpa-onnx). |
+| Parakeet Ultra (Moondream) | ~0.67 GB | 25 incl. en | Multilingual Parakeet variant (sherpa-onnx). |
+| TranscribePsy2 0.6B | ~0.67 GB | 25 incl. en | INT8, verbatim mode with punctuation (sherpa-onnx). |
+| GigaAM Multilingual v2 | ~0.79 GB | 21 incl. en | INT8 encoder, formatted output (sherpa-onnx). |
 | Nemotron 3.5 Streaming (NVIDIA, live) | ~0.68 GB | 28 | Live transcription while you speak (sherpa-onnx). |
 
-All except Nemotron are batch models: they return text after recording stops. Working RAM exceeds
-the download size; latency and memory use depend on the phone.
+All except Nemotron are batch models: they return text after recording stops. The four new
+additions were smoke-tested on host CPUs; Android latency and peak RAM are not benchmarked.
 
 ### Getting the APK
 
@@ -308,10 +312,10 @@ to come up, instead of you waiting for it.
 speech server next to it for dictation — or use the on-device engine below and skip servers
 entirely.
 
-**No server at all:** Dictate can also transcribe **fully on your device** with a downloadable
-model (Whisper, Parakeet, FastConformer, Canary, GigaAM, SenseVoice, Dolphin, Cohere Transcribe 2 Nano
-on ARM64, or a live-typing Kroko model). No account, no network, no audio leaving the phone.
-Find these options in the setup wizard and under *Settings → AI providers → On-device (offline)*.
+**No server at all:** Dictate can transcribe **fully on your device** with a
+[downloadable model](#models-in-this-fork). No account or network is required after download, and
+transcription audio stays on the phone. Find these options in setup and under
+*Settings → AI providers → On-device (offline)*.
 
 <br>
 

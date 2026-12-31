@@ -104,6 +104,10 @@ Additional GGUF models on the same native runtime (weights downloaded separately
 ---------------------------------------------------------------------------------
 Qwen/Qwen3-ASR-0.6B, Qwen Team / Alibaba Cloud, Apache License 2.0.
 ibm-granite/granite-speech-4.1-2b and ibm-granite/granite-4.0-1b-speech, IBM, Apache License 2.0.
+ibm-granite/granite-speech-5.0-2b, IBM, Apache License 2.0.
+https://huggingface.co/ibm-granite/granite-speech-5.0-2b
+SperoAI/odesa-1-mini, PatientDesk AI and Spero Voice Lab, Apache License 2.0.
+https://huggingface.co/SperoAI/odesa-1-mini
 CohereLabs/cohere-transcribe-2.0 and cohere-transcribe-2.0-nano, Cohere Labs, Apache License 2.0.
 CohereLabs/cohere-transcribe-03-2026, Cohere Labs, Apache License 2.0.
 moonshine-ai/moonshine-streaming-medium, Moonshine AI (Useful Sensors), MIT License.
@@ -114,3 +118,13 @@ Additional sherpa-onnx models (weights downloaded separately)
 nvidia/parakeet-unified-en-0.6b, NVIDIA, NVIDIA Open Model License.
 nvidia/nemotron-3.5-asr-streaming-0.6b, NVIDIA, OpenMDW-1.1.
 int8 ONNX exports by the sherpa-onnx / k2-fsa project, Apache License 2.0.
+TranscribePsy2 0.6B, Tether Data, S.A. de C.V., Apache License 2.0:
+https://huggingface.co/qvac/TranscribePsy2-0.6B
+Derived from NVIDIA Parakeet TDT 0.6B v3, CC BY 4.0:
+https://huggingface.co/nvidia/parakeet-tdt-0.6b-v3
+ONNX/INT8 conversion (verbatim mode) by mujoosmanovic:
+https://huggingface.co/mujoosmanovic/sherpa-onnx-transcribepsy2-0.6b-int8
+GigaAM Multilingual v2, published by AI Sage, MIT License, Copyright (c) 2026 Giga:
+https://huggingface.co/ai-sage/GigaAM-Multilingual-v2
+Formatted ONNX/INT8 encoder export by mercxry:
+https://huggingface.co/mercxry/sherpa-onnx-gigaam-multilingual-v2-e2e-int8

@@ -548,7 +548,7 @@ private object RecognizerCache {
         language: String,
     ): LocalBatchRecognizer {
         kind.crispAsrBackend?.let { backend ->
-            check(android.os.Build.SUPPORTED_ABIS.contains("arm64-v8a")) {
+            check(LocalModelRuntime.supportsCrispAsr) {
                 "${backend.label} requires an ARM64 device"
             }
             return CrispAsrGgufRecognizer(File(encoder.parentFile, LocalTranscriptionProvider.GGUF), backend, numThreads)

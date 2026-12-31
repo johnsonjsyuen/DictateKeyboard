@@ -31,7 +31,7 @@ enum class LocalModelKind {
     /** Whisper encoder/decoder. Auto-detects the language when none is given. */
     WHISPER,
 
-    /** NeMo transducer (encoder/decoder/joiner) — Parakeet, GigaAM. Language-agnostic at decode time. */
+    /** NeMo transducer (encoder/decoder/joiner) — Parakeet, TranscribePsy2, GigaAM. Language-agnostic at decode time. */
     NEMO_TRANSDUCER,
 
     /** NVIDIA Canary: an attention encoder/decoder that is *told* its language rather than detecting it. */
@@ -56,7 +56,7 @@ enum class LocalModelKind {
      */
     QWEN_GGUF,
 
-    /** IBM Granite Speech 4.1-2B GGUF: the same runtime, prompted for punctuated, truecased output. */
+    /** IBM Granite Speech 4.1 and 5.0 GGUF: the shared punctuated Granite runtime. */
     GRANITE_4_1_GGUF,
 
     /** Cohere Transcribe GGUF: must be *told* its language, like Canary — it has no detection. */
@@ -185,10 +185,19 @@ data class LocalModelSpec(
      * hundreds of megabytes they can no longer delete *and* a recognizer built from the wrong kind.
      */
     val supersededBy: String? = null,
+    /** Retained for existing installs, but not offered as a new download. */
+    val legacyOnly: Boolean = false,
     /** Empty means every ABI supported by the app. */
     val supportedAbis: Set<String> = emptySet(),
 ) {
     val totalBytes: Long get() = files.sumOf { it.sizeBytes }
+
+    /** In the fresh catalog, independently of the runtime available on this device. */
+    val isOfferedForDownload: Boolean
+        get() = !legacyOnly && supersededBy == null && "en" in languages
+
+    fun supportsAnyAbi(abis: List<String>): Boolean =
+        supportedAbis.isEmpty() || abis.any(supportedAbis::contains)
 
     /**
      * Whether a long recording is cut into pieces at speech pauses before decoding.
@@ -210,15 +219,11 @@ data class LocalModelSpec(
 }
 
 /**
- * The fixed catalog of on-device models offered for download: one-shot recognizers (Whisper, NeMo
- * Parakeet) plus the streaming ones that transcribe live (Kroko, issue #233). ONNX models are
- * int8-quantised sherpa-onnx builds; the Qwen GGUF model uses a separate native runtime.
+ * The on-device speech model inventory, including entries retained for existing installs. The UI
+ * offers an English-capable subset; the app can still load the other recognizers by their original IDs.
  *
- * **Attribution / licensing:** every model here comes from an upstream project under a license that
- * permits redistribution (see each entry, and NOTICE). The files are mirrored on the project's own
- * GitHub release ([REL]) for a stable, project-controlled source instead of depending on a third party
- * at runtime. To re-point hosting, change [REL] only. The runtime never fetches this list — it is
- * shipped in the app.
+ * Model files come from the upstream GitHub mirror ([REL]) or pinned Hugging Face exports. See each
+ * entry and NOTICE for attribution. The catalog itself ships in the app and is never fetched.
  */
 object LocalModelCatalog {
 
@@ -287,6 +292,7 @@ object LocalModelCatalog {
     /** ~99 MB. Fastest, lowest accuracy — good for low-end devices / quick notes. */
     val WHISPER_TINY = LocalModelSpec(
         id = "whisper-tiny",
+        legacyOnly = true,
         displayName = "Whisper Tiny",
         languages = Langs.WHISPER,
         punctuates = true,
@@ -303,6 +309,7 @@ object LocalModelCatalog {
     /** ~153 MB. The recommended default — noticeably better accuracy, still usable on mid-range. */
     val WHISPER_BASE = LocalModelSpec(
         id = "whisper-base",
+        legacyOnly = true,
         displayName = "Whisper Base",
         languages = Langs.WHISPER,
         punctuates = true,
@@ -319,6 +326,7 @@ object LocalModelCatalog {
     /** ~358 MB. Most accurate, but large and slower on mid-range — Base is recommended for most users. */
     val WHISPER_SMALL = LocalModelSpec(
         id = "whisper-small",
+        legacyOnly = true,
         displayName = "Whisper Small",
         languages = Langs.WHISPER,
         punctuates = true,
@@ -335,6 +343,7 @@ object LocalModelCatalog {
     /** ~99 MB. English-only — faster/leaner than the multilingual tiny when you only need English. */
     val WHISPER_TINY_EN = LocalModelSpec(
         id = "whisper-tiny.en",
+        legacyOnly = true,
         displayName = "Whisper Tiny (English)",
         languages = listOf("en"),
         punctuates = true,
@@ -351,6 +360,7 @@ object LocalModelCatalog {
     /** ~153 MB. English-only — the recommended English model: good accuracy without the multilingual cost. */
     val WHISPER_BASE_EN = LocalModelSpec(
         id = "whisper-base.en",
+        legacyOnly = true,
         displayName = "Whisper Base (English)",
         languages = listOf("en"),
         punctuates = true,
@@ -367,6 +377,7 @@ object LocalModelCatalog {
     /** ~358 MB. English-only, most accurate English model — large and slower on mid-range. */
     val WHISPER_SMALL_EN = LocalModelSpec(
         id = "whisper-small.en",
+        legacyOnly = true,
         displayName = "Whisper Small (English)",
         languages = listOf("en"),
         punctuates = true,
@@ -468,6 +479,7 @@ object LocalModelCatalog {
      */
     val PARAKEET_TDT_110M_EN = LocalModelSpec(
         id = "parakeet-tdt-110m-en",
+        legacyOnly = true,
         displayName = "Parakeet TDT 110M",
         // NVIDIA: "can transcribe up to 20 minutes of audio in one single pass". Same reasoning as
         // the 0.6B above for why the app stops well short of that.
@@ -560,6 +572,7 @@ object LocalModelCatalog {
      */
     val CANARY_180M_FLASH = LocalModelSpec(
         id = "canary-180m-flash",
+        legacyOnly = true,
         displayName = "Canary 180M Flash",
         // NVIDIA: "designed to handle input audio smaller than 40 seconds". Under it with room.
         maxSegmentSeconds = 35,
@@ -722,6 +735,7 @@ object LocalModelCatalog {
     ): LocalModelSpec {
         return LocalModelSpec(
             id = "kroko-$lang",
+            legacyOnly = true,
             displayName = displayName,
             languages = listOf(lang),
             // `,` `.` `?` `!` are tokens 6, 7, 134 and 312 of its 652-entry vocabulary — and releasing a
@@ -856,6 +870,7 @@ object LocalModelCatalog {
      */
     val SENSE_VOICE_SMALL = LocalModelSpec(
         id = "sense-voice-small",
+        legacyOnly = true,
         displayName = "SenseVoice Small",
         // Upstream claims "input of audio ... of any duration", but its own pipeline chunks at 30 s,
         // so this doubles what it used to get rather than trusting the unlimited claim.
@@ -930,6 +945,7 @@ object LocalModelCatalog {
      */
     val QWEN3_ASR_06B = LocalModelSpec(
         id = "qwen3-asr-0.6b-q4-k",
+        legacyOnly = true,
         displayName = "Qwen3-ASR 0.6B (Q4_K)",
         languages = QWEN3_LANGUAGES,
         punctuates = true,
@@ -1054,6 +1070,7 @@ object LocalModelCatalog {
      */
     val MOONSHINE_STREAMING_MEDIUM = LocalModelSpec(
         id = "moonshine-streaming-medium",
+        legacyOnly = true,
         displayName = "Moonshine Medium",
         languages = listOf("en"),
         punctuates = true,
@@ -1145,11 +1162,91 @@ object LocalModelCatalog {
     private const val NEMOTRON_STREAMING =
         "https://huggingface.co/apbaxel/sherpa-onnx-nemotron-3.5-asr-streaming-0.6b-int8/resolve/da020e62fd22dde0489809296e9412d66f43171e"
 
-    /** Catalog availability follows the ABIs with a packaged runtime for each model. */
-    fun availableForAbis(abis: List<String>): List<LocalModelSpec> = all.filter { it.supportsAnyAbi(abis) }
+    private const val ODESA_WEIGHTS =
+        "https://huggingface.co/cstr/odesa-1-mini-GGUF/resolve/c1d3f840e813a253caa0a31bd4eb1cd5c89b2547"
+    private const val GRANITE_5_WEIGHTS =
+        "https://huggingface.co/cstr/granite-speech-5.0-2b-GGUF/resolve/e1df7d2cabb0ddba9863d7fc90cb6e78e8f19a6d"
+    private const val PSY2_WEIGHTS =
+        "https://huggingface.co/mujoosmanovic/sherpa-onnx-transcribepsy2-0.6b-int8/resolve/baa9bdcd8521cbe1f3885c204c16646502872a74"
+    private const val GIGAAM_MULTI_WEIGHTS =
+        "https://huggingface.co/mercxry/sherpa-onnx-gigaam-multilingual-v2-e2e-int8/resolve/9a5fe011966fc4a9292e800bd00522a9ebb75de0"
 
-    private fun LocalModelSpec.supportsAnyAbi(abis: List<String>): Boolean =
-        supportedAbis.isEmpty() || abis.any(supportedAbis::contains)
+    /** English-only Qwen3-ASR 1.7B fine-tune; runs with the same native adapter. */
+    val ODESA_1_MINI = LocalModelSpec(
+        id = "odesa-1-mini",
+        displayName = "Odesa-1 Mini (Q4_K)",
+        languages = listOf("en"),
+        punctuates = true,
+        kind = LocalModelKind.QWEN_GGUF,
+        supportedAbis = setOf("arm64-v8a"),
+        credit = ModelCredit("PatientDesk AI and Spero Voice Lab", "Apache-2.0", "https://huggingface.co/SperoAI/odesa-1-mini"),
+        files = listOf(
+            LocalModelFile(
+                "$ODESA_WEIGHTS/odesa-1-mini-q4_k.gguf", LocalTranscriptionProvider.GGUF, 1_607_211_008,
+                "38127881e89143a3c3fcaf50b2630c6c70efa3e211f886759dc97bfb11111165",
+            ),
+            VAD_FILE,
+        ),
+    )
+
+    /** The pinned Granite engine handles 5.0's YaRN metadata and the 4.1/5.0 batch prompt. */
+    val GRANITE_SPEECH_5 = LocalModelSpec(
+        id = "granite-speech-5.0-2b",
+        displayName = "Granite Speech 5.0 2B (Q4_K)",
+        languages = GRANITE_SPEECH_4_1.languages,
+        punctuates = true,
+        kind = LocalModelKind.GRANITE_4_1_GGUF,
+        supportedAbis = setOf("arm64-v8a"),
+        credit = ModelCredit("IBM", "Apache-2.0", "https://huggingface.co/ibm-granite/granite-speech-5.0-2b"),
+        files = listOf(
+            LocalModelFile(
+                "$GRANITE_5_WEIGHTS/granite-speech-5.0-2b-q4_k.gguf", LocalTranscriptionProvider.GGUF, 4_074_560_192L,
+                "63324167e3a85a67539a44712aef1a4624882561a939597cc20e1a31e864674d",
+            ),
+            VAD_FILE,
+        ),
+    )
+
+    /** The sherpa export transcribes verbatim, with punctuation. It does not include the clean-mode adapter. */
+    val TRANSCRIBE_PSY2 = LocalModelSpec(
+        id = "transcribepsy2-0.6b",
+        displayName = "TranscribePsy2 0.6B",
+        languages = Langs.PARAKEET_V3,
+        punctuates = true,
+        kind = LocalModelKind.NEMO_TRANSDUCER,
+        credit = ModelCredit("Tether Data", "Apache-2.0", "https://huggingface.co/qvac/TranscribePsy2-0.6B"),
+        files = listOf(
+            LocalModelFile("$PSY2_WEIGHTS/encoder.int8.onnx", LocalTranscriptionProvider.ENCODER, 652_282_342, "9c151ac1f44186614aa364ecaabe2f17c8a0990768b45e19c14d9927cb9f1b42"),
+            LocalModelFile("$PSY2_WEIGHTS/decoder.int8.onnx", LocalTranscriptionProvider.DECODER, 11_851_674, "88e64520b7532c838bddc4e16a988e802fe4f26fa010c33ed8e221c6f25eb576"),
+            LocalModelFile("$PSY2_WEIGHTS/joiner.int8.onnx", LocalTranscriptionProvider.JOINER, 6_361_717, "caad1696d3048085b9d4fcd731204f7bd3fa9200b1d6c687629f4df266e39ada"),
+            LocalModelFile("$PSY2_WEIGHTS/tokens.txt", LocalTranscriptionProvider.TOKENS, 94_018, "7950792005582ef269b6aeead5753899b6f87d40b006abdc7729141325fe9927"),
+            VAD_FILE,
+        ),
+    )
+
+    /** GigaAM's formatted offline export; its 30 s model window is guarded by the default 28 s cap. */
+    val GIGAAM_MULTILINGUAL_V2 = LocalModelSpec(
+        id = "gigaam-multilingual-v2",
+        displayName = "GigaAM Multilingual v2",
+        languages = listOf(
+            "az", "ba", "be", "de", "en", "es", "fr", "hy", "it", "ka", "kk",
+            "ky", "nl", "pl", "pt", "ro", "ru", "tg", "tk", "tt", "uz",
+        ),
+        punctuates = true,
+        kind = LocalModelKind.NEMO_TRANSDUCER,
+        credit = ModelCredit("AI Sage", "MIT", "https://huggingface.co/ai-sage/GigaAM-Multilingual-v2"),
+        files = listOf(
+            LocalModelFile("$GIGAAM_MULTI_WEIGHTS/encoder.int8.onnx", LocalTranscriptionProvider.ENCODER, 777_709_751, "bc67832ad5d1a8ede9950e91227c6545bdea9d9f8fb3b1590280e8a674fdd912"),
+            LocalModelFile("$GIGAAM_MULTI_WEIGHTS/decoder.onnx", LocalTranscriptionProvider.DECODER, 8_442_683, "0aa0e1987a497ba6c4350728128045bf1938470a61b182531bd6292b528226a7"),
+            LocalModelFile("$GIGAAM_MULTI_WEIGHTS/joiner.onnx", LocalTranscriptionProvider.JOINER, 6_895_150, "e752fc91d782eccec993ce1e9fc8b3edc100cc3c0e0a1e796189ac6122fc4234"),
+            LocalModelFile("$GIGAAM_MULTI_WEIGHTS/tokens.txt", LocalTranscriptionProvider.TOKENS, 40_401, "0d6873073f5ba056dcd2ecd57654f27ff84c2474c7b399b6d39a9dfecdf533f1"),
+            VAD_FILE,
+        ),
+    )
+
+    /** New downloads, in picker order, with an available runtime. */
+    fun availableForAbis(abis: List<String>): List<LocalModelSpec> =
+        all.filter { it.isOfferedForDownload && it.supportsAnyAbi(abis) }
 
     /** Install-dir id of the on-device Smart Turn v3 classifier (issue #191). */
     const val SMART_TURN_ID = "smart-turn-v3"
@@ -1171,36 +1268,24 @@ object LocalModelCatalog {
         ),
     )
 
-    /**
-     * All catalog models in display order — **this list is the picker's order**, so it is arranged by
-     * what most people will end up downloading rather than by architecture or by when a model was added.
-     *
-     * Broad coverage and a small download come first: the English Parakeet at 137 MB, then Canary with
-     * the four biggest European languages at 208 MB, then Parakeet Ultra, which speaks twenty-five but
-     * costs 670 MB — with the v3 it retired directly behind it, where only its existing owners see it. The language specialists follow, and the two 670 MB entries sink towards the bottom.
-     *
-     * **Whisper last**, before the live models. It is the one everybody recognises, which is exactly why
-     * it should not be the first thing offered: for almost every language in this catalog there is now
-     * something here that beats it at its size, and a name people already trust would otherwise collect
-     * the downloads by default.
-     *
-     * Two ordering rules the code depends on: family members must sit next to each other, and the
-     * streaming entries must stay a contiguous tail — [LocalModelSection] puts the "Live" heading in
-     * front of the first of them. Both are covered by tests rather than by hope.
-     */
+    /** Compatibility inventory, in picker order. Keep families contiguous and live models at the end. */
     val all: List<LocalModelSpec> = listOf(
-        PARAKEET_TDT_110M_EN,
-        CANARY_180M_FLASH,
-        PARAKEET_ULTRA,
-        PARAKEET_TDT_V3,
-        PARAKEET_UNIFIED_EN,
-        GRANITE_SPEECH_4_1,
-        COHERE_TRANSCRIBE_2,
         COHERE_TRANSCRIBE_2_NANO,
+        COHERE_TRANSCRIBE_2,
         COHERE_TRANSCRIBE,
-        QWEN3_ASR_06B,
+        PARAKEET_UNIFIED_EN,
+        PARAKEET_ULTRA,
+        TRANSCRIBE_PSY2,
+        GIGAAM_MULTILINGUAL_V2,
+        ODESA_1_MINI,
         QWEN3_ASR_Q4,
         QWEN3_ASR_Q5,
+        GRANITE_SPEECH_4_1,
+        GRANITE_SPEECH_5,
+        PARAKEET_TDT_110M_EN,
+        CANARY_180M_FLASH,
+        PARAKEET_TDT_V3,
+        QWEN3_ASR_06B,
         MOONSHINE_STREAMING_MEDIUM,
         FASTCONFORMER_DE,
         SENSE_VOICE_SMALL,
@@ -1215,49 +1300,17 @@ object LocalModelCatalog {
         NEMOTRON_3_5_STREAMING,
     )
 
-    /**
-     * The two models the setup wizard offers for [language] (issue #273): the one that fits, and the
-     * bigger one for anyone willing to trade storage for accuracy. Everything else stays one tap away
-     * behind "show all models" — a first-run screen that lists two dozen downloads is not a choice, it
-     * is an obstacle.
-     *
-     * [language] is a plain ISO code (`de`, `zh`); region and script are ignored.
-     *
-     * **Canary is deliberately absent**, although for English, German, French and Spanish it is the best
-     * accuracy-per-megabyte in the catalog. It is *told* its language rather than detecting it
-     * (`LocalTranscriptionProvider.canaryLanguage`), and during setup the input language is still on
-     * auto-detect — so it would be handed "en" and would transcribe German as English. Every model
-     * offered here either detects its own language (Whisper, SenseVoice) or is language-agnostic while
-     * decoding (the transducers).
-     */
-    fun onboardingPicks(language: String): List<LocalModelSpec> =
-        when (language.lowercase().substringBefore('-').substringBefore('_')) {
-            // SenseVoice was trained for these; Whisper only ever treated them as languages number
-            // seventy-something. Its fallback is the multilingual Whisper, not the English one.
-            "zh", "yue", "ja", "ko" -> listOf(SENSE_VOICE_SMALL, WHISPER_SMALL)
-            // v3 rather than v2: smaller, and the only Russian here that writes punctuation. v2 stays in
-            // the catalog for everyone who already has it, but there is no reason to hand it to anyone new.
-            "ru" -> listOf(GIGAAM_V3_RU, WHISPER_SMALL)
-            // Until #406 the German offer was Whisper Base or 670 MB, and the specialized model was the
-            // expensive one. FastConformer is specialized *and* the cheaper of the two, so the shape of
-            // this pair finally matches every other language: the one that fits, then the bigger one.
-            //
-            // The bigger one is [PARAKEET_ULTRA] rather than the German [PARAKEET_PRIMELINE_DE] since
-            // #414: on 200 FLEURS dev files it reads German at 5,23 % WER against primeline's 6,57 %, at
-            // the same 670 MB and the same speed, and it covers the other 24 languages besides — which
-            // matters for the many people who dictate in more than one. primeline stays in the picker
-            // for anyone who wants it: that measurement is read speech, and its own claim rests on
-            // Tuda-De, so it is enough to choose a default with and not enough to retire a specialist.
-            "de" -> listOf(FASTCONFORMER_DE, PARAKEET_ULTRA)
-            "en" -> listOf(PARAKEET_TDT_110M_EN, WHISPER_SMALL_EN)
-            else -> listOf(WHISPER_BASE, WHISPER_SMALL)
-        }
+    /** The preferred small and larger batch downloads, falling back to sherpa on non-ARM64. */
+    fun onboardingPicks(abis: List<String>): List<LocalModelSpec> {
+        val downloads = availableForAbis(abis)
+        return listOf(COHERE_TRANSCRIBE_2_NANO, COHERE_TRANSCRIBE_2, PARAKEET_UNIFIED_EN, PARAKEET_ULTRA)
+            .filter { it in downloads && !it.isStreaming && it.detectsLanguage }
+            .take(2)
+    }
 
     /**
-     * [all] folded into the rows the picker's first level shows: a family appears once, in the place of
-     * its first member, and everything else stands for itself. Thirty-four entries become twenty rows,
-     * of which [visibleTopLevel] shows eighteen to anyone new: sixteen models that are their own choice,
-     * plus Whisper and Kroko — the two retired entries are seen only by the people who have them.
+     * [all] folded into rows: a family appears once, in the place of its first member. Use
+     * [visibleTopLevel] for discovery; these unfiltered rows also include compatibility entries.
      *
      * Order is [all]'s, which is what keeps the streaming rows a contiguous tail and the "Live" heading
      * where it belongs. Relies on a family's members sitting next to each other — asserted by a test,
@@ -1278,31 +1331,26 @@ object LocalModelCatalog {
     }
 
     /**
-     * [topLevel] without the models a newer one has replaced — unless they are still on disk, because
-     * a model somebody is using cannot be hidden from them: they would have no way left to switch away
-     * from it or to get its bytes back.
-     *
-     * This is how a model is retired. Dropping it from [all] instead would make
-     * `LocalModelManager.installedIds` blind to it while its directory stays, and [kindOf] would build
-     * the wrong recognizer for anyone whose pick still names it.
+     * The downloadable catalog, plus any installed models so they can always be deleted.
+     * Installed models are selectable only when their native runtime is available.
      */
     fun visibleTopLevel(
         installed: Set<String>,
         abis: List<String>? = null,
-    ): List<LocalModelEntry> = topLevel.filter { entry ->
-        when (entry) {
-            is LocalModelEntry.Single ->
-                (entry.spec.supersededBy == null || entry.spec.id in installed) &&
-                    (abis == null || entry.spec.supportsAnyAbi(abis))
-            // No family has a superseded member today; when one does, the family row stays and the
-            // variant is filtered inside its own dialog instead.
-            is LocalModelEntry.Family -> true
+    ): List<LocalModelEntry> {
+        fun LocalModelSpec.visible() =
+            id in installed || (isOfferedForDownload && (abis == null || supportsAnyAbi(abis)))
+
+        return topLevel.mapNotNull { entry ->
+            when (entry) {
+                is LocalModelEntry.Single -> entry.takeIf { it.spec.visible() }
+                is LocalModelEntry.Family -> {
+                    val members = entry.members.filter { it.visible() }
+                    if (members.isEmpty()) null else entry.copy(members = members)
+                }
+            }
         }
     }
-
-    /** A family's variants, minus the retired ones nobody has installed. See [visibleTopLevel]. */
-    fun visibleMembers(family: LocalModelEntry.Family, installed: Set<String>): List<LocalModelSpec> =
-        family.members.filter { it.supersededBy == null || it.id in installed }
 
     /** Which recognizer [id] needs; unknown ids (a leftover pref) fall back to the Whisper shape. */
     fun kindOf(id: String): LocalModelKind = byId(id)?.kind ?: LocalModelKind.WHISPER

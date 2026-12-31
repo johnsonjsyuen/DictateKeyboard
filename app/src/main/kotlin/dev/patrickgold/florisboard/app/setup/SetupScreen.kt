@@ -78,7 +78,6 @@ import androidx.compose.ui.text.font.FontStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.core.content.ContextCompat
-import androidx.core.os.ConfigurationCompat
 import androidx.navigation.NavController
 import dev.patrickgold.florisboard.R
 import dev.patrickgold.florisboard.app.FlorisAppActivity
@@ -93,6 +92,7 @@ import dev.patrickgold.florisboard.app.Routes
 import dev.patrickgold.florisboard.dictate.provider.LocalModelCatalog
 import dev.patrickgold.florisboard.dictate.provider.LocalModelDownloads
 import dev.patrickgold.florisboard.dictate.provider.LocalModelManager
+import dev.patrickgold.florisboard.dictate.provider.LocalModelRuntime
 import dev.patrickgold.florisboard.dictate.provider.LocalModelSpec
 import dev.patrickgold.florisboard.dictate.provider.ProviderAccounts
 import dev.patrickgold.florisboard.dictate.provider.ProviderRegistry
@@ -113,7 +113,6 @@ import org.florisboard.lib.compose.FlorisStepLayout
 import org.florisboard.lib.compose.FlorisStepLayoutScope
 import org.florisboard.lib.compose.FlorisStepState
 import org.florisboard.lib.compose.stringRes
-import java.util.Locale
 
 /** The provider recommended to new (non-technical) users: fast and free for everyday dictation. */
 private const val RECOMMENDED_PROVIDER_ID = "groq"
@@ -874,12 +873,7 @@ private fun MoreWayRow(
 }
 
 /**
- * The on-device branch: two models rather than the catalog's two dozen.
- *
- * A first-run screen listing every download is not a choice, it is an obstacle — so the wizard offers
- * the one that fits the phone's language and the bigger one for anyone willing to trade storage for
- * accuracy (see [LocalModelCatalog.onboardingPicks]), and leaves the rest one tap away in the settings
- * list, which is built for browsing and already exists.
+ * The on-device branch: two compatible English-capable downloads, with the rest in settings.
  */
 @Composable
 private fun FlorisStepLayoutScope.OnDeviceChoice(
@@ -889,7 +883,7 @@ private fun FlorisStepLayoutScope.OnDeviceChoice(
 ) {
     val context = LocalContext.current
     val prefs by FlorisPreferenceStore
-    val picks = remember { LocalModelCatalog.onboardingPicks(deviceLanguage(context)) }
+    val picks = remember { LocalModelCatalog.onboardingPicks(LocalModelRuntime.abis) }
     val downloads by LocalModelDownloads.state.collectAsState()
     val installedTick by LocalModelDownloads.installedTick.collectAsState()
     // Only the two on offer, not the whole catalog: this runs during composition.
@@ -942,13 +936,7 @@ private fun FlorisStepLayoutScope.OnDeviceChoice(
         val download = downloads[spec.id]
         SetupModelCard(
             spec = spec,
-            note = stringRes(
-                if (index == 0) {
-                    R.string.setup__provider__local_recommended
-                } else {
-                    R.string.setup__provider__local_bigger
-                },
-            ),
+            note = if (index == 0) stringRes(R.string.setup__provider__local_recommended_english) else null,
             isInstalled = spec.id in installed,
             isActive = spec.id == activeModelId,
             percent = download?.takeIf { it.error == null }?.percent,
@@ -976,7 +964,7 @@ private fun FlorisStepLayoutScope.OnDeviceChoice(
 @Composable
 private fun SetupModelCard(
     spec: LocalModelSpec,
-    note: String,
+    note: String?,
     isInstalled: Boolean,
     isActive: Boolean,
     percent: Int?,
@@ -1000,12 +988,14 @@ private fun SetupModelCard(
                 style = MaterialTheme.typography.bodyMedium,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
             )
-            Text(
-                text = note,
-                style = MaterialTheme.typography.bodySmall,
-                color = MaterialTheme.colorScheme.primary,
-                modifier = Modifier.padding(top = 4.dp),
-            )
+            if (note != null) {
+                Text(
+                    text = note,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.primary,
+                    modifier = Modifier.padding(top = 4.dp),
+                )
+            }
             error?.let {
                 Text(
                     text = it,
@@ -1061,14 +1051,6 @@ private fun SetupModelCard(
         }
     }
 }
-
-/**
- * The phone's own language — the only thing the wizard knows about what is going to be spoken, since
- * the keyboard's subtypes have not been chosen at this point either.
- */
-private fun deviceLanguage(context: Context): String =
-    ConfigurationCompat.getLocales(context.resources.configuration)[0]?.language
-        ?: Locale.getDefault().language
 
 /** Which way through the provider step the user is currently on. */
 private enum class ProviderBranch { CHOICE, OWN_KEY, ON_DEVICE }

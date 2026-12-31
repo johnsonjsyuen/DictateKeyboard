@@ -82,15 +82,23 @@ internal class LocalModelState(
     val downloads: Map<String, LocalModelDownloads.State>,
     val activeModelId: String,
     val activeStreamingModelId: String,
+    private val runtimeAbis: List<String>,
 ) {
     fun isInstalled(spec: LocalModelSpec) = spec.id in installed
 
+    fun isSupported(spec: LocalModelSpec) = spec.supportsAnyAbi(runtimeAbis)
+
+    fun canSelect(spec: LocalModelSpec) = isSupported(spec) && isInstalled(spec)
+
+    fun canInstall(spec: LocalModelSpec) = isSupported(spec) && !isInstalled(spec) && spec.isOfferedForDownload
+
     fun isActive(spec: LocalModelSpec) =
-        spec.id == if (spec.isStreaming) activeStreamingModelId else activeModelId
+        canSelect(spec) && spec.id == if (spec.isStreaming) activeStreamingModelId else activeModelId
 
-    fun percentOf(spec: LocalModelSpec) = downloads[spec.id]?.takeIf { it.error == null }?.percent
+    fun percentOf(spec: LocalModelSpec) =
+        if (isSupported(spec)) downloads[spec.id]?.takeIf { it.error == null }?.percent else null
 
-    fun hasError(spec: LocalModelSpec) = downloads[spec.id]?.error != null
+    fun hasError(spec: LocalModelSpec) = isSupported(spec) && downloads[spec.id]?.error != null
 }
 
 @Composable
@@ -103,6 +111,7 @@ internal fun ModelRow(
     val isActive = state.isActive(spec)
     val downloadPercent = state.percentOf(spec)
     val downloading = downloadPercent != null
+    val selectable = state.canSelect(spec) && !downloading
     val error = if (state.hasError(spec)) stringRes(R.string.dictate__local_model_download_failed) else null
 
     Row(
@@ -119,7 +128,7 @@ internal fun ModelRow(
                 .weight(1f)
                 .selectable(
                     selected = isActive,
-                    enabled = isInstalled && !downloading,
+                    enabled = selectable,
                     role = Role.RadioButton,
                     onClick = { actions.onSelect(spec) },
                 ),
@@ -127,7 +136,7 @@ internal fun ModelRow(
         ) {
             RadioButton(
                 selected = isActive,
-                enabled = isInstalled && !downloading,
+                enabled = selectable,
                 onClick = null,
                 // Left at its own size with the gap spelled out, instead of centred in a 48 dp box: the
                 // gap to the text is the half that was doing something, the leading half was not.
@@ -144,6 +153,7 @@ internal fun ModelRow(
                     downloading -> stringRes(R.string.dictate__local_model_downloading)
                         .replace("{percent}", downloadPercent.toString())
                     isActive -> stringRes(R.string.dictate__local_model_status_active)
+                    !state.isSupported(spec) -> stringRes(R.string.dictate__local_model_status_incompatible)
                     isInstalled -> stringRes(R.string.dictate__local_model_status_installed)
                     else -> modelSizeLabel(spec.totalBytes)
                 }
@@ -181,12 +191,13 @@ internal fun ModelRow(
                     contentDescription = stringRes(R.string.dictate__local_model_action_delete),
                 )
             }
-            else -> IconButton(onClick = { actions.onInstall(spec) }) {
+            state.canInstall(spec) -> IconButton(onClick = { actions.onInstall(spec) }) {
                 Icon(
                     imageVector = Icons.Default.Download,
                     contentDescription = stringRes(R.string.dictate__local_model_action_install),
                 )
             }
+            else -> Unit
         }
     }
 }

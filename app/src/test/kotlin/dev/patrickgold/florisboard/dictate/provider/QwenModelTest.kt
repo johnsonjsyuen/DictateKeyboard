@@ -13,7 +13,7 @@ class QwenModelTest {
         assertTrue(LocalModelCatalog.availableForAbis(listOf("arm64-v8a", "armeabi-v7a")).any { it.id == id })
         for (abis in listOf(listOf("x86_64"), listOf("armeabi-v7a"), emptyList())) {
             assertFalse(LocalModelCatalog.availableForAbis(abis).any { it.id == id })
-            assertTrue(LocalModelCatalog.WHISPER_BASE in LocalModelCatalog.availableForAbis(abis))
+            assertTrue(LocalModelCatalog.PARAKEET_UNIFIED_EN in LocalModelCatalog.availableForAbis(abis))
         }
     }
 
