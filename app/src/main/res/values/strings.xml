@@ -1245,6 +1245,7 @@
     <string name="setup__provider__choice_server_title">Your own server</string>
     <string name="setup__provider__choice_server_body">Point Dictate at a speech server you run yourself, or any OpenAI-compatible endpoint.</string>
     <string name="setup__provider__local_intro">Speech recognition then runs on your phone: nothing is sent anywhere, and it works without a connection. Pick one model to download now — you can add or change models later.</string>
+    <string name="setup__provider__local_recommended_english">Recommended for English dictation</string>
     <string name="setup__provider__local_recommended" comment="Note under the first offered on-device model">Recommended for your language</string>
     <string name="setup__provider__local_bigger" comment="Note under the second offered on-device model">More accurate, but a much bigger download</string>
     <string name="setup__provider__local_download_btn">Download model</string>

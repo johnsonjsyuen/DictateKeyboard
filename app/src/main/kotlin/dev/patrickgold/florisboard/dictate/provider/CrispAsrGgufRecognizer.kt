@@ -12,7 +12,7 @@ enum class CrispAsrBackend(val nativeId: Int, val label: String) {
     GRANITE_SPEECH(1, "Granite Speech"),
     COHERE(2, "Cohere Transcribe"),
     MOONSHINE_STREAMING(3, "Moonshine"),
-    /** Same runtime and prompt template as [GRANITE_SPEECH], asked for punctuated, truecased output. */
+    /** Granite Speech 4.1 and 5.0, asked for punctuated, truecased output. */
     GRANITE_SPEECH_4_1(4, "Granite Speech"),
     COHERE_V2(5, "Cohere Transcribe 2"),
 }
@@ -78,7 +78,7 @@ private object JniCrispAsrEngine : CrispAsrEngine {
 /**
  * A GGUF speech model on the CrispASR runtime (Qwen3-ASR, Granite Speech, Cohere Transcribe,
  * Moonshine). [language] is the user's input language as a bare ISO-639-1 code, or empty for
- * auto-detect; it is read on every decode so switching languages never reloads a model of 0.5–1.5 GB.
+ * auto-detect; it is read on every decode so switching languages never reloads the weights.
  * Backends that detect the language themselves, or know only one, ignore it.
  */
 internal class CrispAsrGgufRecognizer(

@@ -13,8 +13,8 @@ package dev.patrickgold.florisboard.dictate.provider
 import dev.patrickgold.florisboard.dictate.DictateLanguages
 import kotlin.test.Test
 import kotlin.test.assertEquals
+import kotlin.test.assertFalse
 import kotlin.test.assertNotNull
-import kotlin.test.assertNull
 import kotlin.test.assertTrue
 
 /**
@@ -112,9 +112,8 @@ class LocalModelCatalogTest {
     }
 
     @Test
-    fun `the chinese-capable model is offered and points at the original`() {
+    fun `legacy SenseVoice still points at the original weights`() {
         val spec = assertNotNull(LocalModelCatalog.byId("sense-voice-small"), "SenseVoice is missing (#262)")
-        assertTrue(spec in LocalModelCatalog.all, "SenseVoice is not offered in the picker")
         // The 2025-09-09 export under a near-identical name is a Cantonese fine-tune, not a newer
         // version — pinning the hash here is what keeps that mistake from creeping back in.
         val modelFile = spec.files.first { it.destName == model }
@@ -124,57 +123,18 @@ class LocalModelCatalogTest {
         )
     }
 
-    /**
-     * The wizard's shortlist (#273). What is being protected here is not the exact pair but the property
-     * that makes the offer safe to accept blindly: during setup the input language is still on
-     * auto-detect, so a model that has to be *told* its language would be handed the wrong one.
-     */
     @Test
-    fun `the onboarding shortlist only offers models that find the language themselves`() {
-        val languages = listOf("de", "en", "ru", "zh", "yue", "ja", "ko", "fr", "th", "", "de-DE", "zh_CN")
-        for (language in languages) {
-            val picks = LocalModelCatalog.onboardingPicks(language)
-            assertEquals(2, picks.size, "'$language' should be offered exactly two models")
-            assertEquals(picks.distinct(), picks, "'$language' offers the same model twice")
-            for (spec in picks) {
-                assertTrue(spec in LocalModelCatalog.all, "${spec.id} is not in the catalog")
-                assertTrue(
-                    !spec.isStreaming,
-                    "${spec.id} is a live model and only works with real-time transcription switched on",
-                )
-                // Canary is told its language and would default to English (LocalTranscriptionProvider).
-                assertTrue(
-                    spec.detectsLanguage,
-                    "${spec.id} must be told its language, which setup has not asked for yet",
-                )
-                // The shortlist is the one place a retired model could still reach somebody brand new:
-                // visibleTopLevel hides them from the picker, but this list bypasses it entirely.
-                assertNull(
-                    spec.supersededBy,
-                    "${spec.id} was retired in favour of ${spec.supersededBy}, so setup must not offer it",
-                )
-            }
+    fun `the setup shortlist is drawn from the supported batch downloads`() {
+        for ((abi, expected) in mapOf(
+            "arm64-v8a" to listOf("cohere-transcribe-2.0-nano", "cohere-transcribe-2.0"),
+            "x86_64" to listOf("parakeet-unified-en-0.6b", "parakeet-ultra"),
+            "armeabi-v7a" to listOf("parakeet-unified-en-0.6b", "parakeet-ultra"),
+        )) {
+            val picks = LocalModelCatalog.onboardingPicks(listOf(abi))
+            assertEquals(expected, picks.map { it.id })
+            assertTrue(picks.all { it.detectsLanguage && !it.isStreaming })
+            assertTrue(LocalModelCatalog.availableForAbis(listOf(abi)).containsAll(picks))
         }
-    }
-
-    @Test
-    fun `the onboarding shortlist prefers the specialized model where one exists`() {
-        assertEquals("sense-voice-small", LocalModelCatalog.onboardingPicks("zh").first().id)
-        assertEquals("sense-voice-small", LocalModelCatalog.onboardingPicks("ja").first().id)
-        // v3, not the v2 that is still in the catalog for the people who already installed it (#406).
-        assertEquals("gigaam-v3-ru", LocalModelCatalog.onboardingPicks("ru").first().id)
-        // German is offered its own specialized model first and the 670 MB one as the bigger alternative.
-        assertEquals("fastconformer-de", LocalModelCatalog.onboardingPicks("de").first().id)
-        // The bigger German offer is the multilingual Parakeet, not the German-only primeline, because
-        // it reads German better at the same size and speaks 24 more languages (#414).
-        assertEquals("parakeet-ultra", LocalModelCatalog.onboardingPicks("de")[1].id)
-        assertEquals("parakeet-tdt-110m-en", LocalModelCatalog.onboardingPicks("en").first().id)
-        assertEquals("whisper-base", LocalModelCatalog.onboardingPicks("fr").first().id)
-        // A region or script suffix must not fall through to the default.
-        assertEquals(
-            LocalModelCatalog.onboardingPicks("zh"),
-            LocalModelCatalog.onboardingPicks("zh-Hans-CN"),
-        )
     }
 
     /**
@@ -227,54 +187,70 @@ class LocalModelCatalogTest {
         )
     }
 
-    /**
-     * The catalog's order *is* the picker's order, so the decision about what people meet first lives
-     * in a list literal and would otherwise be undone by the next person appending an entry.
-     */
-    @Test
-    fun `the picker leads with the small broadly useful models and ends with Whisper`() {
-        val rows = LocalModelCatalog.topLevel
-        val first = assertNotNull(rows.first() as? LocalModelEntry.Single)
-        assertEquals("parakeet-tdt-110m-en", first.spec.id, "the cheapest good English model is not first")
+    private fun visibleSpecs(installed: Set<String> = emptySet()): List<LocalModelSpec> =
+        LocalModelCatalog.visibleTopLevel(installed).flatMap { entry ->
+            when (entry) {
+                is LocalModelEntry.Single -> listOf(entry.spec)
+                is LocalModelEntry.Family -> entry.members
+            }
+        }
 
-        val oneShot = rows.filter { !it.isStreaming }
-        val last = assertNotNull(oneShot.last() as? LocalModelEntry.Family, "Whisper is not the last row")
+    @Test
+    fun `the download catalog leads with Nano and offers only English-capable models`() {
+        val offered = visibleSpecs()
+        assertEquals("cohere-transcribe-2.0-nano", offered.first().id)
         assertEquals(
-            LocalModelFamily.WHISPER, last.family,
-            "Whisper must stay at the bottom: it is the name people recognise, and for nearly every " +
-                "language here something else now beats it at the same size",
+            setOf(
+                "cohere-transcribe-2.0-nano", "cohere-transcribe-2.0", "cohere-transcribe-03-2026",
+                "parakeet-ultra", "parakeet-unified-en-0.6b", "nemotron-3.5-asr-streaming-560ms",
+                "qwen3-asr-1.7b-q4-k", "qwen3-asr-1.7b-q5-k", "granite-speech-4.1-2b",
+                "odesa-1-mini", "granite-speech-5.0-2b", "transcribepsy2-0.6b", "gigaam-multilingual-v2",
+            ),
+            offered.mapTo(mutableSetOf()) { it.id },
         )
+        assertTrue(offered.all { "en" in it.languages })
+        assertTrue(LocalModelCatalog.visibleTopLevel(emptySet()).none { it is LocalModelEntry.Family })
     }
 
-    /**
-     * A retired model is hidden from everyone who does not already have it, and shown to everyone who
-     * does — hiding it from them would strand its bytes and leave them no way to switch away.
-     */
     @Test
-    fun `a superseded model is offered to nobody new and taken from nobody who has it`() {
-        val superseded = LocalModelCatalog.all.filter { it.supersededBy != null }
-        assertTrue(superseded.isNotEmpty(), "this test is about retiring models; none is retired")
-        for (spec in superseded) {
-            assertNotNull(
-                LocalModelCatalog.byId(spec.supersededBy!!),
-                "${spec.id} points at a replacement that is not in the catalog",
-            )
-            val withoutIt = LocalModelCatalog.visibleTopLevel(emptySet())
-            assertTrue(
-                withoutIt.none { it is LocalModelEntry.Single && it.spec.id == spec.id },
-                "${spec.id} is still offered to someone who does not have it",
-            )
-            val withIt = LocalModelCatalog.visibleTopLevel(setOf(spec.id))
-            assertTrue(
-                withIt.any { it is LocalModelEntry.Single && it.spec.id == spec.id },
-                "${spec.id} vanished for someone who has it installed, stranding its files",
-            )
+    fun `retired models return only when installed and keep their original recognizer`() {
+        val fresh = visibleSpecs()
+        val legacy = LocalModelCatalog.all - fresh.toSet()
+        assertTrue(legacy.any { it.family != null })
+        assertTrue(legacy.any { it.family == null })
+        for (spec in legacy) {
+            assertEquals(fresh.toSet() + spec, visibleSpecs(setOf(spec.id)).toSet())
+            assertEquals(spec.kind, LocalModelCatalog.kindOf(spec.id))
+            spec.supersededBy?.let { assertNotNull(LocalModelCatalog.byId(it)) }
         }
-        // Everything else is unaffected either way.
-        assertEquals(
-            LocalModelCatalog.topLevel.size - superseded.size,
-            LocalModelCatalog.visibleTopLevel(emptySet()).size,
-        )
+    }
+
+    @Test
+    fun `new models are batch only and use verified files for their respective runtime`() {
+        val ggufModels = listOf("odesa-1-mini", "granite-speech-5.0-2b")
+        val onnxModels = listOf("transcribepsy2-0.6b", "gigaam-multilingual-v2")
+        for (id in ggufModels + onnxModels) {
+            val spec = assertNotNull(LocalModelCatalog.byId(id))
+            assertTrue(spec in LocalModelCatalog.batchOnly)
+            assertTrue(spec.detectsLanguage)
+            assertTrue("en" in spec.languages)
+            assertTrue(spec.splitsLongAudio)
+            if (id in ggufModels) {
+                assertNotNull(spec.kind.crispAsrBackend)
+                assertFalse(spec in LocalModelCatalog.availableForAbis(listOf("x86_64")))
+                assertTrue(spec in LocalModelCatalog.availableForAbis(listOf("arm64-v8a")))
+            } else {
+                assertEquals(LocalModelKind.NEMO_TRANSDUCER, spec.kind)
+                assertTrue(spec in LocalModelCatalog.availableForAbis(listOf("x86_64")))
+            }
+        }
+        val odesa = assertNotNull(LocalModelCatalog.byId("odesa-1-mini"))
+        assertEquals(listOf("en"), odesa.languages)
+        assertEquals(CrispAsrBackend.QWEN3_ASR, odesa.kind.crispAsrBackend)
+        val granite = assertNotNull(LocalModelCatalog.byId("granite-speech-5.0-2b"))
+        assertEquals(CrispAsrBackend.GRANITE_SPEECH_4_1, granite.kind.crispAsrBackend)
+        assertTrue(granite.totalBytes > Int.MAX_VALUE)
+        assertEquals(28, LocalModelCatalog.GIGAAM_MULTILINGUAL_V2.maxSegmentSeconds)
     }
 
     /** The "Live" heading is placed in front of the first streaming *row*, so the tail has to hold here too. */

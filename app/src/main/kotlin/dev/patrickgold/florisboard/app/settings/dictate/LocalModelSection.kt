@@ -42,6 +42,7 @@ import kotlinx.coroutines.launch
 import dev.patrickgold.florisboard.dictate.provider.LocalModelCatalog
 import dev.patrickgold.florisboard.dictate.provider.LocalModelDownloads
 import dev.patrickgold.florisboard.dictate.provider.LocalModelEntry
+import dev.patrickgold.florisboard.dictate.provider.LocalModelFamily
 import dev.patrickgold.florisboard.dictate.provider.LocalModelManager
 import dev.patrickgold.florisboard.dictate.provider.LocalModelSpec
 import kotlin.math.roundToInt
@@ -49,7 +50,7 @@ import org.florisboard.lib.compose.stringRes
 
 /**
  * Provider-editor body for the on-device (offline) transcription provider (issue #104). Instead of an
- * API key + remote model picker, it lists the downloadable Whisper models with install / delete /
+ * API key + remote model picker, it lists the on-device models with install / delete /
  * cancel actions and a live download progress bar, and lets the user pick which installed model is
  * active. The active model id is reported via [onActiveModelChange] and persisted by the caller when the
  * dialog is confirmed; installs/deletes take effect immediately on disk.
@@ -84,8 +85,11 @@ fun LocalModelSection(
 
     val prefs by FlorisPreferenceStore
 
-    /** The family whose variants are open over this dialog, or null while the first level is showing. */
-    var openFamily by remember { mutableStateOf<LocalModelEntry.Family?>(null) }
+    // Store the family key, not a snapshot of its members: deleting a retired model can remove its row.
+    var openFamily by remember { mutableStateOf<LocalModelFamily?>(null) }
+    val rows = remember(installed) {
+        LocalModelCatalog.visibleTopLevel(installed, Build.SUPPORTED_ABIS.toList())
+    }
 
     val rowState = LocalModelState(
         installed = installed,
@@ -204,13 +208,10 @@ fun LocalModelSection(
         )
         HorizontalDivider(modifier = Modifier.padding(top = 4.dp, bottom = 12.dp))
 
-        // One list, in catalog order, with only the live models set apart. Ordered there by what most
-        // people will want rather than by architecture, so the small broadly-useful models come first
-        // and Whisper sits at the bottom.
-        ModelRows(LocalModelCatalog.visibleTopLevel(installed, Build.SUPPORTED_ABIS.toList()), rowState, rowActions) { openFamily = it }
+        ModelRows(rows, rowState, rowActions) { openFamily = it.family }
     }
 
-    openFamily?.let { entry ->
+    rows.filterIsInstance<LocalModelEntry.Family>().firstOrNull { it.family == openFamily }?.let { entry ->
         LocalModelFamilyDialog(
             entry = entry,
             state = rowState,
