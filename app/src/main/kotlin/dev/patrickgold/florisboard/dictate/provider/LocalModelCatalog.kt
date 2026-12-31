@@ -196,6 +196,9 @@ data class LocalModelSpec(
     val isOfferedForDownload: Boolean
         get() = !legacyOnly && supersededBy == null && "en" in languages
 
+    fun supportsAnyAbi(abis: List<String>): Boolean =
+        supportedAbis.isEmpty() || abis.any(supportedAbis::contains)
+
     /**
      * Whether a long recording is cut into pieces at speech pauses before decoding.
      *
@@ -1245,9 +1248,6 @@ object LocalModelCatalog {
     fun availableForAbis(abis: List<String>): List<LocalModelSpec> =
         all.filter { it.isOfferedForDownload && it.supportsAnyAbi(abis) }
 
-    private fun LocalModelSpec.supportsAnyAbi(abis: List<String>): Boolean =
-        supportedAbis.isEmpty() || abis.any(supportedAbis::contains)
-
     /** Install-dir id of the on-device Smart Turn v3 classifier (issue #191). */
     const val SMART_TURN_ID = "smart-turn-v3"
 
@@ -1331,15 +1331,15 @@ object LocalModelCatalog {
     }
 
     /**
-     * The downloadable catalog, plus any retired models still installed. Keep installed legacy models
-     * selectable and deletable without advertising them again once removed.
+     * The downloadable catalog, plus any installed models so they can always be deleted.
+     * Installed models are selectable only when their native runtime is available.
      */
     fun visibleTopLevel(
         installed: Set<String>,
         abis: List<String>? = null,
     ): List<LocalModelEntry> {
         fun LocalModelSpec.visible() =
-            (id in installed || isOfferedForDownload) && (abis == null || supportsAnyAbi(abis))
+            id in installed || (isOfferedForDownload && (abis == null || supportsAnyAbi(abis)))
 
         return topLevel.mapNotNull { entry ->
             when (entry) {

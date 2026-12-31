@@ -10,6 +10,7 @@
 
 package dev.patrickgold.florisboard.dictate.provider
 
+import dev.patrickgold.florisboard.app.settings.dictate.LocalModelState
 import dev.patrickgold.florisboard.dictate.DictateLanguages
 import kotlin.test.Test
 import kotlin.test.assertEquals
@@ -205,6 +206,30 @@ class LocalModelCatalogTest {
                 LocalModelCatalog.visibleTopLevel(emptySet(), processAbis)
                     .filterIsInstance<LocalModelEntry.Single>().any { it.spec == LocalModelCatalog.COHERE_TRANSCRIBE_2_NANO },
             )
+        }
+    }
+
+    @Test
+    fun `an incompatible installed model remains visible for deletion only`() {
+        val abis = listOf("armeabi-v7a")
+        for (spec in listOf(LocalModelCatalog.COHERE_TRANSCRIBE_2_NANO, LocalModelCatalog.QWEN3_ASR_06B)) {
+            val installed = setOf(spec.id)
+            val rows = LocalModelCatalog.visibleTopLevel(installed, abis).filterIsInstance<LocalModelEntry.Single>()
+            assertTrue(rows.any { it.spec == spec })
+            assertFalse(spec in LocalModelCatalog.availableForAbis(abis))
+            assertFalse(spec in LocalModelCatalog.onboardingPicks(abis))
+
+            val state = LocalModelState(
+                installed = installed,
+                downloads = emptyMap(),
+                activeModelId = spec.id,
+                activeStreamingModelId = "",
+                runtimeAbis = abis,
+            )
+            assertTrue(state.isInstalled(spec))
+            assertFalse(state.canSelect(spec))
+            assertFalse(state.canInstall(spec))
+            assertFalse(state.isActive(spec))
         }
     }
 

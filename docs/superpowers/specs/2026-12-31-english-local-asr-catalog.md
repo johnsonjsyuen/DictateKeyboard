@@ -15,9 +15,10 @@ of existing installations.
 - Keep legacy IDs, artifacts, and recognizer kinds in `LocalModelCatalog.all`. Separate
   eligibility for new downloads from records of installed models. Filter both individual
   rows and family members; omit empty families. Installed legacy options remain selectable
-  and deletable, and disappear after deletion. The confirmation warns that they cannot be
-  downloaded again in the app. ABI restrictions use the running process, not the device's
-  supported ABI list, and are shared by discovery and recognizer creation.
+  and deletable on compatible processes, and disappear after deletion. The confirmation warns
+  that they cannot be downloaded again in the app. ABI restrictions use the running process, not
+  the device's supported ABI list, and are shared by discovery, selection and recognizer creation.
+  Incompatible installed models are listed for deletion only, never selected as a fallback.
 - Put Nano first. Use Nano and full-size Cohere Transcribe 2 for setup in a 64-bit ARM process; fall back
   to Parakeet Unified English and Parakeet Ultra elsewhere without bypassing the catalog
   policy.
@@ -50,7 +51,7 @@ of existing installations.
 ## Errors
 | Condition | Handling |
 |---|---|
-| Unsupported ABI | Do not offer model; use compatible setup choices |
+| Unsupported ABI | No install or selection; do not hide the Delete action for installed files |
 | Size or SHA-256 mismatch | Existing staged install fails and cleans up |
 | Native recognizer failure | Existing transcription error, no new cloud fallback |
 | No authorized test device | Document unmeasured Android inference and resource use |

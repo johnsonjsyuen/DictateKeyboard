@@ -96,13 +96,14 @@ fun LocalModelSection(
         downloads = downloads,
         activeModelId = activeModelId,
         activeStreamingModelId = activeStreamingModelId,
+        runtimeAbis = LocalModelRuntime.abis,
     )
     // Built once and handed to both levels, so a Kroko variant behaves identically whether it is tapped
     // in the list or inside its family's dialog — including which of the two slots it lands in and what
     // the delete dialog afterwards has to repair.
     val rowActions = LocalModelActions(
         onSelect = { spec ->
-            if (spec.id in installed) {
+            if (rowState.canSelect(spec)) {
                 if (spec.isStreaming) onActiveStreamingModelChange(spec.id)
                 else onActiveModelChange(spec.id)
                 // The row says "tap to use", so it had better be the thing that transcribes.
@@ -110,10 +111,12 @@ fun LocalModelSection(
             }
         },
         onInstall = { spec ->
-            LocalModelDownloads.clearError(spec.id)
-            LocalModelDownloads.start(context, spec)
-            // Tell the user right away that they can leave — it keeps going in the background.
-            Toast.makeText(context, backgroundHint, Toast.LENGTH_SHORT).show()
+            if (rowState.canInstall(spec)) {
+                LocalModelDownloads.clearError(spec.id)
+                LocalModelDownloads.start(context, spec)
+                // The download keeps going in the background.
+                Toast.makeText(context, backgroundHint, Toast.LENGTH_SHORT).show()
+            }
         },
         onCancel = { spec -> LocalModelDownloads.cancel(spec.id) },
         onDelete = { spec -> pendingDelete = spec },
@@ -123,26 +126,25 @@ fun LocalModelSection(
     // into its own slot, since a streaming and a one-shot model are active side by side and must not
     // evict each other. Diffing against the previously known set is what identifies the *new* one;
     // seeding [known] from the current install state means opening the dialog changes nothing.
-    var known by remember { mutableStateOf(LocalModelManager.installedIds(context).toSet()) }
-    LaunchedEffect(installedTick, refreshTick) {
-        val ids = LocalModelManager.installedIds(context)
-        val installedNow = ids.toSet()
-        (installedNow - known).forEach { id ->
-            if (LocalModelCatalog.isStreaming(id)) onActiveStreamingModelChange(id) else onActiveModelChange(id)
-            // Several hundred megabytes are not downloaded by accident, and not while looking at
-            // something else: on this page, a model that lands is one the user asked for (issue #343).
-            onModelChosen()
-        }
-        known = installedNow
-        // Safety net for a pick that is gone (deleted, or a leftover id from an older version): fall back
-        // to something installed of the same kind rather than leaving the slot pointing at nothing.
-        val (streamingIds, batchIds) = ids.partition { LocalModelCatalog.isStreaming(it) }
-        if (activeModelId.isNotBlank() && activeModelId !in installedNow) {
+    var known by remember { mutableStateOf(installed) }
+    LaunchedEffect(installed) {
+        val usableIds = LocalModelCatalog.all
+            .filter { rowState.canSelect(it) }
+            .map { it.id }
+        val (streamingIds, batchIds) = usableIds.partition { LocalModelCatalog.isStreaming(it) }
+        // A previously selected model can be missing or incompatible after an app update.
+        if (activeModelId.isNotBlank() && activeModelId !in batchIds) {
             onActiveModelChange(batchIds.firstOrNull().orEmpty())
         }
-        if (activeStreamingModelId.isNotBlank() && activeStreamingModelId !in installedNow) {
+        if (activeStreamingModelId.isNotBlank() && activeStreamingModelId !in streamingIds) {
             onActiveStreamingModelChange(streamingIds.firstOrNull().orEmpty())
         }
+        // The user's new download takes precedence over a repaired selection (issue #343).
+        usableIds.filterNot { it in known }.forEach { id ->
+            if (LocalModelCatalog.isStreaming(id)) onActiveStreamingModelChange(id) else onActiveModelChange(id)
+            onModelChosen()
+        }
+        known = installed
     }
 
     Column {
@@ -226,10 +228,10 @@ fun LocalModelSection(
             onDismissRequest = { pendingDelete = null },
             title = { Text(spec.displayName) },
             text = {
-                val message = if (spec.isOfferedForDownload) {
-                    R.string.dictate__local_model_delete_confirm
-                } else {
-                    R.string.dictate__local_model_delete_retired_confirm
+                val message = when {
+                    !spec.isOfferedForDownload -> R.string.dictate__local_model_delete_retired_confirm
+                    !rowState.isSupported(spec) -> R.string.dictate__local_model_delete_incompatible_confirm
+                    else -> R.string.dictate__local_model_delete_confirm
                 }
                 Text(stringRes(message).replace("{model}", spec.displayName))
             },
