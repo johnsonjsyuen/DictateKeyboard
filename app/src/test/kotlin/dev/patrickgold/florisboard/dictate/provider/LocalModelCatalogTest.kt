@@ -187,6 +187,27 @@ class LocalModelCatalogTest {
         )
     }
 
+    @Test
+    fun `only a 64-bit ARM process is offered the ARM64 runtime even on a mixed ABI device`() {
+        for ((arch, is64Bit, hasCrispAsr) in listOf(
+            Triple("aarch64", true, true),
+            Triple("arm64", true, true),
+            Triple("aarch64", false, false),
+            Triple("armv8l", false, false),
+            Triple("x86_64", true, false),
+            Triple(null, true, false),
+        )) {
+            val processAbis = LocalModelRuntime.processAbis(arch, is64Bit)
+            val picks = LocalModelCatalog.onboardingPicks(processAbis)
+            assertEquals(hasCrispAsr, LocalModelCatalog.COHERE_TRANSCRIBE_2_NANO in picks)
+            assertEquals(
+                hasCrispAsr,
+                LocalModelCatalog.visibleTopLevel(emptySet(), processAbis)
+                    .filterIsInstance<LocalModelEntry.Single>().any { it.spec == LocalModelCatalog.COHERE_TRANSCRIBE_2_NANO },
+            )
+        }
+    }
+
     private fun visibleSpecs(installed: Set<String> = emptySet()): List<LocalModelSpec> =
         LocalModelCatalog.visibleTopLevel(installed).flatMap { entry ->
             when (entry) {
@@ -213,16 +234,45 @@ class LocalModelCatalogTest {
     }
 
     @Test
-    fun `retired models return only when installed and keep their original recognizer`() {
-        val fresh = visibleSpecs()
-        val legacy = LocalModelCatalog.all - fresh.toSet()
+    fun `all pre-refresh model IDs retain their original recognizer`() {
+        val previousIds = mapOf(
+            LocalModelKind.WHISPER to listOf(
+                "whisper-tiny", "whisper-base", "whisper-small", "whisper-tiny.en", "whisper-base.en", "whisper-small.en",
+            ),
+            LocalModelKind.NEMO_TRANSDUCER to listOf(
+                "parakeet-ultra", "parakeet-tdt-0.6b-v3", "parakeet-tdt-110m-en", "parakeet-unified-en-0.6b",
+                "parakeet-primeline-de", "fastconformer-de", "gigaam-v2-ru", "gigaam-v3-ru",
+                "nemotron-3.5-asr-streaming-560ms", "kroko-en", "kroko-de", "kroko-es", "kroko-fr",
+                "kroko-it", "kroko-nl", "kroko-pt", "kroko-sv", "kroko-tr", "kroko-he",
+            ),
+            LocalModelKind.CANARY to listOf("canary-180m-flash"),
+            LocalModelKind.DOLPHIN to listOf("dolphin-base"),
+            LocalModelKind.SENSE_VOICE to listOf("sense-voice-small"),
+            LocalModelKind.QWEN_GGUF to listOf("qwen3-asr-1.7b-q4-k", "qwen3-asr-1.7b-q5-k", "qwen3-asr-0.6b-q4-k"),
+            LocalModelKind.GRANITE_4_1_GGUF to listOf("granite-speech-4.1-2b"),
+            LocalModelKind.COHERE_GGUF to listOf("cohere-transcribe-03-2026"),
+            LocalModelKind.COHERE_V2_GGUF to listOf("cohere-transcribe-2.0", "cohere-transcribe-2.0-nano"),
+            LocalModelKind.MOONSHINE_GGUF to listOf("moonshine-streaming-medium"),
+        )
+        for ((kind, ids) in previousIds) {
+            for (id in ids) {
+                assertEquals(kind, assertNotNull(LocalModelCatalog.byId(id), "Lost existing model $id").kind)
+            }
+        }
+    }
+
+    @Test
+    fun `retired models return only when installed and cannot be advertised for redownload`() {
+        val fresh = visibleSpecs().toSet()
+        val legacy = LocalModelCatalog.all - fresh
         assertTrue(legacy.any { it.family != null })
         assertTrue(legacy.any { it.family == null })
         for (spec in legacy) {
-            assertEquals(fresh.toSet() + spec, visibleSpecs(setOf(spec.id)).toSet())
-            assertEquals(spec.kind, LocalModelCatalog.kindOf(spec.id))
+            assertFalse(spec.isOfferedForDownload)
+            assertEquals(fresh + spec, visibleSpecs(setOf(spec.id)).toSet())
             spec.supersededBy?.let { assertNotNull(LocalModelCatalog.byId(it)) }
         }
+        assertTrue(fresh.all { it.isOfferedForDownload })
     }
 
     @Test

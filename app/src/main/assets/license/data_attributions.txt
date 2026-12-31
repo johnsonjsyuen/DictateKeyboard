@@ -94,10 +94,11 @@ One-shot models — these transcribe after you stop speaking:
     https://creativecommons.org/licenses/by/4.0/
     Converted to ONNX and quantized to INT8 (verbatim only) by mujoosmanovic:
     https://huggingface.co/mujoosmanovic/sherpa-onnx-transcribepsy2-0.6b-int8
-  - GigaAM Multilingual v2 — © AI Sage, MIT.
+  - GigaAM Multilingual v2 — published by AI Sage, MIT License, Copyright (c) 2026 Giga.
     https://huggingface.co/ai-sage/GigaAM-Multilingual-v2
     Formatted offline ONNX export with INT8 encoder by mercxry:
     https://huggingface.co/mercxry/sherpa-onnx-gigaam-multilingual-v2-e2e-int8
+    License: https://huggingface.co/mercxry/sherpa-onnx-gigaam-multilingual-v2-e2e-int8/blob/9a5fe011966fc4a9292e800bd00522a9ebb75de0/LICENSE
   - Cohere Transcribe 2 and Nano (14 languages) — © Cohere Labs, Apache-2.0.
     https://huggingface.co/CohereLabs/cohere-transcribe-2.0
     https://huggingface.co/CohereLabs/cohere-transcribe-2.0-nano

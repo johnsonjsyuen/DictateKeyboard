@@ -21,7 +21,6 @@ import android.content.ClipboardManager
 import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
-import android.os.Build
 import androidx.activity.compose.ManagedActivityResultLauncher
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
@@ -93,6 +92,7 @@ import dev.patrickgold.florisboard.app.Routes
 import dev.patrickgold.florisboard.dictate.provider.LocalModelCatalog
 import dev.patrickgold.florisboard.dictate.provider.LocalModelDownloads
 import dev.patrickgold.florisboard.dictate.provider.LocalModelManager
+import dev.patrickgold.florisboard.dictate.provider.LocalModelRuntime
 import dev.patrickgold.florisboard.dictate.provider.LocalModelSpec
 import dev.patrickgold.florisboard.dictate.provider.ProviderAccounts
 import dev.patrickgold.florisboard.dictate.provider.ProviderRegistry
@@ -883,7 +883,7 @@ private fun FlorisStepLayoutScope.OnDeviceChoice(
 ) {
     val context = LocalContext.current
     val prefs by FlorisPreferenceStore
-    val picks = remember { LocalModelCatalog.onboardingPicks(Build.SUPPORTED_ABIS.toList()) }
+    val picks = remember { LocalModelCatalog.onboardingPicks(LocalModelRuntime.abis) }
     val downloads by LocalModelDownloads.state.collectAsState()
     val installedTick by LocalModelDownloads.installedTick.collectAsState()
     // Only the two on offer, not the whole catalog: this runs during composition.

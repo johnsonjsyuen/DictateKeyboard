@@ -22,7 +22,6 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Slider
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
-import android.os.Build
 import android.widget.Toast
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
@@ -44,6 +43,7 @@ import dev.patrickgold.florisboard.dictate.provider.LocalModelDownloads
 import dev.patrickgold.florisboard.dictate.provider.LocalModelEntry
 import dev.patrickgold.florisboard.dictate.provider.LocalModelFamily
 import dev.patrickgold.florisboard.dictate.provider.LocalModelManager
+import dev.patrickgold.florisboard.dictate.provider.LocalModelRuntime
 import dev.patrickgold.florisboard.dictate.provider.LocalModelSpec
 import kotlin.math.roundToInt
 import org.florisboard.lib.compose.stringRes
@@ -88,7 +88,7 @@ fun LocalModelSection(
     // Store the family key, not a snapshot of its members: deleting a retired model can remove its row.
     var openFamily by remember { mutableStateOf<LocalModelFamily?>(null) }
     val rows = remember(installed) {
-        LocalModelCatalog.visibleTopLevel(installed, Build.SUPPORTED_ABIS.toList())
+        LocalModelCatalog.visibleTopLevel(installed, LocalModelRuntime.abis)
     }
 
     val rowState = LocalModelState(
@@ -226,9 +226,12 @@ fun LocalModelSection(
             onDismissRequest = { pendingDelete = null },
             title = { Text(spec.displayName) },
             text = {
-                Text(
-                    stringRes(R.string.dictate__local_model_delete_confirm).replace("{model}", spec.displayName),
-                )
+                val message = if (spec.isOfferedForDownload) {
+                    R.string.dictate__local_model_delete_confirm
+                } else {
+                    R.string.dictate__local_model_delete_retired_confirm
+                }
+                Text(stringRes(message).replace("{model}", spec.displayName))
             },
             confirmButton = {
                 TextButton(onClick = {

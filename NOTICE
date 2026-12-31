@@ -124,7 +124,7 @@ Derived from NVIDIA Parakeet TDT 0.6B v3, CC BY 4.0:
 https://huggingface.co/nvidia/parakeet-tdt-0.6b-v3
 ONNX/INT8 conversion (verbatim mode) by mujoosmanovic:
 https://huggingface.co/mujoosmanovic/sherpa-onnx-transcribepsy2-0.6b-int8
-GigaAM Multilingual v2, AI Sage, MIT License:
+GigaAM Multilingual v2, published by AI Sage, MIT License, Copyright (c) 2026 Giga:
 https://huggingface.co/ai-sage/GigaAM-Multilingual-v2
 Formatted ONNX/INT8 encoder export by mercxry:
 https://huggingface.co/mercxry/sherpa-onnx-gigaam-multilingual-v2-e2e-int8

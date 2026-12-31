@@ -15,8 +15,10 @@ of existing installations.
 - Keep legacy IDs, artifacts, and recognizer kinds in `LocalModelCatalog.all`. Separate
   eligibility for new downloads from records of installed models. Filter both individual
   rows and family members; omit empty families. Installed legacy options remain selectable
-  and deletable, and disappear after deletion. ABI restrictions still apply.
-- Put Nano first. Use Nano and full-size Cohere Transcribe 2 for setup on ARM64; fall back
+  and deletable, and disappear after deletion. The confirmation warns that they cannot be
+  downloaded again in the app. ABI restrictions use the running process, not the device's
+  supported ABI list, and are shared by discovery and recognizer creation.
+- Put Nano first. Use Nano and full-size Cohere Transcribe 2 for setup in a 64-bit ARM process; fall back
   to Parakeet Unified English and Parakeet Ultra elsewhere without bypassing the catalog
   policy.
 - Reuse the existing model manager and VAD. Odesa uses the native Qwen3 family on ARM64;
@@ -38,9 +40,9 @@ of existing installations.
 | Check | Acceptance |
 |---|---|
 | New installs | Nano is first and the only small download; every offer supports English |
-| Installed legacy | Single and grouped legacy entries remain visible one by one |
+| Installed legacy | All 36 pre-refresh IDs keep their recognizer; single and grouped legacy entries stay visible when installed |
 | Missing/last family member | No empty families and no retired download appears in the family |
-| Setup | Two downloadable one-shot choices for supported ABI sets; no unsupported GGUF |
+| Setup | Two downloadable one-shot choices for supported processes; no GGUF in a 32-bit or x86-64 process |
 | Catalog metadata | Each new ID has expected recognizer, languages, file shape, window, and attribution |
 | Host inference | Known English audio produces meaningful text with verified exports and pinned runtimes |
 | Android verification | Run focused Gradle tests and cross-build; report phone verification separately |

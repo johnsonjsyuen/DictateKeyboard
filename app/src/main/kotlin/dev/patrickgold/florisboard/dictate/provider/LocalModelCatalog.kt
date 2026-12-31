@@ -192,6 +192,10 @@ data class LocalModelSpec(
 ) {
     val totalBytes: Long get() = files.sumOf { it.sizeBytes }
 
+    /** In the fresh catalog, independently of the runtime available on this device. */
+    val isOfferedForDownload: Boolean
+        get() = !legacyOnly && supersededBy == null && "en" in languages
+
     /**
      * Whether a long recording is cut into pieces at speech pauses before decoding.
      *
@@ -1240,9 +1244,6 @@ object LocalModelCatalog {
     /** New downloads, in picker order, with an available runtime. */
     fun availableForAbis(abis: List<String>): List<LocalModelSpec> =
         all.filter { it.isOfferedForDownload && it.supportsAnyAbi(abis) }
-
-    private val LocalModelSpec.isOfferedForDownload: Boolean
-        get() = !legacyOnly && supersededBy == null && "en" in languages
 
     private fun LocalModelSpec.supportsAnyAbi(abis: List<String>): Boolean =
         supportedAbis.isEmpty() || abis.any(supportedAbis::contains)
