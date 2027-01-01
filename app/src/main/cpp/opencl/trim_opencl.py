@@ -272,6 +272,15 @@ def trim_ggml_opencl_cpp(ocl_path: Path, profile_compile: bool = False) -> None:
                 #err, err_, __FILE__, __LINE__);                    \\
             throw ggml_cl_error(std::string(#err) + " error " + std::to_string(err_), err_); \\
         }                                                           \\
+    } while (0)
+
+#define CL_RELEASE_NOEXCEPT(expr)                                   \\
+    do {                                                            \\
+        cl_int err_ = (expr);                                       \\
+        if (err_ != CL_SUCCESS) {                                   \\
+            GGML_LOG_ERROR("ggml_opencl: %s error %d at %s:%d\\n",  \\
+                #expr, err_, __FILE__, __LINE__);                   \\
+        }                                                           \\
     } while (0)""",
         "cl_check_throw",
     )
@@ -456,29 +465,8 @@ def trim_ggml_opencl_cpp(ocl_path: Path, profile_compile: bool = False) -> None:
         "transpose_ctx_scratch",
     )
 
-    # 9. Delete ggml_backend wrapper in ggml_backend_opencl_free and keep destructors noexcept-safe
-    for dtor_sig in (
-        "~ggml_backend_opencl_context()",
-        "~ggml_backend_opencl_buffer_context()",
-        "~ggml_cl_flash_attn_temp_buffer()",
-    ):
-        idx = text.find(dtor_sig)
-        if idx == -1:
-            raise RuntimeError(f"Could not find destructor {dtor_sig}")
-        b0 = text.find("{", idx)
-        depth = 0
-        j = b0
-        while j < len(text):
-            if text[j] == "{":
-                depth += 1
-            elif text[j] == "}":
-                depth -= 1
-                if depth == 0:
-                    break
-            j += 1
-        body = text[b0 : j + 1]
-        body = re.sub(r"CL_CHECK\((clRelease[A-Za-z]+\([^)]+\))\)", r"\1", body)
-        text = text[:b0] + body + text[j + 1 :]
+    # 9. Delete the ggml_backend wrapper in ggml_backend_opencl_free.
+    #    (All clRelease* calls are converted to non-throwing CL_RELEASE_NOEXCEPT at the end.)
 
     text = replace_once(
         text,
@@ -504,7 +492,7 @@ static void ggml_backend_opencl_free(ggml_backend_t backend) {
         "free_delete_backend",
     )
 
-    # 10. Pipeline Q4_K weight uploads using per-context accounting + recoverable allocation check
+    # 10. Pipeline Q4_K weight uploads using per-context accounting + RAII temp buffer + recoverable allocation check
     text = replace_once(
         text,
         '        cl_mem data_device = ggml_cl_create_temp_upload_buffer(context, queue, ggml_nbytes(tensor), data, tensor->name);\n'
@@ -512,7 +500,8 @@ static void ggml_backend_opencl_free(ggml_backend_t backend) {
         '        cl_mem data_device = ggml_cl_create_temp_upload_buffer(context, queue, ggml_nbytes(tensor), data, tensor->name);\n'
         '        if (data_device == NULL) {\n'
         '            throw ggml_cl_error("q4_K set_tensor: temp upload buffer alloc failed", CL_MEM_OBJECT_ALLOCATION_FAILURE);\n'
-        '        }',
+        '        }\n'
+        '        struct ScopedClMem { cl_mem m = nullptr; ~ScopedClMem() { if (m) CL_RELEASE_NOEXCEPT(clReleaseMemObject(m)); } } data_device_guard{data_device};',
         "q4k_temp_buf_throw",
     )
 
@@ -557,7 +546,8 @@ static void ggml_backend_opencl_free(ggml_backend_t backend) {
         }
 #endif // GGML_OPENCL_USE_ADRENO_KERNELS"""
     q4k_upload_new = """        CL_CHECK(clEnqueueNDRangeKernel(queue, kernel, 3, NULL, global_work_size, local_work_size, 0, NULL, NULL));
-        CL_CHECK(clReleaseMemObject(data_device));
+        CL_RELEASE_NOEXCEPT(clReleaseMemObject(data_device));
+        data_device_guard.m = nullptr;
 
         tensor->extra  = extra;
 #ifdef GGML_OPENCL_USE_ADRENO_KERNELS
@@ -647,7 +637,8 @@ static void ggml_backend_opencl_free(ggml_backend_t backend) {
     text = wrap_function_body(
         text,
         "static void ggml_backend_opencl_buffer_set_tensor(ggml_backend_buffer_t buffer, ggml_tensor * tensor, const void * data, size_t offset, size_t size)",
-        "",
+        '\n        auto * _set_dc = (ggml_backend_opencl_device_context *) buffer->buft->device->context;\n'
+        '        if (_set_dc && _set_dc->backend_ctx && _set_dc->backend_ctx->had_error) return;\n',
         '        auto * _dc = (ggml_backend_opencl_device_context *) buffer->buft->device->context;\n'
         '        if (_dc && _dc->backend_ctx) _dc->backend_ctx->had_error = true;\n'
         '        GGML_LOG_ERROR("ggml_opencl: set_tensor failed: %s\\n", _cl_e.what());',
@@ -759,6 +750,10 @@ static void ggml_backend_opencl_free(ggml_backend_t backend) {
             "    return p;",
             "prof_end",
         )
+
+    # 12. Make every clRelease* call across the entire file non-throwing (eliminating std::terminate
+    #     from all destructors, reset() methods, and free() paths).
+    text = re.sub(r"CL_CHECK\((clRelease(?:MemObject|Kernel|Program|Event)\([^)]+\))\)", r"CL_RELEASE_NOEXCEPT(\1)", text)
 
     ocl_path.write_text(text)
     print(f"Trimmed & hardened ggml-opencl: kept {kept_count} kernel programs, dropped {dropped_count} programs.")

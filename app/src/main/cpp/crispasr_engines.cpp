@@ -204,6 +204,11 @@ public:
     ~CohereV2Engine() override { cohere_v2_free(ctx_); }
 
     std::string decode(const float* samples, size_t count, const std::string& language) override {
+        if (!ctx_) {
+            ctx_ = init_context(false);
+            if (!ctx_) throw std::runtime_error("Cohere Transcribe 2 CPU fallback loading failed");
+            refresh_backend_info();
+        }
         auto run_once = [&]() -> char* {
             const char* lang = !language.empty() && cohere_v2_is_supported_language(ctx_, language.c_str())
                 ? language.c_str() : "auto";
@@ -215,6 +220,7 @@ public:
             cohere_v2_free(ctx_);
             ctx_ = nullptr;
             using_opencl_hybrid_ = false;
+            backend_info_ = "unloaded";
             ctx_ = init_context(false);
             if (!ctx_) throw std::runtime_error("Cohere Transcribe 2 CPU fallback loading failed");
             refresh_backend_info();
@@ -251,6 +257,11 @@ private:
     }
 
     void refresh_backend_info() {
+        if (!ctx_) {
+            backend_info_ = "unloaded";
+            using_opencl_hybrid_ = false;
+            return;
+        }
         char info[256] = {};
         cohere_v2_describe_backend(ctx_, info, sizeof(info));
         backend_info_ = info[0] ? std::string(info) : std::string("CPU");
