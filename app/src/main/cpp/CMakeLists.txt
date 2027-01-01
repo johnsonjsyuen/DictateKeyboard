@@ -6,9 +6,35 @@ set(CMAKE_POSITION_INDEPENDENT_CODE ON)
 set(CMAKE_C_VISIBILITY_PRESET hidden)
 set(CMAKE_CXX_VISIBILITY_PRESET hidden)
 set(CMAKE_VISIBILITY_INLINES_HIDDEN ON)
-if(NOT EXISTS "${CRISPASR_SOURCE}/src/qwen3_asr.cpp")
+if(NOT EXISTS "${CRISPASR_SOURCE}/src/qwen3_asr.cpp" OR NOT EXISTS "${CRISPASR_SOURCE}/src/cohere_v2.cpp")
     message(FATAL_ERROR "CRISPASR_SOURCE must point to pinned CrispASR checkout")
 endif()
+find_program(DICTATE_GIT_EXECUTABLE NAMES git REQUIRED NO_CMAKE_FIND_ROOT_PATH)
+get_filename_component(DICTATE_COHERE_V2_UPSTREAM "${CRISPASR_SOURCE}/src/cohere_v2.cpp" ABSOLUTE)
+set(DICTATE_COHERE_V2_PATCH "${CMAKE_CURRENT_SOURCE_DIR}/cohere_v2_worker_pool.patch")
+if(NOT EXISTS "${DICTATE_COHERE_V2_PATCH}")
+    message(FATAL_ERROR "Missing required native patch: ${DICTATE_COHERE_V2_PATCH}")
+endif()
+set(DICTATE_COHERE_V2_PATCH_STAGE "${CMAKE_CURRENT_BINARY_DIR}/patched-stage")
+set(DICTATE_COHERE_V2_PATCHED_DIR "${CMAKE_CURRENT_BINARY_DIR}/patched/src")
+set(DICTATE_COHERE_V2_PATCHED "${DICTATE_COHERE_V2_PATCHED_DIR}/cohere_v2.cpp")
+file(REAL_PATH "${CMAKE_CURRENT_BINARY_DIR}" DICTATE_BINARY_DIR_REAL)
+# Patch a build-directory copy of cohere_v2.cpp so the pinned CrispASR checkout stays clean across
+# host and both Android builds, and edits to the patch file automatically trigger regeneration.
+add_custom_command(
+    OUTPUT "${DICTATE_COHERE_V2_PATCHED}"
+    COMMAND "${CMAKE_COMMAND}" -E rm -rf "${DICTATE_COHERE_V2_PATCH_STAGE}" "${DICTATE_COHERE_V2_PATCHED}"
+    COMMAND "${CMAKE_COMMAND}" -E make_directory "${DICTATE_COHERE_V2_PATCH_STAGE}/src" "${DICTATE_COHERE_V2_PATCHED_DIR}"
+    COMMAND "${CMAKE_COMMAND}" -E copy "${DICTATE_COHERE_V2_UPSTREAM}" "${DICTATE_COHERE_V2_PATCH_STAGE}/src/cohere_v2.cpp"
+    COMMAND "${CMAKE_COMMAND}" -E env --unset=GIT_DIR --unset=GIT_WORK_TREE
+        "GIT_CEILING_DIRECTORIES=${DICTATE_BINARY_DIR_REAL}"
+        "${DICTATE_GIT_EXECUTABLE}" -C "${DICTATE_COHERE_V2_PATCH_STAGE}" apply --whitespace=nowarn "${DICTATE_COHERE_V2_PATCH}"
+    COMMAND "${CMAKE_COMMAND}" -E rename "${DICTATE_COHERE_V2_PATCH_STAGE}/src/cohere_v2.cpp" "${DICTATE_COHERE_V2_PATCHED}"
+    COMMAND "${CMAKE_COMMAND}" -E rm -rf "${DICTATE_COHERE_V2_PATCH_STAGE}"
+    WORKING_DIRECTORY "${CMAKE_CURRENT_BINARY_DIR}"
+    DEPENDS "${DICTATE_COHERE_V2_UPSTREAM}" "${DICTATE_COHERE_V2_PATCH}"
+    COMMENT "Generating patched build-directory copy of cohere_v2.cpp"
+    VERBATIM)
 set(BUILD_SHARED_LIBS OFF CACHE BOOL "" FORCE)
 set(GGML_NATIVE OFF CACHE BOOL "" FORCE)
 set(GGML_CPU ON CACHE BOOL "" FORCE)
@@ -35,7 +61,7 @@ add_library(qwen-runtime STATIC qwen_adapter.cpp crispasr_engines.cpp
     "${CRISPASR_SOURCE}/src/core/qwen3_ultra_sidecar.cpp"
     "${CRISPASR_SOURCE}/src/granite_speech.cpp"
     "${CRISPASR_SOURCE}/src/cohere.cpp"
-    "${CRISPASR_SOURCE}/src/cohere_v2.cpp"
+    "${DICTATE_COHERE_V2_PATCHED}"
     "${CRISPASR_SOURCE}/src/align.cpp"
     "${CRISPASR_SOURCE}/src/moonshine_streaming.cpp"
     "${CRISPASR_SOURCE}/src/moonshine-tokenizer.cpp"

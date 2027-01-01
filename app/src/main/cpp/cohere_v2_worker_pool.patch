@@ -1,0 +1,64 @@
+--- a/src/cohere_v2.cpp
++++ b/src/cohere_v2.cpp
+@@ -116,6 +116,7 @@ struct cohere_v2_context {
+     cohere_v2_context_params params;
+     model m;
+     ggml_backend_t backend = nullptr, backend_cpu = nullptr;
++    ggml_threadpool_t worker_pool = nullptr;
+     // CPU only, CRISPASR_COHERE_V2_CPU_BLAS=1: the encoder's F16/F32-weight matmuls go to ggml's BLAS backend
+     // (Accelerate / OpenBLAS); everything else stays on the CPU backend.
+     ggml_backend_t backend_blas = nullptr;
+@@ -2305,7 +2306,8 @@ extern "C" struct cohere_v2_context* cohere_v2_init_from_file(const char* path,
+     auto* c = new cohere_v2_context();
+     c->params = params;
+     c->backend_cpu = core_cpu_backend::init();
+-    core_cpu_backend::set_n_threads(c->backend_cpu, params.n_threads > 0 ? params.n_threads : 4);
++    const int threads = params.n_threads > 0 ? params.n_threads : 4;
++    core_cpu_backend::set_n_threads(c->backend_cpu, threads);
+     c->backend = params.use_gpu ? crispasr_init_gpu_backend() : nullptr;
+     if (!c->backend)
+         c->backend = c->backend_cpu;
+@@ -2368,6 +2370,16 @@ extern "C" struct cohere_v2_context* cohere_v2_init_from_file(const char* path,
+         cohere_v2_free(c);
+         return nullptr;
+     }
++    if (threads == 7 && c->backend_cpu && c->backend == c->backend_cpu) {
++        // Keep one ggml worker pool across graphs and transcriptions for the 7-thread Cohere 2 profile.
++        c->worker_pool = core_cpu_backend::threadpool_new(threads);
++        if (!c->worker_pool) {
++            cohere_v2_free(c);
++            return nullptr;
++        }
++        core_cpu_backend::set_threadpool(c->backend_cpu, c->worker_pool);
++        ggml_threadpool_pause(c->worker_pool);
++    }
+     if (params.verbosity > 0) {
+         const auto& hp = c->m.hp;
+         fprintf(stderr, "%s: encoder %d x d=%d, decoder %d x d=%d (%d/%d heads), vocab %d, %zu languages, backend %s\n",
+@@ -2410,6 +2422,11 @@ extern "C" void cohere_v2_free(struct cohere_v2_context* c) {
+         ggml_free(c->m.ctx);
+     if (c->backend_blas)
+         ggml_backend_free(c->backend_blas);
++    if (c->worker_pool) {
++        core_cpu_backend::set_threadpool(c->backend_cpu, nullptr);
++        core_cpu_backend::threadpool_free(c->worker_pool);
++        c->worker_pool = nullptr;
++    }
+     if (c->backend_cpu && c->backend_cpu != c->backend)
+         ggml_backend_free(c->backend_cpu);
+     if (c->backend)
+@@ -2513,6 +2530,14 @@ extern "C" struct cohere_v2_result* cohere_v2_transcribe_with_timestamps(struct
+                                                                          const float* samples, int n,
+                                                                          const char* language, const char* mode,
+                                                                          bool word_timestamps) {
++    // Pause the shared worker pool on every return so idle threads do not spin; the next graph resumes it.
++    struct PauseOnExit {
++        ggml_threadpool_t pool;
++        ~PauseOnExit() {
++            if (pool)
++                ggml_threadpool_pause(pool);
++        }
++    } pause{c ? c->worker_pool : nullptr};
+     const auto& hp = c->m.hp;
+     std::vector<int32_t> prompt;
+     if (!build_prompt(c->m, language, mode, prompt)) {
