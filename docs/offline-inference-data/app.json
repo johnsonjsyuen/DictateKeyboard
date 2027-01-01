@@ -1,0 +1,717 @@
+{
+  "device": "OPPO Find N6, CPH2765, Android 17, Adreno 840, 7 logical CPUs",
+  "fullModel": "Cohere Transcribe 2 Q5_K",
+  "baseline_926d3c95": [
+    {"stage": "CPU7", "backend": "enc=CPU(7t) dec=CPU(7t)", "loadMs": 3222.3, "decodeMs": 3316.9},
+    {"stage": "COLD", "backend": "enc=OpenCL(QUALCOMM Adreno(TM) 840) dec=CPU(4t)", "loadMs": 10538.4, "decodeMs": 1161.5, "binaries": 31},
+    {"stage": "WARM", "backend": "enc=OpenCL(QUALCOMM Adreno(TM) 840) dec=CPU(4t)", "loadMs": 7462.2, "decodeMs": 1174.2}
+  ],
+  "calibration": {
+    "auto-full-v4": {
+      "model": "cohere-transcribe-2.0",
+      "phase": "OPTIMIZED",
+      "result": {
+        "config": {"threads": 6},
+        "reason": "gpu-memory",
+        "trials": [
+          {"config": {"threads": 2}, "loadMs": 2042, "shortMs": 761, "typicalMs": 3706},
+          {"config": {"threads": 4}, "loadMs": 2042, "shortMs": 625, "typicalMs": 3194},
+          {"config": {"threads": 6}, "loadMs": 2042, "shortMs": 484, "typicalMs": 1906},
+          {"config": {"threads": 7}, "loadMs": 2042, "shortMs": 626}
+        ]
+      },
+      "elapsedMs": 24178,
+      "resident": [
+        {"clip": "TYPICAL", "ms": 4764, "peakKiB": 3120928, "rssKiB": 1715568},
+        {"clip": "TYPICAL", "ms": 2299, "peakKiB": 3120928, "rssKiB": 1718064},
+        {"clip": "SHORT", "ms": 538, "peakKiB": 3120928, "rssKiB": 1715404}
+      ]
+    },
+    "auto-full-v5": {
+      "model": "cohere-transcribe-2.0",
+      "phase": "OPTIMIZED",
+      "result": {
+        "config": {"threads": 6, "gpu": true},
+        "reason": "gpu-faster",
+        "trials": [
+          {"config": {"threads": 2}, "loadMs": 2444, "shortMs": 698, "typicalMs": 4710},
+          {"config": {"threads": 4}, "loadMs": 2444, "shortMs": 651},
+          {"config": {"threads": 6}, "loadMs": 2444, "shortMs": 424, "typicalMs": 1785},
+          {"config": {"threads": 7}, "loadMs": 2444, "shortMs": 377, "typicalMs": 1946},
+          {"config": {"threads": 6, "gpu": true}, "loadMs": 5626, "shortMs": 480, "typicalMs": 987},
+          {"config": {"threads": 6, "gpu": true}, "loadMs": 5626, "shortMs": 505, "typicalMs": 966}
+        ],
+        "driver": "QUALCOMM Adreno(TM) 840 | OpenCL 3.0 Adreno(TM) 840 | OpenCL 3.0 QUALCOMM build: 0842.53 Compiler E031.50.19.34"
+      },
+      "elapsedMs": 32815,
+      "resident": [
+        {"clip": "TYPICAL", "ms": 8464, "peakKiB": 1908964, "rssKiB": 464984},
+        {"clip": "TYPICAL", "ms": 1035, "peakKiB": 1908964, "rssKiB": 466408},
+        {"clip": "SHORT", "ms": 483, "peakKiB": 1908964, "rssKiB": 467156}
+      ]
+    },
+    "auto-nano-v4": {
+      "model": "cohere-transcribe-2.0-nano",
+      "phase": "OPTIMIZED",
+      "result": {
+        "config": {"threads": 6},
+        "reason": "cpu-only",
+        "trials": [
+          {"config": {"threads": 2}, "loadMs": 884, "shortMs": 301, "typicalMs": 1416},
+          {"config": {"threads": 4}, "loadMs": 884, "shortMs": 163},
+          {"config": {"threads": 6}, "loadMs": 884, "shortMs": 129, "typicalMs": 533},
+          {"config": {"threads": 7}, "loadMs": 884, "shortMs": 180, "typicalMs": 3704}
+        ]
+      },
+      "elapsedMs": 13846,
+      "resident": [
+        {"clip": "TYPICAL", "ms": 1460, "peakKiB": 918224, "rssKiB": 712008},
+        {"clip": "TYPICAL", "ms": 747, "peakKiB": 918224, "rssKiB": 712924},
+        {"clip": "SHORT", "ms": 148, "peakKiB": 918224, "rssKiB": 713520}
+      ]
+    },
+    "auto-qwen-v4": {
+      "model": "qwen3-asr-1.7b-q5-k",
+      "phase": "OPTIMIZED",
+      "result": {
+        "config": {"threads": 6},
+        "reason": "cpu-only",
+        "trials": [
+          {"config": {"threads": 2}, "loadMs": 426, "shortMs": 4879, "typicalMs": 17543},
+          {"config": {"threads": 4}, "loadMs": 219, "shortMs": 2452},
+          {"config": {"threads": 6}, "loadMs": 230, "shortMs": 1750, "typicalMs": 5716},
+          {"config": {"threads": 7}, "loadMs": 248, "shortMs": 2084, "typicalMs": 6097}
+        ]
+      },
+      "elapsedMs": 70349,
+      "resident": [
+        {"clip": "TYPICAL", "ms": 7194, "peakKiB": 2374488, "rssKiB": 2374488},
+        {"clip": "TYPICAL", "ms": 6307, "peakKiB": 2379400, "rssKiB": 2375816},
+        {"clip": "SHORT", "ms": 1869, "peakKiB": 2379400, "rssKiB": 2376528}
+      ]
+    },
+    "auto-parakeet-v4": {
+      "model": "parakeet-unified-en-0.6b",
+      "phase": "OPTIMIZED",
+      "result": {
+        "config": {"threads": 7},
+        "reason": "cpu-only",
+        "trials": [
+          {"config": {"threads": 2}, "loadMs": 3687, "shortMs": 223, "typicalMs": 968},
+          {"config": {"threads": 4}, "loadMs": 3317, "shortMs": 180, "typicalMs": 671},
+          {"config": {"threads": 6}, "loadMs": 3100, "shortMs": 213},
+          {"config": {"threads": 7}, "loadMs": 2762, "shortMs": 174, "typicalMs": 599}
+        ]
+      },
+      "elapsedMs": 25560,
+      "resident": [
+        {"clip": "TYPICAL", "ms": 3792, "peakKiB": 1644952, "rssKiB": 1609932},
+        {"clip": "TYPICAL", "ms": 656, "peakKiB": 1708788, "rssKiB": 1708788},
+        {"clip": "SHORT", "ms": 201, "peakKiB": 1710016, "rssKiB": 1710016}
+      ]
+    },
+    "auto-full-v6": {
+      "model": "cohere-transcribe-2.0",
+      "phase": "OPTIMIZED",
+      "result": {
+        "config": {"threads": 6, "gpu": true},
+        "reason": "gpu-faster",
+        "trials": [
+          {"config": {"threads": 2}, "loadMs": 2278, "shortMs": 1258, "typicalMs": 4382},
+          {"config": {"threads": 4}, "loadMs": 2278, "shortMs": 521},
+          {"config": {"threads": 6}, "loadMs": 2278, "shortMs": 441, "typicalMs": 1776},
+          {"config": {"threads": 7}, "loadMs": 2278, "shortMs": 369, "typicalMs": 1838},
+          {"config": {"threads": 6, "gpu": true}, "loadMs": 6031, "shortMs": 514, "typicalMs": 996},
+          {"config": {"threads": 6, "gpu": true}, "loadMs": 6031, "shortMs": 520, "typicalMs": 988}
+        ],
+        "driver": "QUALCOMM Adreno(TM) 840 | OpenCL 3.0 Adreno(TM) 840 | OpenCL 3.0 QUALCOMM build: 0842.53 Compiler E031.50.19.34"
+      },
+      "elapsedMs": 31983,
+      "resident": [
+        {"clip": "TYPICAL", "ms": 7867, "peakKiB": 1917620, "rssKiB": 464588},
+        {"clip": "TYPICAL", "ms": 2256, "peakKiB": 1917620, "rssKiB": 466212},
+        {"clip": "SHORT", "ms": 690, "peakKiB": 1917620, "rssKiB": 466252}
+      ]
+    },
+    "auto-nano-v6": {
+      "model": "cohere-transcribe-2.0-nano",
+      "phase": "OPTIMIZED",
+      "result": {
+        "config": {"threads": 7},
+        "reason": "cpu-only",
+        "trials": [
+          {"config": {"threads": 2}, "loadMs": 586, "shortMs": 227, "typicalMs": 1188},
+          {"config": {"threads": 4}, "loadMs": 586, "shortMs": 128},
+          {"config": {"threads": 6}, "loadMs": 586, "shortMs": 100, "typicalMs": 436},
+          {"config": {"threads": 7}, "loadMs": 586, "shortMs": 87, "typicalMs": 382}
+        ]
+      },
+      "elapsedMs": 5696,
+      "resident": [
+        {"clip": "TYPICAL", "ms": 1058, "peakKiB": 927624, "rssKiB": 720880},
+        {"clip": "TYPICAL", "ms": 426, "peakKiB": 927624, "rssKiB": 722816},
+        {"clip": "SHORT", "ms": 90, "peakKiB": 927624, "rssKiB": 723744}
+      ]
+    },
+    "auto-qwen-v6": {
+      "model": "qwen3-asr-1.7b-q5-k",
+      "phase": "OPTIMIZED",
+      "result": {
+        "config": {"threads": 6},
+        "reason": "cpu-only",
+        "trials": [
+          {"config": {"threads": 2}, "loadMs": 388, "shortMs": 3482, "typicalMs": 16786},
+          {"config": {"threads": 4}, "loadMs": 241, "shortMs": 2304},
+          {"config": {"threads": 6}, "loadMs": 211, "shortMs": 5469, "typicalMs": 8443},
+          {"config": {"threads": 7}, "loadMs": 242, "shortMs": 2944}
+        ]
+      },
+      "elapsedMs": 68355,
+      "resident": [
+        {"clip": "TYPICAL", "ms": 6971, "peakKiB": 2354572, "rssKiB": 2346192},
+        {"clip": "TYPICAL", "ms": 6300, "peakKiB": 2354572, "rssKiB": 2347648},
+        {"clip": "SHORT", "ms": 1925, "peakKiB": 2354572, "rssKiB": 2348260}
+      ]
+    },
+    "auto-parakeet-v6": {
+      "model": "parakeet-unified-en-0.6b",
+      "phase": "OPTIMIZED",
+      "result": {
+        "config": {"threads": 7},
+        "reason": "cpu-only",
+        "trials": [
+          {"config": {"threads": 2}, "loadMs": 2317, "shortMs": 166, "typicalMs": 509},
+          {"config": {"threads": 4}, "loadMs": 2223, "shortMs": 125, "typicalMs": 563},
+          {"config": {"threads": 6}, "loadMs": 1970, "shortMs": 122},
+          {"config": {"threads": 7}, "loadMs": 1949, "shortMs": 115, "typicalMs": 421}
+        ]
+      },
+      "elapsedMs": 19325,
+      "resident": [
+        {"clip": "TYPICAL", "ms": 2508, "peakKiB": 1827688, "rssKiB": 1817608},
+        {"clip": "TYPICAL", "ms": 462, "peakKiB": 1916048, "rssKiB": 1901620},
+        {"clip": "SHORT", "ms": 130, "peakKiB": 1916048, "rssKiB": 1903124}
+      ]
+    }
+  },
+  "providerLoadAndFirstThenWarmMs": {
+    "provider-full-v5": [7945, 1013],
+    "provider-full-v6": [8626, 997]
+  },
+  "processMemory": {
+    "memory-cpu7": {
+      "before": {"peakKiB": 354024, "rssKiB": 345740, "nativeHeapKiB": 11918},
+      "resident": {"peakKiB": 3238528, "rssKiB": 1923636, "nativeHeapKiB": 2454588},
+      "released": {"peakKiB": 3238528, "rssKiB": 1922716, "nativeHeapKiB": 11991},
+      "after1s": {"peakKiB": 3238528, "rssKiB": 1922636, "nativeHeapKiB": 12006},
+      "after5s": {"peakKiB": 3238528, "rssKiB": 1922688, "nativeHeapKiB": 12023},
+      "residentIdle": {"cpuMs": 2, "wallMs": 1000}
+    },
+    "memory-cpu7-v4": {
+      "before": {"peakKiB": 360708, "rssKiB": 360708, "nativeHeapKiB": 11908},
+      "resident": {"peakKiB": 3330700, "rssKiB": 1907428, "nativeHeapKiB": 2454616},
+      "released": {"peakKiB": 3330700, "rssKiB": 315164, "nativeHeapKiB": 12065},
+      "after1s": {"peakKiB": 3330700, "rssKiB": 315212, "nativeHeapKiB": 12079},
+      "after5s": {"peakKiB": 3330700, "rssKiB": 315284, "nativeHeapKiB": 12097},
+      "loadMs": 2397,
+      "releaseMs": 246,
+      "residentIdle": {"cpuMs": 5, "wallMs": 1000},
+      "decodes": [{"clip": "TYPICAL", "iteration": 0, "ms": 2242, "sha256": "a0d4fcf3ce7dc86d1ccde299bc8992e886f5810766f466d48cbb03ddd8bcb7f3"}]
+    },
+    "memory-cpu6-v5": {
+      "before": {"peakKiB": 355040, "rssKiB": 355040, "nativeHeapKiB": 11914},
+      "resident": {"peakKiB": 3327304, "rssKiB": 1925456, "nativeHeapKiB": 2454416},
+      "released": {"peakKiB": 3327304, "rssKiB": 347784, "nativeHeapKiB": 11830},
+      "after1s": {"peakKiB": 3327304, "rssKiB": 347832, "nativeHeapKiB": 11844},
+      "after5s": {"peakKiB": 3327304, "rssKiB": 347892, "nativeHeapKiB": 11862},
+      "loadMs": 2417,
+      "releaseMs": 235,
+      "residentIdle": {"cpuMs": 18, "wallMs": 1000},
+      "settledIdle": {"cpuMs": 0, "wallMs": 3000},
+      "decodes": [{"clip": "TYPICAL", "iteration": 0, "ms": 2325, "sha256": "a0d4fcf3ce7dc86d1ccde299bc8992e886f5810766f466d48cbb03ddd8bcb7f3"}]
+    },
+    "memory-nano6-v5": {
+      "before": {"peakKiB": 355252, "rssKiB": 344380, "nativeHeapKiB": 11994},
+      "resident": {"peakKiB": 918108, "rssKiB": 715000, "nativeHeapKiB": 1102299},
+      "released": {"peakKiB": 918108, "rssKiB": 349328, "nativeHeapKiB": 12060},
+      "after1s": {"peakKiB": 918108, "rssKiB": 349188, "nativeHeapKiB": 12075},
+      "after5s": {"peakKiB": 918108, "rssKiB": 349240, "nativeHeapKiB": 12092},
+      "loadMs": 784,
+      "releaseMs": 79,
+      "residentIdle": {"cpuMs": 0, "wallMs": 1000},
+      "settledIdle": {"cpuMs": 10, "wallMs": 3000},
+      "decodes": [{"clip": "TYPICAL", "iteration": 0, "ms": 679, "sha256": "a0d4fcf3ce7dc86d1ccde299bc8992e886f5810766f466d48cbb03ddd8bcb7f3"}]
+    },
+    "memory-qwen6-v5": {
+      "before": {"peakKiB": 355152, "rssKiB": 355152, "nativeHeapKiB": 11842},
+      "resident": {"peakKiB": 2379048, "rssKiB": 2379048, "nativeHeapKiB": 1714341},
+      "released": {"peakKiB": 2378308, "rssKiB": 346812, "nativeHeapKiB": 11710},
+      "after1s": {"peakKiB": 2378308, "rssKiB": 346264, "nativeHeapKiB": 11724},
+      "after5s": {"peakKiB": 2378308, "rssKiB": 346320, "nativeHeapKiB": 11741},
+      "loadMs": 393,
+      "releaseMs": 259,
+      "residentIdle": {"cpuMs": 9, "wallMs": 1000},
+      "settledIdle": {"cpuMs": 0, "wallMs": 3000},
+      "decodes": [{"clip": "TYPICAL", "iteration": 0, "ms": 10520, "sha256": "a0d4fcf3ce7dc86d1ccde299bc8992e886f5810766f466d48cbb03ddd8bcb7f3"}]
+    },
+    "memory-parakeet7-v4": {
+      "before": {"peakKiB": 360460, "rssKiB": 360460, "nativeHeapKiB": 11988},
+      "resident": {"peakKiB": 1843320, "rssKiB": 1792000, "nativeHeapKiB": 1669292},
+      "released": {"peakKiB": 1843320, "rssKiB": 1787908, "nativeHeapKiB": 19139},
+      "after1s": {"peakKiB": 1843320, "rssKiB": 1201112, "nativeHeapKiB": 19150},
+      "after5s": {"peakKiB": 1843320, "rssKiB": 1200596, "nativeHeapKiB": 19165},
+      "loadMs": 2850,
+      "releaseMs": 37,
+      "residentIdle": {"cpuMs": 1, "wallMs": 1000},
+      "decodes": [{"clip": "TYPICAL", "iteration": 0, "ms": 1017, "sha256": "5e508eadd5b7cb5802321c2272043a9170e6f45443832e2846cae4397b275a1b"}]
+    },
+    "memory-parakeet7-v5": {
+      "before": {"peakKiB": 358044, "rssKiB": 358044, "nativeHeapKiB": 11849},
+      "resident": {"peakKiB": 1831980, "rssKiB": 1792492, "nativeHeapKiB": 1669246},
+      "released": {"peakKiB": 1831980, "rssKiB": 1790648, "nativeHeapKiB": 19006},
+      "after1s": {"peakKiB": 1831980, "rssKiB": 372700, "nativeHeapKiB": 19021},
+      "after5s": {"peakKiB": 1831980, "rssKiB": 372748, "nativeHeapKiB": 19037},
+      "loadMs": 3171,
+      "releaseMs": 43,
+      "residentIdle": {"cpuMs": 1, "wallMs": 1000},
+      "settledIdle": {"cpuMs": 26, "wallMs": 3000},
+      "decodes": [{"clip": "TYPICAL", "iteration": 0, "ms": 658, "sha256": "5e508eadd5b7cb5802321c2272043a9170e6f45443832e2846cae4397b275a1b"}]
+    },
+    "memory-cpu6-v6": {
+      "before": {"peakKiB": 356244, "rssKiB": 356244, "nativeHeapKiB": 12153},
+      "resident": {"peakKiB": 3011956, "rssKiB": 1564972, "nativeHeapKiB": 2454625},
+      "released": {"peakKiB": 3011956, "rssKiB": 130108, "nativeHeapKiB": 12082},
+      "after1s": {"peakKiB": 3011956, "rssKiB": 130188, "nativeHeapKiB": 12096},
+      "after5s": {"peakKiB": 3011956, "rssKiB": 130244, "nativeHeapKiB": 12114},
+      "loadMs": 3161,
+      "releaseMs": 266,
+      "residentIdle": {"cpuMs": 0, "wallMs": 1000},
+      "settledIdle": {"cpuMs": 0, "wallMs": 3000},
+      "decodes": [{"clip": "TYPICAL", "iteration": 0, "ms": 2599, "sha256": "a0d4fcf3ce7dc86d1ccde299bc8992e886f5810766f466d48cbb03ddd8bcb7f3"}]
+    },
+    "memory-parakeet7-v6": {
+      "before": {"peakKiB": 357376, "rssKiB": 357376, "nativeHeapKiB": 11993},
+      "resident": {"peakKiB": 1835716, "rssKiB": 1796388, "nativeHeapKiB": 1669149},
+      "released": {"peakKiB": 1835716, "rssKiB": 372644, "nativeHeapKiB": 19210},
+      "after1s": {"peakKiB": 1835716, "rssKiB": 372552, "nativeHeapKiB": 19223},
+      "after5s": {"peakKiB": 1835716, "rssKiB": 372600, "nativeHeapKiB": 19241},
+      "loadMs": 2845,
+      "releaseMs": 209,
+      "residentIdle": {"cpuMs": 3, "wallMs": 1000},
+      "settledIdle": {"cpuMs": 28, "wallMs": 3000},
+      "decodes": [{"clip": "TYPICAL", "iteration": 0, "ms": 494, "sha256": "5e508eadd5b7cb5802321c2272043a9170e6f45443832e2846cae4397b275a1b"}]
+    },
+    "memory-nano6-v6": {
+      "before": {"peakKiB": 356984, "rssKiB": 347468, "nativeHeapKiB": 11982},
+      "resident": {"peakKiB": 923588, "rssKiB": 719340, "nativeHeapKiB": 1102158},
+      "released": {"peakKiB": 923588, "rssKiB": 354644, "nativeHeapKiB": 11889},
+      "after1s": {"peakKiB": 923588, "rssKiB": 354708, "nativeHeapKiB": 11904},
+      "after5s": {"peakKiB": 923588, "rssKiB": 354760, "nativeHeapKiB": 11921},
+      "loadMs": 893,
+      "releaseMs": 109,
+      "residentIdle": {"cpuMs": 1, "wallMs": 1000},
+      "settledIdle": {"cpuMs": 24, "wallMs": 3000},
+      "decodes": [{"clip": "TYPICAL", "iteration": 0, "ms": 682, "sha256": "a0d4fcf3ce7dc86d1ccde299bc8992e886f5810766f466d48cbb03ddd8bcb7f3"}]
+    },
+    "memory-qwen6-v6": {
+      "before": {"peakKiB": 361484, "rssKiB": 361484, "nativeHeapKiB": 11934},
+      "resident": {"peakKiB": 2381080, "rssKiB": 2381080, "nativeHeapKiB": 1714479},
+      "released": {"peakKiB": 2380220, "rssKiB": 352928, "nativeHeapKiB": 12575},
+      "after1s": {"peakKiB": 2380220, "rssKiB": 348700, "nativeHeapKiB": 12068},
+      "after5s": {"peakKiB": 2380220, "rssKiB": 347712, "nativeHeapKiB": 12170},
+      "loadMs": 386,
+      "releaseMs": 268,
+      "residentIdle": {"cpuMs": 2, "wallMs": 1000},
+      "settledIdle": {"cpuMs": 1, "wallMs": 3000},
+      "decodes": [{"clip": "TYPICAL", "iteration": 0, "ms": 7360, "sha256": "a0d4fcf3ce7dc86d1ccde299bc8992e886f5810766f466d48cbb03ddd8bcb7f3"}]
+    },
+    "qwen4-before": {
+      "resident": {"peakKiB": 2420372, "rssKiB": 2334364, "nativeHeapKiB": 1714410},
+      "released": {"peakKiB": 2420372, "rssKiB": 884484, "nativeHeapKiB": 12173},
+      "after1s": {"peakKiB": 2420372, "rssKiB": 349332, "nativeHeapKiB": 12188},
+      "after5s": {"peakKiB": 2420372, "rssKiB": 349384, "nativeHeapKiB": 12091},
+      "releaseMs": 164,
+      "residentIdle": {"cpuMs": 0, "wallMs": 1000},
+      "decodes": [
+        {"clip": "TYPICAL", "iteration": 0, "ms": 8969, "sha256": "a0d4fcf3ce7dc86d1ccde299bc8992e886f5810766f466d48cbb03ddd8bcb7f3"},
+        {"clip": "SHORT", "iteration": 1, "ms": 2714, "sha256": "cb150036f65f2160691b28a04392b78d5d2e9239b6156c7689d040024c94d460"},
+        {"clip": "TYPICAL", "iteration": 1, "ms": 9609, "sha256": "a0d4fcf3ce7dc86d1ccde299bc8992e886f5810766f466d48cbb03ddd8bcb7f3"},
+        {"clip": "SHORT", "iteration": 2, "ms": 2805, "sha256": "cb150036f65f2160691b28a04392b78d5d2e9239b6156c7689d040024c94d460"},
+        {"clip": "TYPICAL", "iteration": 2, "ms": 8463, "sha256": "a0d4fcf3ce7dc86d1ccde299bc8992e886f5810766f466d48cbb03ddd8bcb7f3"}
+      ]
+    },
+    "qwen4-after": {
+      "before": {"peakKiB": 361288, "rssKiB": 361288, "nativeHeapKiB": 11992},
+      "resident": {"peakKiB": 2401988, "rssKiB": 2248756, "nativeHeapKiB": 1714555},
+      "released": {"peakKiB": 2401988, "rssKiB": 329644, "nativeHeapKiB": 12381},
+      "after1s": {"peakKiB": 2401988, "rssKiB": 329696, "nativeHeapKiB": 12396},
+      "after5s": {"peakKiB": 2401988, "rssKiB": 329752, "nativeHeapKiB": 12413},
+      "loadMs": 254,
+      "releaseMs": 226,
+      "residentIdle": {"cpuMs": 1, "wallMs": 1000},
+      "decodes": [
+        {"clip": "SHORT", "iteration": 0, "ms": 3060, "sha256": "cb150036f65f2160691b28a04392b78d5d2e9239b6156c7689d040024c94d460"},
+        {"clip": "TYPICAL", "iteration": 0, "ms": 7536, "sha256": "a0d4fcf3ce7dc86d1ccde299bc8992e886f5810766f466d48cbb03ddd8bcb7f3"},
+        {"clip": "SHORT", "iteration": 1, "ms": 1626, "sha256": "cb150036f65f2160691b28a04392b78d5d2e9239b6156c7689d040024c94d460"},
+        {"clip": "TYPICAL", "iteration": 1, "ms": 8369, "sha256": "a0d4fcf3ce7dc86d1ccde299bc8992e886f5810766f466d48cbb03ddd8bcb7f3"},
+        {"clip": "SHORT", "iteration": 2, "ms": 2459, "sha256": "cb150036f65f2160691b28a04392b78d5d2e9239b6156c7689d040024c94d460"},
+        {"clip": "TYPICAL", "iteration": 2, "ms": 9748, "sha256": "a0d4fcf3ce7dc86d1ccde299bc8992e886f5810766f466d48cbb03ddd8bcb7f3"}
+      ]
+    }
+  },
+  "hybrid": {
+    "seed-v4": [
+      {"stage": "cpu", "event": "load", "ms": 3631.51, "backend": "enc=CPU(7t) dec=CPU(7t)", "VmHWM_KiB": 3329032, "VmRSS_KiB": 1848720},
+      {
+        "stage": "cpu",
+        "event": "decode",
+        "ms": 3568.96,
+        "backend": "enc=CPU(7t) dec=CPU(7t)",
+        "samples": 161360,
+        "correct": true,
+        "VmHWM_KiB": 3329032,
+        "VmRSS_KiB": 1923648
+      },
+      {
+        "stage": "cpu_short",
+        "event": "decode",
+        "ms": 534.33,
+        "backend": "enc=CPU(7t) dec=CPU(7t)",
+        "samples": 31840,
+        "correct": true,
+        "VmHWM_KiB": 3329032,
+        "VmRSS_KiB": 1923284
+      },
+      {
+        "stage": "cpu_repeat",
+        "event": "decode",
+        "ms": 2476.31,
+        "backend": "enc=CPU(7t) dec=CPU(7t)",
+        "samples": 161360,
+        "correct": true,
+        "VmHWM_KiB": 3329032,
+        "VmRSS_KiB": 1924816
+      },
+      {"stage": "cpu", "event": "unload", "ms": 222.02, "VmHWM_KiB": 3329032, "VmRSS_KiB": 345976},
+      {
+        "mode": "seed",
+        "cpu_dlopen": 0,
+        "device": "QUALCOMM Adreno(TM) 840 | OpenCL 3.0 Adreno(TM) 840 | OpenCL 3.0 QUALCOMM build: 0842.53 Compiler E031.50.19.34"
+      },
+      {"stage": "dlopen", "event": "load", "ms": 2760.8, "backend": "enc=CPU(7t) dec=CPU(7t)", "VmHWM_KiB": 3347264, "VmRSS_KiB": 1867084},
+      {
+        "stage": "dlopen",
+        "event": "decode",
+        "ms": 2974.2,
+        "backend": "enc=CPU(7t) dec=CPU(7t)",
+        "samples": 161360,
+        "correct": true,
+        "VmHWM_KiB": 3347264,
+        "VmRSS_KiB": 1940956
+      },
+      {"stage": "dlopen", "event": "unload", "ms": 219.53, "VmHWM_KiB": 3347264, "VmRSS_KiB": 364280},
+      {"stage": "create_context", "event": "load", "ms": 2585.32, "backend": "enc=CPU(7t) dec=CPU(7t)", "VmHWM_KiB": 3347404, "VmRSS_KiB": 1867012},
+      {
+        "stage": "create_context",
+        "event": "decode",
+        "ms": 2715.18,
+        "backend": "enc=CPU(7t) dec=CPU(7t)",
+        "samples": 161360,
+        "correct": true,
+        "VmHWM_KiB": 3347404,
+        "VmRSS_KiB": 1941432
+      },
+      {"stage": "create_context", "event": "unload", "ms": 222.68, "VmHWM_KiB": 3347404, "VmRSS_KiB": 364832},
+      {"stage": "build_program", "event": "load", "ms": 4956.49, "backend": "enc=CPU(7t) dec=CPU(7t)", "VmHWM_KiB": 3347404, "VmRSS_KiB": 693864},
+      {
+        "stage": "build_program",
+        "event": "decode",
+        "ms": 5644.04,
+        "backend": "enc=CPU(7t) dec=CPU(7t)",
+        "samples": 161360,
+        "correct": true,
+        "VmHWM_KiB": 3347404,
+        "VmRSS_KiB": 1689232
+      },
+      {"stage": "build_program", "event": "unload", "ms": 238.85, "VmHWM_KiB": 3347404, "VmRSS_KiB": 126808},
+      {
+        "stage": "cold",
+        "event": "load",
+        "ms": 6622.16,
+        "backend": "enc=OpenCL(QUALCOMM Adreno(TM) 840) dec=CPU(4t)",
+        "VmHWM_KiB": 3347404,
+        "VmRSS_KiB": 330720
+      },
+      {
+        "stage": "cold",
+        "event": "decode",
+        "ms": 2636.37,
+        "backend": "enc=OpenCL(QUALCOMM Adreno(TM) 840) dec=CPU(4t)",
+        "samples": 161360,
+        "correct": true,
+        "VmHWM_KiB": 3347404,
+        "VmRSS_KiB": 365472
+      },
+      {"stage": "cold", "event": "unload", "ms": 289.72, "VmHWM_KiB": 3347404, "VmRSS_KiB": 158108},
+      {"programs": 17, "bytes": 525076},
+      {
+        "stage": "reload",
+        "event": "load",
+        "ms": 6769.09,
+        "backend": "enc=OpenCL(QUALCOMM Adreno(TM) 840) dec=CPU(4t)",
+        "VmHWM_KiB": 3347404,
+        "VmRSS_KiB": 339848
+      },
+      {
+        "stage": "reload",
+        "event": "decode",
+        "ms": 1068.29,
+        "backend": "enc=OpenCL(QUALCOMM Adreno(TM) 840) dec=CPU(4t)",
+        "samples": 161360,
+        "correct": true,
+        "VmHWM_KiB": 3347404,
+        "VmRSS_KiB": 365184
+      },
+      {
+        "stage": "new_shape",
+        "event": "decode",
+        "ms": 521.1,
+        "backend": "enc=OpenCL(QUALCOMM Adreno(TM) 840) dec=CPU(4t)",
+        "samples": 31840,
+        "correct": true,
+        "VmHWM_KiB": 3347404,
+        "VmRSS_KiB": 366240
+      },
+      {
+        "stage": "repeat",
+        "event": "decode",
+        "ms": 998.53,
+        "backend": "enc=OpenCL(QUALCOMM Adreno(TM) 840) dec=CPU(4t)",
+        "samples": 161360,
+        "correct": true,
+        "VmHWM_KiB": 3347404,
+        "VmRSS_KiB": 366932
+      },
+      {
+        "stage": "enqueue",
+        "event": "decode",
+        "ms": 6191.13,
+        "backend": "enc=CPU(7t) dec=CPU(7t)",
+        "samples": 161360,
+        "correct": true,
+        "VmHWM_KiB": 3347404,
+        "VmRSS_KiB": 1704716
+      },
+      {
+        "stage": "after_enqueue",
+        "event": "decode",
+        "ms": 677.79,
+        "backend": "enc=CPU(7t) dec=CPU(7t)",
+        "samples": 31840,
+        "correct": true,
+        "VmHWM_KiB": 3347404,
+        "VmRSS_KiB": 1704528
+      },
+      {"stage": "reload", "event": "unload", "ms": 200.43, "VmHWM_KiB": 3347404, "VmRSS_KiB": 126916},
+      {"stage": "alloc_buffer", "event": "load", "ms": 2804.09, "backend": "enc=CPU(7t) dec=CPU(7t)", "VmHWM_KiB": 3347404, "VmRSS_KiB": 1629104},
+      {
+        "stage": "alloc_buffer",
+        "event": "decode",
+        "ms": 2783.15,
+        "backend": "enc=CPU(7t) dec=CPU(7t)",
+        "samples": 161360,
+        "correct": true,
+        "VmHWM_KiB": 3347404,
+        "VmRSS_KiB": 1706172
+      },
+      {"stage": "alloc_buffer", "event": "unload", "ms": 210.09, "VmHWM_KiB": 3347404, "VmRSS_KiB": 128316}
+    ],
+    "warm-v4": [
+      {"stage": "cpu", "event": "load", "ms": 2319.09, "backend": "enc=CPU(7t) dec=CPU(7t)", "VmHWM_KiB": 3329904, "VmRSS_KiB": 1848556},
+      {
+        "stage": "cpu",
+        "event": "decode",
+        "ms": 2572.17,
+        "backend": "enc=CPU(7t) dec=CPU(7t)",
+        "samples": 161360,
+        "correct": true,
+        "VmHWM_KiB": 3329904,
+        "VmRSS_KiB": 1921940
+      },
+      {
+        "stage": "cpu_short",
+        "event": "decode",
+        "ms": 661.42,
+        "backend": "enc=CPU(7t) dec=CPU(7t)",
+        "samples": 31840,
+        "correct": true,
+        "VmHWM_KiB": 3329904,
+        "VmRSS_KiB": 1922028
+      },
+      {
+        "stage": "cpu_repeat",
+        "event": "decode",
+        "ms": 3911.29,
+        "backend": "enc=CPU(7t) dec=CPU(7t)",
+        "samples": 161360,
+        "correct": true,
+        "VmHWM_KiB": 3329904,
+        "VmRSS_KiB": 1917816
+      },
+      {"stage": "cpu", "event": "unload", "ms": 180.13, "VmHWM_KiB": 3329904, "VmRSS_KiB": 341304},
+      {
+        "mode": "warm",
+        "cpu_dlopen": 0,
+        "device": "QUALCOMM Adreno(TM) 840 | OpenCL 3.0 Adreno(TM) 840 | OpenCL 3.0 QUALCOMM build: 0842.53 Compiler E031.50.19.34"
+      },
+      {
+        "stage": "warm",
+        "event": "load",
+        "ms": 6648.01,
+        "backend": "enc=OpenCL(QUALCOMM Adreno(TM) 840) dec=CPU(4t)",
+        "VmHWM_KiB": 3329904,
+        "VmRSS_KiB": 546468
+      },
+      {
+        "stage": "warm",
+        "event": "decode",
+        "ms": 1015.45,
+        "backend": "enc=OpenCL(QUALCOMM Adreno(TM) 840) dec=CPU(4t)",
+        "samples": 161360,
+        "correct": true,
+        "VmHWM_KiB": 3329904,
+        "VmRSS_KiB": 579252
+      },
+      {
+        "stage": "warm_short",
+        "event": "decode",
+        "ms": 519.07,
+        "backend": "enc=OpenCL(QUALCOMM Adreno(TM) 840) dec=CPU(4t)",
+        "samples": 31840,
+        "correct": true,
+        "VmHWM_KiB": 3329904,
+        "VmRSS_KiB": 579580
+      },
+      {"stage": "warm", "event": "unload", "ms": 191.1, "VmHWM_KiB": 3329904, "VmRSS_KiB": 372512}
+    ],
+    "corrupt-v4": [
+      {"stage": "cpu", "event": "load", "ms": 2659.57, "backend": "enc=CPU(7t) dec=CPU(7t)", "VmHWM_KiB": 3245828, "VmRSS_KiB": 1760952},
+      {
+        "stage": "cpu",
+        "event": "decode",
+        "ms": 5383.58,
+        "backend": "enc=CPU(7t) dec=CPU(7t)",
+        "samples": 161360,
+        "correct": true,
+        "VmHWM_KiB": 3245828,
+        "VmRSS_KiB": 1789480
+      },
+      {
+        "stage": "cpu_short",
+        "event": "decode",
+        "ms": 623.93,
+        "backend": "enc=CPU(7t) dec=CPU(7t)",
+        "samples": 31840,
+        "correct": true,
+        "VmHWM_KiB": 3245828,
+        "VmRSS_KiB": 1796476
+      },
+      {
+        "stage": "cpu_repeat",
+        "event": "decode",
+        "ms": 3417.41,
+        "backend": "enc=CPU(7t) dec=CPU(7t)",
+        "samples": 161360,
+        "correct": true,
+        "VmHWM_KiB": 3245828,
+        "VmRSS_KiB": 1797628
+      },
+      {"stage": "cpu", "event": "unload", "ms": 211.52, "VmHWM_KiB": 3245828, "VmRSS_KiB": 224404},
+      {
+        "mode": "corrupt",
+        "cpu_dlopen": 0,
+        "device": "QUALCOMM Adreno(TM) 840 | OpenCL 3.0 Adreno(TM) 840 | OpenCL 3.0 QUALCOMM build: 0842.53 Compiler E031.50.19.34"
+      },
+      {
+        "stage": "corrupt",
+        "event": "load",
+        "ms": 6529.42,
+        "backend": "enc=OpenCL(QUALCOMM Adreno(TM) 840) dec=CPU(4t)",
+        "VmHWM_KiB": 3245828,
+        "VmRSS_KiB": 428016
+      },
+      {
+        "stage": "corrupt",
+        "event": "decode",
+        "ms": 992.15,
+        "backend": "enc=OpenCL(QUALCOMM Adreno(TM) 840) dec=CPU(4t)",
+        "samples": 161360,
+        "correct": true,
+        "VmHWM_KiB": 3245828,
+        "VmRSS_KiB": 471884
+      },
+      {
+        "stage": "corrupt_short",
+        "event": "decode",
+        "ms": 499.51,
+        "backend": "enc=OpenCL(QUALCOMM Adreno(TM) 840) dec=CPU(4t)",
+        "samples": 31840,
+        "correct": true,
+        "VmHWM_KiB": 3245828,
+        "VmRSS_KiB": 471964
+      },
+      {"stage": "corrupt", "event": "unload", "ms": 179.93, "VmHWM_KiB": 3245828, "VmRSS_KiB": 263552}
+    ]
+  },
+  "correctness": {
+    "holdout": {
+      "ho_02s_1": [0, 5],
+      "ho_02s_2": [0, 6],
+      "ho_05s_1": [0, 8],
+      "ho_05s_2": [0, 18],
+      "ho_10s_1": [0, 21],
+      "ho_10s_2": [0, 30],
+      "ho_15s_1": [0, 35],
+      "ho_15s_2": [0, 46],
+      "ho_20s_1": [0, 44],
+      "ho_20s_2": [3, 58],
+      "ho_25s_1": [1, 56],
+      "ho_25s_2": [1, 70],
+      "ho_28s_1": [5, 82],
+      "ho_28s_2": [1, 83]
+    },
+    "length": {"long_60s": [3, 158], "long_120s": [9, 303]}
+  },
+  "passedChecks": [
+    "settings-v5",
+    "busy-v5",
+    "resume-v5",
+    "runtime-cancel-v5",
+    "runtime-death-v5",
+    "resume-cpu-v5",
+    "probe-gpu-death-v5",
+    "resume-after-probe-v5",
+    "death-v5",
+    "cancel-v5",
+    "timeout-v5",
+    "marker-v5"
+  ],
+  "emulatorVerification": {
+    "target": "Android 15 x86_64, four virtual CPUs",
+    "build": "v7",
+    "model": "parakeet-unified-en-0.6b",
+    "passedChecks": ["settings", "busy", "thermal", "battery-hal", "sleep", "rebind", "run", "resume", "provider", "marker", "memory"],
+    "calibration": {
+      "phase": "OPTIMIZED",
+      "result": {
+        "config": {"threads": 4},
+        "reason": "cpu-only",
+        "trials": [
+          {"config": {"threads": 2}, "loadMs": 1804, "shortMs": 370, "typicalMs": 1682},
+          {"config": {"threads": 4}, "loadMs": 1997, "shortMs": 263, "typicalMs": 1017}
+        ]
+      },
+      "elapsedMs": 14148
+    }
+  }
+}

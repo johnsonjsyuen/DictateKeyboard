@@ -30,9 +30,15 @@ This is [johnsonjsyuen/DictateKeyboard](https://github.com/johnsonjsyuen/Dictate
 (currently v6.4.0), so everything below about Dictate still applies. What is different for you as a user:
 
 - **English-capable offline speech models.** Find them under **Settings → AI providers → On-device
-  (offline)**. Cohere Transcribe 2 Nano is the only small download; larger multilingual models
-  remain available if they support English. Retired models already installed still work and can
-  be removed normally.
+  (offline)**. Cohere Transcribe 2 Nano is the smallest download. This fork offers 11 batch
+  choices and one live model. The catalog no longer includes first-generation Cohere or the
+  retired upstream choices.
+- **Automatic performance tuning.** When a batch download finishes, the phone compares a
+  few CPU thread counts with two bundled speech samples. Full Cohere Transcribe 2 can also
+  test a compatible Adreno GPU. Calibration runs offline, never uses your microphone and yields
+  to dictation. The active model's **Performance** section shows the result, lets you run the
+  test again and can reset it to safe CPU defaults. Use **Optimize now** for a model already
+  installed or if the run was interrupted.
 - **Some models need a 64-bit ARM phone.** Granite, Cohere, Qwen3 and Odesa run on an ARM64-only
   native engine. Parakeet, TranscribePsy2, GigaAM Multilingual and Nemotron use sherpa-onnx and
   are available on the other supported architectures too.
@@ -62,7 +68,6 @@ installation. After that, transcription runs without a network connection.
 | Cohere Transcribe 2 (Q5_K) | ~1.52 GB | 14 incl. en | Full-size alternative to Nano. ARM64. |
 | Granite Speech 4.1 2B (IBM) | ~2.27 GB | en, fr, de, es, pt, ja | Punctuated output. ARM64. |
 | Granite Speech 5.0 2B (IBM, Q4_K) | ~4.08 GB | en, fr, de, es, pt, ja | Punctuated output. ARM64; substantial RAM and storage needed. |
-| Cohere Transcribe | ~1.51 GB | 14 | Open ASR avg 5.42. Cannot detect the language: set your input language, or it assumes English. ARM64. |
 | Qwen3-ASR 1.7B (Q5_K / Q4_K) | ~1.74 / 1.49 GB | 30 | Detects the language itself; Q5_K is slightly more accurate. ARM64. |
 | Odesa-1 Mini (Q4_K) | ~1.61 GB | en | English fine-tune of Qwen3-ASR 1.7B. ARM64. |
 | Parakeet Unified English (NVIDIA) | ~0.66 GB | en | Offline English recognition (sherpa-onnx). |
@@ -71,8 +76,9 @@ installation. After that, transcription runs without a network connection.
 | GigaAM Multilingual v2 | ~0.79 GB | 21 incl. en | INT8 encoder, formatted output (sherpa-onnx). |
 | Nemotron 3.5 Streaming (NVIDIA, live) | ~0.68 GB | 28 | Live transcription while you speak (sherpa-onnx). |
 
-All except Nemotron are batch models: they return text after recording stops. The four new
-additions were smoke-tested on host CPUs; Android latency and peak RAM are not benchmarked.
+All except Nemotron return text after recording stops. See [automatic offline inference](docs/offline-inference.md)
+for supported backends, calibration safeguards and [device measurements](docs/offline-inference-benchmarks.md).
+Performance depends on the model, the phone and how long the model stays loaded.
 
 ### Getting the APK
 
@@ -94,16 +100,18 @@ enabled; repository policy must allow its release job `contents: write` permissi
 
 ### Building it yourself
 
-The GGUF models (Granite, Cohere, Qwen3, Moonshine) run on a native CrispASR/ggml runtime that is
-built twice: a baseline armv8-a library and an ARMv8.2 dot-product + fp16 one, which the app loads
-when `/proc/cpuinfo` shows every core supports it.
+The GGUF models (Granite, Cohere, Qwen3, Odesa) run on CrispASR/ggml. The build produces a
+baseline armv8-a library and an ARMv8.2 dot-product + fp16 library. The app loads the latter
+when `/proc/cpuinfo` shows that every core supports it.
 
-Build prerequisites:
-- JDK 21: a standard OpenJDK (GraalVM's jlink failed the Android SDK image transform).
+Build prerequisites
+
+- A standard OpenJDK 21 (GraalVM's jlink failed the Android SDK image transform).
 - Android SDK and build-tools 36.
-- NDK 27.0.12077973 for the standalone native build. Gradle uses the project's own NDK declaration
-  independently; the native library is prebuilt with the pinned NDK below.
-- CMake 3.22+, a C/C++ compiler, Git and Python 3.
+- NDK 27.0.12077973 for the standalone speech build.
+- NDK 29.0.14206865 and SDK CMake 4.1.2 for Bergamot, as pinned in
+  [the Android tool versions](gradle/tools.versions.toml).
+- Host CMake 3.22+, a C/C++ compiler, Git and Python 3.
 
 ```bash
 export ANDROID_HOME="$HOME/Android/Sdk"
@@ -111,17 +119,19 @@ export ANDROID_NDK_HOME="$ANDROID_HOME/ndk/27.0.12077973"
 # Set JAVA_HOME to a standard installed JDK 21.
 tools/fetch-sherpa-onnx.sh
 tools/build-qwen-native.sh android
+tools/bergamot/build-android.sh arm64-v8a
 ./gradlew :app:testDebugUnitTest :app:assembleDebug --no-configuration-cache --max-workers=2 \
   -Dorg.gradle.jvmargs=-Xmx2048m -Pkotlin.compiler.execution.strategy=in-process
 ```
 
 `tools/build-qwen-native.sh` downloads the pinned CrispASR source into the ignored
 `build/qwen-native/source`. It builds only the Qwen3-ASR, Granite Speech, Cohere and Moonshine
-backends and their CPU dependencies, then copies both ARM64 libraries (`libdictate-crispasr.so`,
+backends, CPU dependencies and the optional OpenCL loader. It copies both ARM64 libraries (`libdictate-crispasr.so`,
 `libdictate-crispasr-dotprod.so`) into `jniLibs`. `CRISPASR_SOURCE` may point to a clean checkout of
 the exact pinned revision. The libraries statically link ggml and the C++ runtime and use 16 KB ELF
 alignment, and the build fails clearly if they are missing. Other ABIs keep the existing engines and
-do not offer the GGUF models.
+do not offer the GGUF models. A separate small `libdictate-heap.so` helper for all three ABIs
+lets Android 9 and later reclaim free pages after unloading a batch model.
 
 Native host regression tests: `tools/test-qwen-native.sh`.
 - **Qwen check:** with a downloaded model and a little-endian float32 mono 16 kHz fixture,
@@ -212,7 +222,7 @@ all.
 - **Use Dictate from any keyboard** — Dictate registers as a system-wide voice input, so the mic key in other keyboards and apps can transcribe through Dictate, with your provider, prompts and on-device models. No accessibility permission needed, so it also works in apps that block it.
 - **Dictation with a screen reader** — TalkBack finds the mic and the other Smartbar buttons by name and presses them with a double tap. Transcribing, rewording, retries and errors are read out, and the start of a recording is felt as a vibration rather than spoken over your first words. Typing on the letter keys with a screen reader is not there yet.
 - **Real-time transcription** — watch your words appear live as you speak, streaming from OpenAI, Google Gemini, Deepgram, Soniox, AssemblyAI, ElevenLabs or xAI. Deepgram's **Flux** models decide for themselves when a turn has ended instead of waiting out a silence timer.
-- **On-device transcription — now live, too** — dictate completely offline with a downloadable model: no internet needed and nothing ever leaves your phone. Streaming models write as you speak in ten languages, and for one-shot accuracy there is Whisper, NVIDIA Parakeet (25 European languages), Canary (English, German, French and Spanish in a third of the space) and models specialised in English, German, Russian or Chinese — German and English among them at around 140 MB, with their own punctuation. **Dolphin** adds 40 Eastern languages — Hindi, Arabic, Persian, Thai, Vietnamese, Bengali, Tamil, Urdu and more — in 105 MB, where Whisper answers Hindi in the wrong script. Hold the send button to run just one dictation locally without switching providers, and models free their memory again when idle. Models keep downloading in the background even if you leave the app.
+- **On-device transcription** — use a [downloadable model](#models-in-this-fork) offline. Nemotron transcribes while you speak. Batch models return text when you stop. Hold the send button to run one dictation locally without switching providers. Downloads continue in the background, and idle models release their memory.
 - **Share a voice message and read it** — Dictate is in the share sheet for audio and video, so a voice message from any app can be handed straight to it. A screen opens and starts transcribing by itself; the result is searchable, and long files are handled in pieces rather than turned away.
 - **Transcription history** — every dictation is saved to a searchable history you can re-insert, replay, re-transcribe or pin, with full control over how long audio is kept. Point it at a folder and each new dictation is written there as a plain text file the moment it is finished, optionally with its recording — Dictate only writes the files, so whatever already syncs that folder (a cloud client, a script, your own tooling) picks them up without an account or a token ever being handed over.
 - **Long-form dictation** — speak for as long as you like: long recordings are transcribed in the background in segments, so you get your text sooner and never hit a length limit. An optional on-device Smart Turn model cuts at finished thoughts instead of at every pause.
@@ -355,19 +365,11 @@ Dictate Keyboard is released under the terms of the
   licensed under Apache-2.0.
 - See [`LICENSE`](LICENSE) for the full license text and [`NOTICE`](NOTICE) for required
   attribution notices.
-- On-device transcription uses [OpenAI Whisper](https://openai.com/index/whisper/) (MIT),
-  NVIDIA's [Parakeet](https://huggingface.co/nvidia/parakeet-tdt-0.6b-v3),
-  [Canary](https://huggingface.co/nvidia/canary-180m-flash) and
-  [FastConformer](https://huggingface.co/nvidia/stt_de_fastconformer_hybrid_large_pc) models,
-  moondream's [Parakeet Ultra](https://huggingface.co/moondream/parakeet-ultra) post-train and the
-  primeline German fine-tune (CC-BY-4.0),
-  [GigaAM](https://github.com/salute-developers/GigaAM) for Russian (MIT),
-  [Dolphin](https://github.com/DataoceanAI/Dolphin) by DataoceanAI and Tsinghua University for 40
-  Eastern languages (Apache-2.0),
-  and — for live transcription — the [Kroko ASR](https://huggingface.co/Banafo/Kroko-ASR)
-  community models by Banafo (CC-BY-SA). They are exported to ONNX by
-  [sherpa-onnx](https://github.com/k2-fsa/sherpa-onnx) — except Parakeet Ultra, whose weights are
-  substituted into sherpa-onnx's own Parakeet graph, since upstream publishes no ONNX build.
+- On-device transcription uses [sherpa-onnx](https://github.com/k2-fsa/sherpa-onnx) and
+  [CrispASR](https://github.com/CrispStrobe/CrispASR). Each [catalog entry](app/src/main/kotlin/dev/patrickgold/florisboard/dictate/provider/LocalModelCatalog.kt)
+  credits its model publisher and links to its license or model card. The two bundled
+  [LibriSpeech excerpts](https://www.openslr.org/12/) are licensed under
+  [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/). See [NOTICE](NOTICE) for attribution.
 - The Lattice button design is ported from
   [thinking-orbs](https://github.com/Jakubantalik/thinking-orbs) by Jakub Antalik (MIT).
 - Offline translation uses Mozilla's [Firefox Translations](https://github.com/mozilla/translations)
