@@ -13,12 +13,14 @@ package dev.patrickgold.florisboard.app.settings.dictate
 import android.widget.Toast
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Checkbox
 import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Slider
 import androidx.compose.material3.Text
@@ -42,8 +44,11 @@ import dev.patrickgold.florisboard.dictate.provider.LocalModelDownloads
 import dev.patrickgold.florisboard.dictate.provider.LocalModelManager
 import dev.patrickgold.florisboard.dictate.provider.LocalModelRuntime
 import dev.patrickgold.florisboard.dictate.provider.LocalModelSpec
+import dev.patrickgold.florisboard.dictate.provider.OfflineOptimization
+import dev.patrickgold.florisboard.dictate.provider.OptimizationPhase
 import kotlin.math.roundToInt
 import kotlinx.coroutines.launch
+import org.florisboard.lib.compose.pluralsRes
 import org.florisboard.lib.compose.stringRes
 
 /**
@@ -203,6 +208,12 @@ fun LocalModelSection(
         )
         HorizontalDivider(modifier = Modifier.padding(top = 4.dp, bottom = 12.dp))
 
+        val active = LocalModelCatalog.byId(activeModelId)
+        if (active != null && rowState.isActive(active) && OfflineOptimization.supports(active)) {
+            ModelPerformance(active)
+            HorizontalDivider(modifier = Modifier.padding(bottom = 12.dp))
+        }
+
         ModelRows(rows, rowState, rowActions)
     }
 
@@ -235,6 +246,68 @@ fun LocalModelSection(
                 }
             },
         )
+    }
+}
+
+@Composable
+private fun ModelPerformance(model: LocalModelSpec) {
+    val context = LocalContext.current
+    val statuses by OfflineOptimization.status.collectAsState()
+    val status = statuses[model.id]
+    val phase = status?.phase ?: OptimizationPhase.PENDING
+    LaunchedEffect(model.id) { OfflineOptimization.loadStatus(context, model.id) }
+
+    Text(
+        text = stringRes(R.string.dictate__performance_title, "model" to model.displayName),
+        style = MaterialTheme.typography.titleSmall,
+    )
+    val message = when (phase) {
+        OptimizationPhase.PENDING -> R.string.dictate__performance_pending
+        OptimizationPhase.RUNNING -> R.string.dictate__performance_running
+        OptimizationPhase.OPTIMIZED -> R.string.dictate__performance_optimized
+        OptimizationPhase.SAFE -> R.string.dictate__performance_safe
+        OptimizationPhase.INTERRUPTED -> R.string.dictate__performance_interrupted
+        OptimizationPhase.DEFERRED -> R.string.dictate__performance_deferred
+    }
+    Text(
+        text = stringRes(message),
+        style = MaterialTheme.typography.bodySmall,
+        color = MaterialTheme.colorScheme.onSurfaceVariant,
+    )
+    if (phase == OptimizationPhase.RUNNING) {
+        LinearProgressIndicator(modifier = Modifier.fillMaxWidth().padding(vertical = 8.dp))
+    } else if (status != null) {
+        val backend = if (status.gpu) R.string.dictate__performance_gpu else R.string.dictate__performance_cpu
+        Text(
+            text = pluralsRes(
+                R.plurals.dictate__performance_threads, status.threads,
+                "backend" to stringRes(backend), "n" to status.threads,
+            ),
+            style = MaterialTheme.typography.bodySmall,
+        )
+        status.improvementPercent?.takeIf { it > 0 }?.let { percent ->
+            Text(
+                text = stringRes(R.string.dictate__performance_improvement, "percent" to percent),
+                style = MaterialTheme.typography.bodySmall,
+            )
+        }
+    }
+    FlowRow {
+        if (phase != OptimizationPhase.RUNNING) {
+            TextButton(onClick = { OfflineOptimization.request(context, model.id, force = true) }) {
+                val label = if (phase == OptimizationPhase.OPTIMIZED) {
+                    R.string.dictate__performance_rerun
+                } else {
+                    R.string.dictate__performance_run
+                }
+                Text(stringRes(label))
+            }
+        }
+        if (phase != OptimizationPhase.SAFE) {
+            TextButton(onClick = { OfflineOptimization.reset(context, model.id) }) {
+                Text(stringRes(R.string.dictate__performance_reset))
+            }
+        }
     }
 }
 
