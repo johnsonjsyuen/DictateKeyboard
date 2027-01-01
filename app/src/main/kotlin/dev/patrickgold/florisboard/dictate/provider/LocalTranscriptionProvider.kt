@@ -11,6 +11,7 @@
 package dev.patrickgold.florisboard.dictate.provider
 
 import android.content.Context
+import android.os.Build
 import com.k2fsa.sherpa.onnx.FeatureConfig
 import com.k2fsa.sherpa.onnx.OfflineCanaryModelConfig
 import com.k2fsa.sherpa.onnx.OfflineDolphinModelConfig
@@ -59,7 +60,7 @@ import java.util.concurrent.TimeUnit
  */
 class LocalTranscriptionProvider(
     private val modelDir: File,
-    private val numThreads: Int = 2,
+    private val numThreads: Int = defaultThreads(modelDir.name, Build.MANUFACTURER, Build.MODEL),
     /**
      * How long the whole decode may take before it counts as failed, in milliseconds; 0 means no limit
      * (issue #354). Fed from the same "Request timeout" setting the cloud providers use, so the user has
@@ -346,6 +347,18 @@ class LocalTranscriptionProvider(
     }
 
     companion object {
+        // Find N6 test build. The full and Nano models use the same native backend,
+        // so select by the exact catalog ID before the count becomes part of the cache key.
+        internal fun defaultThreads(modelId: String, manufacturer: String?, device: String?): Int {
+            if (modelId != LocalModelCatalog.COHERE_TRANSCRIBE_2.id || !manufacturer.equals("OPPO", ignoreCase = true)) {
+                return 2
+            }
+            return when (device?.uppercase()) {
+                "CPH2765", "PLP110", "OPPO FIND N6" -> 7
+                else -> 2
+            }
+        }
+
         /** Audio longer than this (~28 s at 16 kHz) is VAD-segmented; shorter takes the single pass. */
         /** Whisper's ceiling, and the fallback for an id the catalog no longer knows. */
         private const val DEFAULT_MAX_SEGMENT_SECONDS = 28
