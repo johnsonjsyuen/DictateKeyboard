@@ -110,24 +110,27 @@ endif()
 
 add_subdirectory("${DICTATE_GGML_SOURCE}" ggml)
 
-# Use the same recoverable thread-pool creation path on the host and in both Android variants.
-# Replace just this translation unit and keep ggml's own target flags and include directories.
+# Apply the same pool fixes to build copies on the host and in both Android variants.
 set(DICTATE_CPU_SOURCE "${DICTATE_GGML_SOURCE}/src/ggml-cpu/ggml-cpu.c")
 set(DICTATE_CPU_PATCH "${CMAKE_CURRENT_SOURCE_DIR}/ggml_cpu_pool_failure.patch")
-set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${DICTATE_CPU_PATCH}")
+set(DICTATE_QWEN_PATCH "${CMAKE_CURRENT_SOURCE_DIR}/qwen_worker_pool.patch")
+set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${DICTATE_CPU_PATCH}" "${DICTATE_QWEN_PATCH}")
 configure_file("${DICTATE_CPU_SOURCE}" "${DICTATE_PATCHED_DIR}/ggml-cpu.c" COPYONLY)
+configure_file("${CRISPASR_SOURCE}/src/qwen3_asr.cpp" "${DICTATE_PATCHED_DIR}/qwen3_asr.cpp" COPYONLY)
 execute_process(
     COMMAND "${CMAKE_COMMAND}" -E env --unset=GIT_DIR --unset=GIT_WORK_TREE
         "GIT_CEILING_DIRECTORIES=${DICTATE_BINARY_DIR_REAL}"
-        "${DICTATE_GIT_EXECUTABLE}" -C "${DICTATE_PATCHED_DIR}" apply --whitespace=nowarn "${DICTATE_CPU_PATCH}"
+        "${DICTATE_GIT_EXECUTABLE}" -C "${DICTATE_PATCHED_DIR}" apply --whitespace=nowarn
+            "${DICTATE_CPU_PATCH}" "${DICTATE_QWEN_PATCH}"
     COMMAND_ERROR_IS_FATAL ANY)
+# Keep ggml's own target flags and include directories for the CPU implementation.
 set_source_files_properties("${DICTATE_CPU_SOURCE}" TARGET_DIRECTORY ggml-cpu PROPERTIES HEADER_FILE_ONLY ON)
 target_sources(ggml-cpu PRIVATE "${DICTATE_PATCHED_DIR}/ggml-cpu.c")
 
 set(QWEN_RUNTIME_SOURCES
     qwen_adapter.cpp
     crispasr_engines.cpp
-    "${CRISPASR_SOURCE}/src/qwen3_asr.cpp"
+    "${DICTATE_PATCHED_DIR}/qwen3_asr.cpp"
     "${CRISPASR_SOURCE}/src/core/qwen3_ultra_sidecar.cpp"
     "${CRISPASR_SOURCE}/src/granite_speech.cpp"
     "${CRISPASR_SOURCE}/src/cohere.cpp"
