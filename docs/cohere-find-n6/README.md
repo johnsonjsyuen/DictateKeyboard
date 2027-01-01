@@ -14,7 +14,7 @@ The user keeps the model resident until Android signals memory pressure. Timings
 
 ### Short dictation
 
-The [first complete pair](data/dictation.json) covers 19 configurations × 12 [VoiceArena dictations](https://huggingface.co/datasets/VoiceArena/Dictation_Dataset) × 2 passes, or **456 warm transcriptions**. Each pass used 87.45 seconds of speech, with individual clips from 3.88 to 9.88 seconds. The second pass reversed both configuration and clip order. These are interim results. A second pair and a separate mixed-core test were still in progress at this snapshot.
+The [first complete pair](data/dictation.json) covers 19 configurations × 12 [VoiceArena dictations](https://huggingface.co/datasets/VoiceArena/Dictation_Dataset) from 11 speakers × 2 passes, or **456 warm transcriptions**. Each pass used 87.45 seconds of speech, with individual clips from 3.88 to 9.88 seconds. The second pass reversed both configuration and clip order. These are interim results. A second pair and a separate mixed-core test were still in progress at this snapshot.
 
 | Execution | First pass, ms | Reverse pass, ms | Mean, ms | Time saved vs two threads |
 |---|---:|---:|---:|---:|
@@ -34,13 +34,17 @@ The CPU was an Intel Core i9-12950HX with seven physical performance cores avail
 
 **Why seven threads sometimes lost.** Encoding accounted for 1,901 of 2,100 ms at two threads. With stock threading, moving from six to seven saved about 45 ms in the encoder but added 130 ms in the decoder, which generates one token at a time. Keeping workers alive between graphs reduced this overhead. The experimental pool pauses after a transcription.
 
+**The decoder count is still open.** The seven/four split had the lowest total in this pair, but its decoder averaged 131 ms against 111 ms with all seven workers. Its lead came from the encoder, which nominally did the same work with seven workers in both cases. Package temperatures at visit boundaries ranged from 59 to 87 °C and some [individual timings](data/dictation.csv) spiked. The 43 ms difference between the two pooled settings could be run-to-run noise.
+
 **Cross-check on read speech.** Four passes over ten separate short [LibriSpeech](https://www.openslr.org/12/) clips gave [1,630 ms at two threads and 664 ms at six](data/main.json). In the [matched pool comparison](data/split.json), ordinary six-thread inference averaged 697 ms, the pool of seven averaged 553 ms and the seven/four split averaged 595 ms. The best decoder count changed with the panel. The evidence favors testing both pooled settings. [Decoder caching and forcing English](data/runtime.json) and [combining compatible projection matrices](data/fusion.json) offered smaller or inconsistent gains.
 
 ## Accuracy and quantization
 
 The [dictation comparison](data/accuracy.json) used all 52 eligible VoiceArena clips from 41 speakers, scored against the spoken words. At four CPU threads, **Q4_K and Q4_0 each made 16 errors in 951 words (1.68% WER)**. Six outputs differed in formatting, with identical normalized words. Nano made 25 errors (2.63%). None of the three Q4_K GPU schedules changed the raw text on these 52 recordings.
 
-An independent [short read-speech screen](data/screen.json) used 157 clean and harder recordings, 73 speakers and 2,218 words. The final column shows the absolute change in WER, in percentage points, from 10,000 paired speaker resamples stratified by difficulty.
+Across those dictations and the 157 short read-speech clips, the CPU, Vulkan encoder and OpenCL encoder each made 60 errors in 3,169 words. The full Vulkan schedule made 59. One normalized transcript changed on a read-speech clip. This check used four supporting CPU threads for all backends.
+
+An independent [short read-speech screen](data/screen.json) used 157 clean and harder recordings, 72 speakers and 2,218 words. The final column shows the absolute change in WER, in percentage points, from 10,000 paired speaker resamples stratified by difficulty.
 
 | Model | Word errors | WER | Change vs Q4_K, 95% interval |
 |---|---:|---:|---:|
@@ -51,7 +55,7 @@ An independent [short read-speech screen](data/screen.json) used 157 clean and h
 | Full Q8_0 | 43 | 1.939% | −0.045 (−0.144 to 0.000) |
 | Nano Q4_K | 58 | 2.615% | +0.631 (+0.175 to +1.160) |
 
-WER is total word substitutions, insertions and deletions divided by total reference words after English normalization. The working tolerance is five extra errors per thousand words (+0.5 percentage points). This is a study choice. The larger held-out comparison is pending, and a small panel with no observed differences cannot prove equivalent accuracy on personal dictation.
+The Q4_0 tie on read speech includes one improvement and one regression. WER is total word substitutions, insertions and deletions divided by total reference words after English normalization. The working tolerance is five extra errors per thousand words (+0.5 percentage points). This is a study choice. The larger held-out comparison is pending, and a small panel with no observed differences cannot prove equivalent accuracy on personal dictation.
 
 The [Q4_0 file](https://huggingface.co/mmahdi-sz/cohere-transcribe-2.0-GGUF/tree/e9353264c50eb130c98672a8473c3925031c9840) is just 32 bytes larger than [the keyboard's Q4_K file](https://huggingface.co/cstr/cohere-transcribe-2.0-GGUF/tree/2965d8452a2b9f951439f66bc287ec469a4118af). Its appeal is the Arm kernel. At four host threads Q3_K_M and Q2_K both ran slower than Q4_K. The tested Q3_K_S conversion hit 506 tokens on eight of nine screening clips and the warmup on a repeatable failure check. It was excluded. Nano is a distinct smaller model with a measurable accuracy cost.
 
@@ -64,6 +68,8 @@ The [Q4_0 file](https://huggingface.co/mmahdi-sz/cohere-transcribe-2.0-GGUF/tree
 * **NPU.** The [Hexagon V81NA_2 simulator](data/hexagon-audit.txt) executed HMX products from two real Q4_K encoder matrices at 35 and 119 frames. All 394,240 outputs were finite with 0.088–0.095% relative L2 error. Three of twelve simulator profiles, including the default, produced zeros on a diagnostic. End-to-end transcription on the Find N6 still depends on firmware and vendor permissions.
 
 ## Decision for one phone run
+
+There is independent evidence for a six-thread CPU comparison. A [published Android benchmark](https://huggingface.co/datasets/mortenfc/phone-asr-bench/blob/main/README.md) used the same engine revision on a Nubia NX809J with the earlier Snapdragon 8 Elite. Its [full Q8_0 result](https://huggingface.co/spaces/mortenfc/phone-asr-bench/blob/d6d9f67a9ebb9488f5ef6002412574806aa3714b/data.json) was 0.139 seconds of processing per second of audio. That test used longer audio, timestamps, a different phone and different weights. It establishes feasibility only.
 
 Use the same short and near-ten-second public clips for all candidates. Repeat in reverse order, warm each shape, keep only one model active and record thermal state. Start with the keyboard's two-thread baseline and compare four, six and seven foreground CPU threads. Test worker reuse on the supported Arm instruction sets. Verify encoder offload before comparing Vulkan, OpenCL or Hexagon and preserve the CPU results if a driver fails. Compare Q4_0 only if the larger accuracy check supports it.
 
