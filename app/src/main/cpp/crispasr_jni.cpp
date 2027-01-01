@@ -56,6 +56,15 @@ extern "C" JNIEXPORT jlong JNICALL Java_dev_patrickgold_florisboard_dictate_prov
         return handle;
     } catch (...) { failure(env); return 0; }
 }
+extern "C" JNIEXPORT jboolean JNICALL Java_dev_patrickgold_florisboard_dictate_provider_CrispAsrNative_setCpuThreads(
+        JNIEnv* env, jclass, jlong handle, jint threads) {
+    try {
+        std::lock_guard<std::mutex> lock(mutex);
+        auto it = models.find(handle);
+        if (it == models.end()) throw std::invalid_argument("Invalid speech model handle");
+        return it->second->set_cpu_threads(threads) ? JNI_TRUE : JNI_FALSE;
+    } catch (...) { failure(env); return JNI_FALSE; }
+}
 extern "C" JNIEXPORT jstring JNICALL Java_dev_patrickgold_florisboard_dictate_provider_CrispAsrNative_backendInfo(
         JNIEnv* env, jclass, jlong handle) {
     try {
@@ -65,6 +74,16 @@ extern "C" JNIEXPORT jstring JNICALL Java_dev_patrickgold_florisboard_dictate_pr
         auto info = it->second->backend_info();
         return env->NewStringUTF(info.c_str());
     } catch (...) { failure(env); return nullptr; }
+}
+extern "C" JNIEXPORT jstring JNICALL Java_dev_patrickgold_florisboard_dictate_provider_CrispAsrNative_openClDevice(
+        JNIEnv* env, jclass) {
+#ifdef DICTATE_ENABLE_OPENCL
+    const char* id = dictate_opencl_probe();
+    return id ? env->NewStringUTF(id) : nullptr;
+#else
+    (void)env;
+    return nullptr;
+#endif
 }
 extern "C" JNIEXPORT jint JNICALL Java_dev_patrickgold_florisboard_dictate_provider_CrispAsrNative_openClDlopenAttempts(
         JNIEnv*, jclass) {

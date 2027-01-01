@@ -166,13 +166,90 @@ bool ensure_loaded() {
     return g_cl_ready;
 }
 
+// Match ggml's first GPU and its fixed enumeration buffers. No context, programs or weights
+// are created here. Backend initialization still validates OpenCL C and actual operations.
+cl_device_id first_gpu() {
+    constexpr cl_uint limit = 16;
+    cl_platform_id platforms[limit] = {};
+    cl_uint platform_count = 0;
+    if (clGetPlatformIDs(limit, platforms, &platform_count) != CL_SUCCESS || platform_count > limit)
+        return nullptr;
+    cl_device_id first = nullptr;
+    cl_uint total = 0;
+    for (cl_uint i = 0; i < platform_count; ++i) {
+        cl_device_id devices[limit] = {};
+        cl_uint count = 0;
+        const auto status = clGetDeviceIDs(platforms[i], CL_DEVICE_TYPE_ALL, limit, devices, &count);
+        if (status == CL_DEVICE_NOT_FOUND) continue;
+        if (status != CL_SUCCESS || count > limit - total) return nullptr;
+        total += count;
+        for (cl_uint j = 0; !first && j < count; ++j) {
+            cl_device_type type = 0;
+            if (clGetDeviceInfo(devices[j], CL_DEVICE_TYPE, sizeof(type), &type, nullptr) != CL_SUCCESS)
+                return nullptr;
+            if (type == CL_DEVICE_TYPE_GPU) {
+                // ggml registers every device on this platform and synchronizes all queues.
+                // The hybrid path initializes just one. Never leave a sibling queue uninitialized.
+                if (count != 1) return nullptr;
+                first = devices[j];
+            }
+        }
+    }
+    return first;
+}
+
+template <size_t N>
+bool device_text(cl_device_id device, cl_device_info property, char (&out)[N]) {
+    // Leave a terminator even if a driver returns malformed data.
+    return clGetDeviceInfo(device, property, N - 1, out, nullptr) == CL_SUCCESS && out[0];
+}
+
+std::string probe_device() {
+    auto device = first_gpu();
+    if (!device) return {};
+    char name[129] = {}, version[129] = {}, driver[257] = {}, extensions[16385] = {};
+    if (!device_text(device, CL_DEVICE_NAME, name) || !device_text(device, CL_DEVICE_VERSION, version) ||
+        !device_text(device, CL_DRIVER_VERSION, driver) || !device_text(device, CL_DEVICE_EXTENSIONS, extensions))
+        return {};
+    if (!std::strstr(name, "Adreno") && !std::strstr(version, "Adreno")) return {};
+
+    // Subgroups are core in OpenCL 2.1/2.2 and optional again in 3.0.
+    const bool core_subgroups = std::strncmp(version, "OpenCL 2.1", 10) == 0 ||
+                                std::strncmp(version, "OpenCL 2.2", 10) == 0;
+    const std::string ext = std::string(" ") + extensions + " ";
+    if (ext.find(" cl_khr_fp16 ") == std::string::npos) return {};
+    if (!core_subgroups) {
+        if (std::strncmp(version, "OpenCL 2.0", 10) && std::strncmp(version, "OpenCL 3.", 9)) return {};
+        if (ext.find(" cl_khr_subgroups ") == std::string::npos) return {};
+    }
+    for (auto property : {CL_DEVICE_AVAILABLE, CL_DEVICE_COMPILER_AVAILABLE, CL_DEVICE_IMAGE_SUPPORT}) {
+        cl_bool supported = CL_FALSE;
+        if (clGetDeviceInfo(device, property, sizeof(supported), &supported, nullptr) != CL_SUCCESS || !supported)
+            return {};
+    }
+    std::string id = std::string(name) + " | " + version + " | " + driver;
+    for (char& ch : id) if (ch < ' ' || ch > '~') ch = '?';
+    return id;
+}
+
 } // namespace
 
 extern "C" {
 
-bool dictate_opencl_available(void) {
-    if (consume_fault("dlopen")) return false;
-    return ensure_loaded();
+const char* dictate_opencl_device(void) {
+    const char* id = dictate_opencl_probe();
+    return id && *id ? id : nullptr;
+}
+
+const char* dictate_opencl_probe(void) {
+    try {
+        if (consume_fault("dlopen") || !ensure_loaded()) return nullptr;
+        // A process cannot change the vendor library already loaded by the shim.
+        static const std::string id = probe_device();
+        return id.c_str();
+    } catch (...) {
+        return nullptr;
+    }
 }
 
 int dictate_opencl_dlopen_attempts(void) {

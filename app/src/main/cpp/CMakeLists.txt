@@ -110,6 +110,20 @@ endif()
 
 add_subdirectory("${DICTATE_GGML_SOURCE}" ggml)
 
+# Use the same recoverable thread-pool creation path on the host and in both Android variants.
+# Replace just this translation unit and keep ggml's own target flags and include directories.
+set(DICTATE_CPU_SOURCE "${DICTATE_GGML_SOURCE}/src/ggml-cpu/ggml-cpu.c")
+set(DICTATE_CPU_PATCH "${CMAKE_CURRENT_SOURCE_DIR}/ggml_cpu_pool_failure.patch")
+set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${DICTATE_CPU_PATCH}")
+configure_file("${DICTATE_CPU_SOURCE}" "${DICTATE_PATCHED_DIR}/ggml-cpu.c" COPYONLY)
+execute_process(
+    COMMAND "${CMAKE_COMMAND}" -E env --unset=GIT_DIR --unset=GIT_WORK_TREE
+        "GIT_CEILING_DIRECTORIES=${DICTATE_BINARY_DIR_REAL}"
+        "${DICTATE_GIT_EXECUTABLE}" -C "${DICTATE_PATCHED_DIR}" apply --whitespace=nowarn "${DICTATE_CPU_PATCH}"
+    COMMAND_ERROR_IS_FATAL ANY)
+set_source_files_properties("${DICTATE_CPU_SOURCE}" TARGET_DIRECTORY ggml-cpu PROPERTIES HEADER_FILE_ONLY ON)
+target_sources(ggml-cpu PRIVATE "${DICTATE_PATCHED_DIR}/ggml-cpu.c")
+
 set(QWEN_RUNTIME_SOURCES
     qwen_adapter.cpp
     crispasr_engines.cpp
@@ -162,4 +176,11 @@ else()
     add_test(NAME qwen-adapter-test COMMAND qwen-adapter-test)
     add_test(NAME qwen-native-self-test COMMAND qwen-smoke --self-test)
     add_test(NAME crispasr-engine-self-test COMMAND crispasr-smoke --self-test)
+    if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
+        # Inject faults only in this host test binary, never in a packaged runtime.
+        target_compile_definitions(crispasr-smoke PRIVATE DICTATE_POOL_FAULT_TEST)
+        target_link_options(crispasr-smoke PRIVATE "-Wl,--wrap=ggml_aligned_malloc" "-Wl,--wrap=pthread_create")
+        add_test(NAME ggml-pool-failure-test COMMAND crispasr-smoke --pool-failures)
+        set_tests_properties(ggml-pool-failure-test PROPERTIES TIMEOUT 15)
+    endif()
 endif()

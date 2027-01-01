@@ -5,11 +5,13 @@ extern "C" {
 #endif
 
 /**
- * Lazily opens libOpenCL.so via dlopen() and verifies that all OpenCL 1.2 entry points required
- * by ggml-opencl are present. Never called unless an OpenCL-accelerated engine is explicitly
- * requested, so CPU-only paths and devices without libOpenCL.so never touch dlopen().
+ * Lazily open the driver and identify the default compatible Adreno GPU, or return null.
+ * The printable ASCII result belongs to the shim. CPU inference never calls this function.
  */
-bool dictate_opencl_available(void);
+const char* dictate_opencl_device(void);
+
+/** As above, but return an empty string for a loaded runtime without a compatible device. */
+const char* dictate_opencl_probe(void);
 
 /** Number of times the lazy OpenCL loader has attempted dlopen() in this process (for tests). */
 int dictate_opencl_dlopen_attempts(void);
@@ -17,7 +19,7 @@ int dictate_opencl_dlopen_attempts(void);
 /**
  * Test-only fault-injection hook: pass nullptr or "" to clear, or one of:
  * "dlopen", "create_context", "build_program", "alloc_buffer", "enqueue".
- * Each injected fault fires once and then auto-clears so subsequent recovery paths run cleanly.
+ * Allocation faults persist until cleared. Other faults fire once.
  */
 void dictate_opencl_set_fault_stage(const char* stage);
 
