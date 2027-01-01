@@ -45,6 +45,8 @@ jobs:
           export ANDROID_NDK_HOME="$ANDROID_HOME/ndk/27.0.12077973"
           # Two builds (baseline armv8-a + dot-product); the runner has 4 cores.
           BUILD_JOBS=4 tools/build-qwen-native.sh android
+          python3 -B app/src/main/cpp/opencl/test_lazy_opencl.py
+          BUILD_JOBS=4 tools/build-qwen-native.sh host
           # Upstream 6.4 on-device translation (issue #424): preBuild requires libdictate_bergamot.so.
           tools/bergamot/build-android.sh arm64-v8a
 
@@ -59,12 +61,13 @@ jobs:
           bash .github/ci/gradle.sh :app:testDebugUnitTest --no-daemon --no-configuration-cache --max-workers=2 \
             -Dorg.gradle.jvmargs=-Xmx2048m -Pkotlin.compiler.execution.strategy=in-process \
             --tests 'dev.patrickgold.florisboard.dictate.provider.*' \
+            --tests 'dev.patrickgold.florisboard.dictate.CalibrationActivityTest' \
             --tests 'dev.patrickgold.florisboard.ime.text.gestures.*' \
             --tests 'dev.patrickgold.florisboard.ime.nlp.latin.GlideContextTest'
 
       - name: Build debug APK
         run: |
-          bash .github/ci/gradle.sh :app:assembleDebug --no-daemon --no-configuration-cache --max-workers=2 \
+          bash .github/ci/gradle.sh :app:assembleDebug :app:assembleDebugAndroidTest --no-daemon --no-configuration-cache --max-workers=2 \
             -Dorg.gradle.jvmargs=-Xmx2048m -Pkotlin.compiler.execution.strategy=in-process \
             -PprojectVersionCode="$((1000000 + GITHUB_RUN_NUMBER))"
 
