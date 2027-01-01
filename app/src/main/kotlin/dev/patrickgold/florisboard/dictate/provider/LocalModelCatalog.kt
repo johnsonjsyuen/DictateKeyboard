@@ -1035,9 +1035,9 @@ object LocalModelCatalog {
         supportedAbis = setOf("arm64-v8a"),
         files = listOf(
             LocalModelFile(
-                "https://huggingface.co/cstr/cohere-transcribe-2.0-GGUF/resolve/2965d8452a2b9f951439f66bc287ec469a4118af/cohere-transcribe-2-q4_k.gguf",
-                LocalTranscriptionProvider.GGUF, 1_251_917_792L,
-                "1d20179c4e6a1025b88be8b688e0fd3889064d81e78ba035c5dc9d1e1a722960",
+                "https://huggingface.co/cstr/cohere-transcribe-2.0-GGUF/resolve/2965d8452a2b9f951439f66bc287ec469a4118af/cohere-transcribe-2-q5_k.gguf",
+                LocalTranscriptionProvider.GGUF, 1_517_371_360L,
+                "f13ebce25f139a2cff7055b185a54238bc63f47f849ca41cedc5592a9761bb41",
             ),
             VAD_FILE,
         ),
