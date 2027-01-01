@@ -9,8 +9,8 @@ target="${1:-vulkan}"
 out_root="$root/build/cohere-gpu-bench"
 
 case "$target" in
-    vulkan|opencl|opencl-trim|host) ;;
-    *) echo "usage: $0 [vulkan|opencl|opencl-trim|host]" >&2; exit 2 ;;
+    vulkan|opencl|opencl-trim|opencl-lazy|host) ;;
+    *) echo "usage: $0 [vulkan|opencl|opencl-trim|opencl-lazy|host]" >&2; exit 2 ;;
 esac
 
 [[ $(git -C "$source_dir" rev-parse HEAD) == 328e046a018610c4ac0354b1cc0d6fe2a9694f8e ]]
@@ -37,6 +37,8 @@ else
     python3 "$here/patch_sources.py" "$gen" opencl
     if [[ "$target" == opencl-trim ]]; then
         python3 "$ocl_patches/trim_opencl.py" "$gen/ggml/src/ggml-opencl"
+    elif [[ "$target" == opencl-lazy ]]; then
+        python3 -B "$ocl_patches/lazy_opencl.py" "$gen/ggml/src/ggml-opencl"
     fi
 fi
 

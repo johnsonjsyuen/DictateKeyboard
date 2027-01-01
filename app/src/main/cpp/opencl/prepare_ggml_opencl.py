@@ -1,10 +1,10 @@
 #!/usr/bin/env python3
-"""Prepare a patched, trimmed build-directory copy of ggml with OpenCL for Android.
+"""Prepare a patched, lazy-loading build-directory copy of ggml with OpenCL for Android.
 
 Never modifies the pinned CrispASR/ggml checkout. Copies ggml into the build directory,
 removes automatic OpenCL registration from ggml-backend-reg.cpp (so CPU-only model loads
-never touch dlopen/libOpenCL.so), applies the three Adreno mobile patches, and trims/hardens
-ggml-opencl for Cohere Transcribe 2 Q5_K.
+never touch dlopen/libOpenCL.so), applies the three Adreno mobile patches, and hardens
+ggml-opencl while preserving the full kernel source set for on-demand compilation.
 """
 import os
 import shutil
@@ -12,7 +12,8 @@ import subprocess
 import sys
 from pathlib import Path
 
-from trim_opencl import replace_once, trim_cmake, trim_cvt_cl, trim_ggml_opencl_cpp
+from lazy_opencl import prepare_lazy
+from trim_opencl import replace_once
 
 
 def disable_auto_opencl_registration(reg_cpp: Path) -> None:
@@ -59,9 +60,7 @@ def main() -> None:
     disable_auto_opencl_registration(out_ggml / "src" / "ggml-backend-reg.cpp")
 
     ocl_dir = out_ggml / "src" / "ggml-opencl"
-    trim_cmake(ocl_dir / "CMakeLists.txt")
-    trim_cvt_cl(ocl_dir / "kernels" / "cvt.cl")
-    trim_ggml_opencl_cpp(ocl_dir / "ggml-opencl.cpp", profile_compile=False)
+    prepare_lazy(ocl_dir)
 
     # Replace find_package(OpenCL REQUIRED) + ${OpenCL_LIBRARIES} with our header-only include dir
     # + runtime dlopen shim so libdictate-crispasr-dotprod.so has ZERO DT_NEEDED libOpenCL.so.
@@ -80,7 +79,7 @@ def main() -> None:
         "cm_link_opencl",
     )
     cm.write_text(s)
-    print(f"Prepared trimmed & hardened ggml-opencl tree at {out_ggml}")
+    print(f"Prepared lazy & hardened ggml-opencl tree at {out_ggml}")
 
 
 if __name__ == "__main__":

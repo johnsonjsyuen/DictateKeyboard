@@ -52,7 +52,7 @@ add_custom_command(
     COMMENT "Generating patched build-directory copies of cohere_v2.cpp and gguf_loader.cpp"
     VERBATIM)
 
-option(DICTATE_ENABLE_OPENCL "Enable trimmed Adreno OpenCL hybrid encoder (resolved via dlopen at runtime)" OFF)
+option(DICTATE_ENABLE_OPENCL "Enable lazy-loading Adreno OpenCL hybrid encoder (resolved via dlopen at runtime)" OFF)
 set(OPENCL_INCLUDE_DIR "" CACHE PATH "Path to Khronos OpenCL-Headers include directory (contains CL/cl.h)")
 
 set(BUILD_SHARED_LIBS OFF CACHE BOOL "" FORCE)
@@ -85,12 +85,13 @@ if(DICTATE_ENABLE_OPENCL)
     set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS
         "${CMAKE_CURRENT_SOURCE_DIR}/opencl/prepare_ggml_opencl.py"
         "${CMAKE_CURRENT_SOURCE_DIR}/opencl/trim_opencl.py"
+        "${CMAKE_CURRENT_SOURCE_DIR}/opencl/lazy_opencl.py"
         "${CMAKE_CURRENT_SOURCE_DIR}/opencl/opencl-tail.patch"
         "${CMAKE_CURRENT_SOURCE_DIR}/opencl/opencl-groups.patch"
         "${CMAKE_CURRENT_SOURCE_DIR}/opencl/opencl-mobile.patch")
     set(DICTATE_GGML_SOURCE "${CMAKE_CURRENT_BINARY_DIR}/patched-ggml")
     execute_process(
-        COMMAND "${Python3_EXECUTABLE}" "${CMAKE_CURRENT_SOURCE_DIR}/opencl/prepare_ggml_opencl.py"
+        COMMAND "${Python3_EXECUTABLE}" -B "${CMAKE_CURRENT_SOURCE_DIR}/opencl/prepare_ggml_opencl.py"
             "${CRISPASR_SOURCE}/ggml"
             "${CMAKE_CURRENT_SOURCE_DIR}/opencl"
             "${DICTATE_GGML_SOURCE}"
