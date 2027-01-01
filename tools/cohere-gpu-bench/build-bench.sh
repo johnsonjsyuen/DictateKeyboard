@@ -2,14 +2,15 @@
 set -euo pipefail
 here=$(cd "$(dirname "$0")" && pwd)
 root=$(cd "$here/../.." && pwd)
-main_lab="${COHERE_LAB_DIR:-/home/johnson/code/DictateKeyboard/build/cohere-lab}"
-source_dir="${CRISPASR_SOURCE:-/home/johnson/code/DictateKeyboard/build/qwen-native/source}"
+ocl_patches="$root/app/src/main/cpp/opencl"
+main_lab="${COHERE_LAB_DIR:-$root/build/cohere-lab}"
+source_dir="${CRISPASR_SOURCE:-$root/build/qwen-native/source}"
 target="${1:-vulkan}"
 out_root="$root/build/cohere-gpu-bench"
 
 case "$target" in
-    vulkan|opencl|host) ;;
-    *) echo "usage: $0 [vulkan|opencl|host]" >&2; exit 2 ;;
+    vulkan|opencl|opencl-trim|host) ;;
+    *) echo "usage: $0 [vulkan|opencl|opencl-trim|host]" >&2; exit 2 ;;
 esac
 
 [[ $(git -C "$source_dir" rev-parse HEAD) == 328e046a018610c4ac0354b1cc0d6fe2a9694f8e ]]
@@ -30,10 +31,13 @@ if [[ "$target" == vulkan || "$target" == host ]]; then
     patch --batch -s -p1 -d "$gen/ggml" < "$here/adreno.patch"
     python3 "$here/patch_sources.py" "$gen" vulkan
 else
-    patch --batch -s -p1 -d "$gen/ggml" < "$here/opencl-tail.patch"
-    patch --batch -s -p1 -d "$gen/ggml" < "$here/opencl-groups.patch"
-    patch --batch -s -p1 -d "$gen/ggml" < "$here/opencl-mobile.patch"
+    patch --batch -s -p1 -d "$gen/ggml" < "$ocl_patches/opencl-tail.patch"
+    patch --batch -s -p1 -d "$gen/ggml" < "$ocl_patches/opencl-groups.patch"
+    patch --batch -s -p1 -d "$gen/ggml" < "$ocl_patches/opencl-mobile.patch"
     python3 "$here/patch_sources.py" "$gen" opencl
+    if [[ "$target" == opencl-trim ]]; then
+        python3 "$ocl_patches/trim_opencl.py" "$gen/ggml/src/ggml-opencl"
+    fi
 fi
 
 ndk="${ANDROID_NDK_HOME:-${ANDROID_HOME:-$HOME/Android/Sdk}/ndk/27.0.12077973}"
@@ -76,9 +80,12 @@ if [[ "$target" == vulkan ]]; then
     cmake --build "$bld" --target cohere_gpu_bench --parallel "$jobs"
     echo "Built: $bld/cohere_gpu_bench"
 else
-    headers="${OPENCL_HEADERS:-$main_lab/cl/usr/include}"
+    headers="${OPENCL_HEADERS:-$root/build/qwen-native/opencl-headers}"
+    if [[ ! -f "$headers/CL/cl.h" ]]; then
+        headers="$main_lab/cl/usr/include"
+    fi
     mkdir -p "$gen/loader"
-    git -C "$main_lab/cl/loader" archive HEAD | tar -xf - -C "$gen/loader"
+    git -C "${OPENCL_LOADER_DIR:-$main_lab/cl/loader}" archive HEAD | tar -xf - -C "$gen/loader"
     sed -i '/^set_target_properties (OpenCL PROPERTIES VERSION/d; /--version-script/d' "$gen/loader/CMakeLists.txt"
     cmake -S "$gen/loader" -B "$bld/loader" "${arm_args[@]}" -DCMAKE_BUILD_TYPE=Release \
         "-DOPENCL_ICD_LOADER_HEADERS_DIR=$headers" -DENABLE_OPENCL_LAYERS=OFF -DBUILD_TESTING=OFF
@@ -91,6 +98,7 @@ else
         -DOpenCL_LIBRARY="$bld/loader/libOpenCL.so" \
         -DGGML_OPENCL_USE_ADRENO_KERNELS=ON
     cmake --build "$bld" --target cohere_gpu_bench --parallel "$jobs"
-    cp "$bld/cohere_gpu_bench" "$bld/cohere_opencl_bench"
-    echo "Built: $bld/cohere_opencl_bench"
+    out_bin="$bld/cohere_${target//-/_}_bench"
+    cp "$bld/cohere_gpu_bench" "$out_bin"
+    echo "Built: $out_bin"
 fi

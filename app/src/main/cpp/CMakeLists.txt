@@ -82,6 +82,12 @@ if(DICTATE_ENABLE_OPENCL)
         message(FATAL_ERROR "DICTATE_ENABLE_OPENCL=ON requires OPENCL_INCLUDE_DIR containing CL/cl.h (got '${OPENCL_INCLUDE_DIR}')")
     endif()
     find_package(Python3 REQUIRED COMPONENTS Interpreter)
+    set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS
+        "${CMAKE_CURRENT_SOURCE_DIR}/opencl/prepare_ggml_opencl.py"
+        "${CMAKE_CURRENT_SOURCE_DIR}/opencl/trim_opencl.py"
+        "${CMAKE_CURRENT_SOURCE_DIR}/opencl/opencl-tail.patch"
+        "${CMAKE_CURRENT_SOURCE_DIR}/opencl/opencl-groups.patch"
+        "${CMAKE_CURRENT_SOURCE_DIR}/opencl/opencl-mobile.patch")
     set(DICTATE_GGML_SOURCE "${CMAKE_CURRENT_BINARY_DIR}/patched-ggml")
     execute_process(
         COMMAND "${Python3_EXECUTABLE}" "${CMAKE_CURRENT_SOURCE_DIR}/opencl/prepare_ggml_opencl.py"

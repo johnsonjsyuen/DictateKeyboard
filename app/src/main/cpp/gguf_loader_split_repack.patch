@@ -1,5 +1,5 @@
 diff --git a/src/core/gguf_loader.cpp b/src/core/gguf_loader.cpp
-index 07f631d..21e687c 100644
+index 07f631d..b19513f 100644
 --- a/src/core/gguf_loader.cpp
 +++ b/src/core/gguf_loader.cpp
 @@ -1073,6 +1073,9 @@ bool load_weights_fit(const char* path, ggml_backend_t backend, ggml_backend_t c
@@ -105,7 +105,48 @@ index 07f631d..21e687c 100644
          for (auto& b : gpu_bufs)
              release_weight_buffer(b);
          gguf_free(gctx);
-@@ -1292,8 +1306,8 @@ bool load_weights_split(const char* path, ggml_backend_t gpu_backend, ggml_backe
+@@ -1244,6 +1258,7 @@ bool load_weights_split(const char* path, ggml_backend_t gpu_backend, ggml_backe
+         }
+         const size_t data_off = gguf_get_data_offset(gctx);
+         std::vector<uint8_t> tbuf;
++        bool read_ok = true;
+         for (ggml_tensor* t = ggml_get_first_tensor(out.ctx); t; t = ggml_get_next_tensor(out.ctx, t)) {
+             const int64_t tid = gguf_find_tensor(gctx, ggml_get_name(t));
+             if (tid < 0)
+@@ -1253,17 +1268,29 @@ bool load_weights_split(const char* path, ggml_backend_t gpu_backend, ggml_backe
+             if (tbuf.size() < nbytes)
+                 tbuf.resize(nbytes);
+ #if defined(_WIN32)
+-            if (_fseeki64(fp, (int64_t)(data_off + off), SEEK_SET) != 0)
++            if (_fseeki64(fp, (int64_t)(data_off + off), SEEK_SET) != 0) {
++                read_ok = false;
+                 break;
++            }
+ #else
+-            if (fseeko(fp, (off_t)(data_off + off), SEEK_SET) != 0)
++            if (fseeko(fp, (off_t)(data_off + off), SEEK_SET) != 0) {
++                read_ok = false;
+                 break;
++            }
+ #endif
+-            if (fread(tbuf.data(), 1, nbytes, fp) != nbytes)
++            if (fread(tbuf.data(), 1, nbytes, fp) != nbytes) {
++                read_ok = false;
+                 break;
++            }
+             ggml_backend_tensor_set(t, tbuf.data(), 0, nbytes);
+         }
+         fclose(fp);
++        if (!read_ok) {
++            fprintf(stderr, "%s: incomplete fread while loading split weights from '%s'\n", tag, path);
++            free_weights(out);
++            gguf_free(gctx);
++            return false;
++        }
+     } else {
+         const size_t data_off = gguf_get_data_offset(gctx);
+         for (ggml_tensor* t = ggml_get_first_tensor(out.ctx); t; t = ggml_get_next_tensor(out.ctx, t)) {
+@@ -1292,8 +1319,8 @@ bool load_weights_split(const char* path, ggml_backend_t gpu_backend, ggml_backe
          }
      }
  

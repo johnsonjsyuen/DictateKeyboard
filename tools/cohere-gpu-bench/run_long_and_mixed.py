@@ -1,6 +1,8 @@
 #!/usr/bin/env python3
 """Run clean warmed mixed-session switching + 60s/120s segmented dictation trials on OPPO Find N6."""
+import argparse
 import json
+import os
 import statistics
 import struct
 import subprocess
@@ -13,7 +15,7 @@ MANIFEST_PATH = TOOLS / "fixtures_manifest.json"
 OUT_DIR = ROOT / "build" / "cohere-gpu-bench" / "results"
 FIX_DIR = ROOT / "build" / "cohere-gpu-bench" / "fixtures"
 DEVICE_DIR = "/data/local/tmp/cohere-gpu-bench"
-SERIAL = "100.109.5.123:41029"
+SERIAL = os.environ.get("ADB_SERIAL", "")
 RATE = 16000
 
 from run_phone_experiments import read_device_telemetry, run_bench_session, word_errors
@@ -67,6 +69,13 @@ def segment_by_pauses(pcm_bytes: bytes, min_silence_s: float = 0.25, max_seg_s: 
 
 
 def main():
+    global SERIAL
+    ap = argparse.ArgumentParser()
+    ap.add_argument("--serial", default=SERIAL, help="ADB device serial (or set ADB_SERIAL)")
+    args = ap.parse_args()
+    if not args.serial:
+        raise SystemExit("Pass --serial <adb-serial> or set ADB_SERIAL")
+    SERIAL = args.serial
     manifest = json.loads(MANIFEST_PATH.read_text())
     OUT_DIR.mkdir(parents=True, exist_ok=True)
 

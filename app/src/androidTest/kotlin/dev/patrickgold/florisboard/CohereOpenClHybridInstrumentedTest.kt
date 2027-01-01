@@ -20,12 +20,19 @@ import java.nio.ByteOrder
 
 /**
  * Headless on-device verification of the trimmed Adreno OpenCL hybrid encoder inside the real
- * Android `untrusted_app` sandbox (no Activity launched).
+ * Android `untrusted_app` sandbox (no Activity launched):
+ * 1. CPU-only loads never attempt dlopen("libOpenCL.so") (0 attempts).
+ * 2. Injected OpenCL failures during dlopen / create_context / build_program / alloc_buffer
+ *    recover cleanly to CPU7 without aborting the process.
+ * 3. Cold + warm OpenCL hybrid loads produce .clbin files in app cacheDir, report
+ *    enc=OpenCL(...) dec=CPU(4t), and match CPU7 transcripts identically.
+ * 4. Runtime OpenCL enqueue failure during decode discards the GPU context, recovers on CPU7
+ *    within the same decode call, and stays on CPU7 for subsequent decodes.
  */
 @RunWith(AndroidJUnit4::class)
 class CohereOpenClHybridInstrumentedTest {
     @Test
-    fun openClHybridLoadsCachesAndMatchesCpu7InUntrustedApp() {
+    fun openClHybridLoadsCachesRecoversAndMatchesCpu7InUntrustedApp() {
         val ctx = InstrumentationRegistry.getInstrumentation().targetContext
         val modelId = LocalModelCatalog.COHERE_TRANSCRIBE_2.id
         assumeTrue(
@@ -47,62 +54,10 @@ class CohereOpenClHybridInstrumentedTest {
         Log.i(TAG, "UNTRUSTED_APP INPUT: clipExists=${clipFile.isFile} samples=${pcm.size} (${"%.2f".format(pcm.size / 16000.0)}s)")
 
         assertEquals("dictate-crispasr-dotprod", CrispAsrNative.library)
+        CrispAsrNative.setOpenClFaultStage(null)
 
-        val cacheDir = File(ctx.cacheDir, "cohere-opencl-test-cache")
-        cacheDir.deleteRecursively()
-        cacheDir.mkdirs()
-
-        // 1. Cold-cache OpenCL hybrid load + decode inside untrusted_app
-        val tCold0 = System.nanoTime()
-        val coldRec = CrispAsrGgufRecognizer(
-            modelFile = modelFile,
-            backend = CrispAsrBackend.COHERE_V2,
-            threads = 7,
-            preferOpenClHybrid = true,
-            openClCacheDir = cacheDir,
-        )
-        val coldLoadMs = (System.nanoTime() - tCold0) / 1e6
-        val coldInfo: String
-        val coldText: String
-        val coldDecMs: Double
-        try {
-            coldInfo = coldRec.backendInfo()
-            val td0 = System.nanoTime()
-            coldText = coldRec.decode(pcm)
-            coldDecMs = (System.nanoTime() - td0) / 1e6
-        } finally {
-            coldRec.release()
-        }
-
-        val cachedFiles = cacheDir.walkTopDown().filter { it.isFile }.toList()
-        Log.i(TAG, "UNTRUSTED_APP COLD: info=$coldInfo load=${"%.1f".format(coldLoadMs)}ms dec=${"%.1f".format(coldDecMs)}ms cacheFiles=${cachedFiles.size} text='$coldText'")
-        assertTrue("Expected OpenCL encoder in untrusted_app, got: $coldInfo", coldInfo.startsWith("enc=OpenCL("))
-        assertTrue("Expected 4-thread CPU decoder in hybrid mode, got: $coldInfo", coldInfo.contains("dec=CPU(4t)"))
-        assertTrue("Expected compiled .clbin files in app cacheDir", cachedFiles.isNotEmpty())
-
-        // 2. Warm-cache OpenCL hybrid load + decode
-        val tWarm0 = System.nanoTime()
-        val warmRec = CrispAsrGgufRecognizer(
-            modelFile = modelFile,
-            backend = CrispAsrBackend.COHERE_V2,
-            threads = 7,
-            preferOpenClHybrid = true,
-            openClCacheDir = cacheDir,
-        )
-        val warmLoadMs = (System.nanoTime() - tWarm0) / 1e6
-        val warmText: String
-        val warmDecMs: Double
-        try {
-            val td0 = System.nanoTime()
-            warmText = warmRec.decode(pcm)
-            warmDecMs = (System.nanoTime() - td0) / 1e6
-        } finally {
-            warmRec.release()
-        }
-        Log.i(TAG, "UNTRUSTED_APP WARM: load=${"%.1f".format(warmLoadMs)}ms dec=${"%.1f".format(warmDecMs)}ms text='$warmText'")
-        assertEquals(coldText, warmText)
-
-        // 3. Explicit CPU7 fallback path verification
+        // 1. CPU-only load MUST NOT touch OpenCL dlopen at all (Blocker #1 verification).
+        val dlopenBeforeCpu = CrispAsrNative.openClDlopenAttempts()
         val tCpu0 = System.nanoTime()
         val cpuRec = CrispAsrGgufRecognizer(
             modelFile = modelFile,
@@ -122,11 +77,130 @@ class CohereOpenClHybridInstrumentedTest {
         } finally {
             cpuRec.release()
         }
-        Log.i(TAG, "UNTRUSTED_APP CPU7: info=$cpuInfo load=${"%.1f".format(cpuLoadMs)}ms dec=${"%.1f".format(cpuDecMs)}ms text='$cpuText'")
+        val dlopenAfterCpu = CrispAsrNative.openClDlopenAttempts()
+        Log.i(TAG, "UNTRUSTED_APP CPU7: info=$cpuInfo load=${"%.1f".format(cpuLoadMs)}ms dec=${"%.1f".format(cpuDecMs)}ms dlopen=$dlopenBeforeCpu->$dlopenAfterCpu text='$cpuText'")
         assertEquals("enc=CPU(7t) dec=CPU(7t)", cpuInfo)
-        assertEquals(cpuText, warmText)
+        assertEquals("CPU-only load must not attempt OpenCL dlopen", dlopenBeforeCpu, dlopenAfterCpu)
 
+        val cacheDir = File(ctx.cacheDir, "cohere-opencl-test-cache")
         cacheDir.deleteRecursively()
+        cacheDir.mkdirs()
+
+        try {
+            // 2. Pre-kernel-load fault injection: dlopen, create_context, build_program must all
+            //    fall back cleanly to CPU7 without aborting the process (Blocker #2 verification).
+            for (stage in listOf("dlopen", "create_context", "build_program")) {
+                cacheDir.deleteRecursively()
+                cacheDir.mkdirs()
+                CrispAsrNative.setOpenClFaultStage(stage)
+                val rec = CrispAsrGgufRecognizer(
+                    modelFile = modelFile,
+                    backend = CrispAsrBackend.COHERE_V2,
+                    threads = 7,
+                    preferOpenClHybrid = true,
+                    openClCacheDir = cacheDir,
+                )
+                try {
+                    val info = rec.backendInfo()
+                    val text = rec.decode(pcm)
+                    Log.i(TAG, "UNTRUSTED_APP FAULT_FALLBACK($stage): info=$info text='$text'")
+                    assertEquals("Fault '$stage' should fall back to CPU7", "enc=CPU(7t) dec=CPU(7t)", info)
+                    assertEquals(cpuText, text)
+                } finally {
+                    rec.release()
+                    CrispAsrNative.setOpenClFaultStage(null)
+                }
+            }
+
+            // 3. Cold-cache OpenCL hybrid load + decode inside untrusted_app.
+            cacheDir.deleteRecursively()
+            cacheDir.mkdirs()
+            val tCold0 = System.nanoTime()
+            val coldRec = CrispAsrGgufRecognizer(
+                modelFile = modelFile,
+                backend = CrispAsrBackend.COHERE_V2,
+                threads = 7,
+                preferOpenClHybrid = true,
+                openClCacheDir = cacheDir,
+            )
+            val coldLoadMs = (System.nanoTime() - tCold0) / 1e6
+            val coldInfo: String
+            val coldText: String
+            val coldDecMs: Double
+            try {
+                coldInfo = coldRec.backendInfo()
+                val td0 = System.nanoTime()
+                coldText = coldRec.decode(pcm)
+                coldDecMs = (System.nanoTime() - td0) / 1e6
+            } finally {
+                coldRec.release()
+            }
+
+            val clbinFiles = cacheDir.walkTopDown().filter { it.isFile && it.name.endsWith(".clbin") && it.length() > 0L }.toList()
+            Log.i(TAG, "UNTRUSTED_APP COLD: info=$coldInfo load=${"%.1f".format(coldLoadMs)}ms dec=${"%.1f".format(coldDecMs)}ms clbinFiles=${clbinFiles.size} text='$coldText'")
+            assertTrue("Expected OpenCL encoder in untrusted_app, got: $coldInfo", coldInfo.startsWith("enc=OpenCL("))
+            assertTrue("Expected 4-thread CPU decoder in hybrid mode, got: $coldInfo", coldInfo.contains("dec=CPU(4t)"))
+            assertTrue("Expected compiled .clbin files in app cacheDir, got ${clbinFiles.size}", clbinFiles.size >= 25)
+            assertEquals(cpuText, coldText)
+
+            // 4. Warm OpenCL hybrid load + decode, followed by runtime enqueue fault recovery (Major #4).
+            val tWarm0 = System.nanoTime()
+            val warmRec = CrispAsrGgufRecognizer(
+                modelFile = modelFile,
+                backend = CrispAsrBackend.COHERE_V2,
+                threads = 7,
+                preferOpenClHybrid = true,
+                openClCacheDir = cacheDir,
+            )
+            val warmLoadMs = (System.nanoTime() - tWarm0) / 1e6
+            try {
+                val warmInfo = warmRec.backendInfo()
+                val td0 = System.nanoTime()
+                val warmText = warmRec.decode(pcm)
+                val warmDecMs = (System.nanoTime() - td0) / 1e6
+                Log.i(TAG, "UNTRUSTED_APP WARM: info=$warmInfo load=${"%.1f".format(warmLoadMs)}ms dec=${"%.1f".format(warmDecMs)}ms text='$warmText'")
+                assertTrue("Expected warm OpenCL encoder, got: $warmInfo", warmInfo.startsWith("enc=OpenCL("))
+                assertTrue("Expected warm 4-thread CPU decoder, got: $warmInfo", warmInfo.contains("dec=CPU(4t)"))
+                assertEquals(cpuText, warmText)
+
+                // Inject a runtime GPU enqueue error: decode must recover seamlessly onto CPU7
+                // within the same call and stay on CPU7 for the next decode.
+                CrispAsrNative.setOpenClFaultStage("enqueue")
+                val recoveredText = warmRec.decode(pcm)
+                val recoveredInfo = warmRec.backendInfo()
+                val followUpText = warmRec.decode(pcm)
+                Log.i(TAG, "UNTRUSTED_APP RUNTIME_RECOVERY: info=$recoveredInfo text='$recoveredText'")
+                assertEquals("enc=CPU(7t) dec=CPU(7t)", recoveredInfo)
+                assertEquals(cpuText, recoveredText)
+                assertEquals(cpuText, followUpText)
+            } finally {
+                warmRec.release()
+                CrispAsrNative.setOpenClFaultStage(null)
+            }
+
+            // 5. Persistent buffer-allocation failure must exhaust retries and fall back cleanly to CPU7.
+            CrispAsrNative.setOpenClFaultStage("alloc_buffer")
+            val allocRec = CrispAsrGgufRecognizer(
+                modelFile = modelFile,
+                backend = CrispAsrBackend.COHERE_V2,
+                threads = 7,
+                preferOpenClHybrid = true,
+                openClCacheDir = cacheDir,
+            )
+            try {
+                val info = allocRec.backendInfo()
+                val text = allocRec.decode(pcm)
+                Log.i(TAG, "UNTRUSTED_APP FAULT_FALLBACK(alloc_buffer): info=$info text='$text'")
+                assertEquals("Fault 'alloc_buffer' should fall back to CPU7", "enc=CPU(7t) dec=CPU(7t)", info)
+                assertEquals(cpuText, text)
+            } finally {
+                allocRec.release()
+                CrispAsrNative.setOpenClFaultStage(null)
+            }
+        } finally {
+            CrispAsrNative.setOpenClFaultStage(null)
+            cacheDir.deleteRecursively()
+        }
     }
 
     companion object {

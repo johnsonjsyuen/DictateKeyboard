@@ -1,20 +1,21 @@
 diff --git a/src/cohere_v2.cpp b/src/cohere_v2.cpp
-index b9bcd45..905ff94 100644
+index b9bcd45..e8c87e4 100644
 --- a/src/cohere_v2.cpp
 +++ b/src/cohere_v2.cpp
-@@ -28,6 +28,11 @@
+@@ -28,6 +28,12 @@
  #include "ggml-alloc.h"
  #include "ggml-backend.h"
  #include "ggml-cpu.h"
 +#ifdef DICTATE_ENABLE_OPENCL
 +#include "ggml-opencl.h"
 +#include "opencl_dlopen_shim.h"
++extern "C" bool dictate_opencl_backend_had_error(ggml_backend_t backend);
 +#endif
 +#include <utility>
  #include "ggml.h"
  #include "gguf.h"
  
-@@ -116,7 +121,11 @@ struct cohere_v2_context {
+@@ -116,7 +122,11 @@ struct cohere_v2_context {
      cohere_v2_context_params params;
      model m;
      ggml_backend_t backend = nullptr, backend_cpu = nullptr;
@@ -26,7 +27,7 @@ index b9bcd45..905ff94 100644
      // CPU only, CRISPASR_COHERE_V2_CPU_BLAS=1: the encoder's F16/F32-weight matmuls go to ggml's BLAS backend
      // (Accelerate / OpenBLAS); everything else stays on the CPU backend.
      ggml_backend_t backend_blas = nullptr;
-@@ -257,7 +266,7 @@ void fold_batchnorm(model& m) {
+@@ -257,7 +267,7 @@ void fold_batchnorm(model& m) {
      }
  }
  
@@ -35,7 +36,7 @@ index b9bcd45..905ff94 100644
      gguf_context* g = core_gguf::open_metadata(path);
      if (!g)
          return false;
-@@ -371,10 +380,34 @@ bool load(model& m, const char* path, ggml_backend_t backend) {
+@@ -371,10 +381,43 @@ bool load(model& m, const char* path, ggml_backend_t backend) {
      };
      core_gguf::WeightLoad wl;
      int n_repacked = 0;
@@ -68,13 +69,22 @@ index b9bcd45..905ff94 100644
 +            return core_gguf::WeightUsage::General;
 +        }, nullptr};
 +        loaded = core_gguf::load_weights_split(path, backend, cpu_backend, is_enc_gpu, nullptr, kTag, wl, usage);
++#ifdef DICTATE_ENABLE_OPENCL
++        if (loaded && ggml_backend_is_opencl(backend)) {
++            ggml_backend_synchronize(backend);
++            if (dictate_opencl_backend_had_error(backend)) {
++                core_gguf::free_weights(wl);
++                loaded = false;
++            }
++        }
++#endif
 +    } else {
 +        loaded = core_gguf::load_weights(path, backend, kTag, wl);
 +    }
      if (!loaded)
          return false;
      m.ctx = wl.ctx;
-@@ -822,6 +855,17 @@ bool run_encoder(cohere_v2_context* c, const float* mel, int T_mel, std::vector<
+@@ -822,6 +865,17 @@ bool run_encoder(cohere_v2_context* c, const float* mel, int T_mel, std::vector<
      graph_ctx r = new_graph(c);
      ggml_cgraph* gf = build_encoder(c, r.g, T_mel, dump, ctc_logits != nullptr, T_enc);
      ggml_free(r.g);
@@ -92,16 +102,28 @@ index b9bcd45..905ff94 100644
      if (!compute(c, gf, "encoder"))
          return false;
      ggml_backend_tensor_set(ggml_graph_get_tensor(gf, "mel"), mel, 0, (size_t)T_mel * hp.n_mels * sizeof(float));
-@@ -831,6 +875,8 @@ bool run_encoder(cohere_v2_context* c, const float* mel, int T_mel, std::vector<
+@@ -831,9 +885,20 @@ bool run_encoder(cohere_v2_context* c, const float* mel, int T_mel, std::vector<
      ggml_backend_tensor_set(ggml_graph_get_tensor(gf, "pos"), pos.data(), 0, pos.size() * sizeof(int32_t));
      if (!run(c, gf, "encoder"))
          return false;
-+    if (!ggml_backend_is_cpu(c->backend))
++    if (!ggml_backend_is_cpu(c->backend)) {
 +        ggml_backend_synchronize(c->backend);
++#ifdef DICTATE_ENABLE_OPENCL
++        if (ggml_backend_is_opencl(c->backend) && dictate_opencl_backend_had_error(c->backend))
++            return false;
++#endif
++    }
      const size_t n = (size_t)T_enc * hp.enc_d;
      enc.resize(n);
      get(gf, "enc_out", enc.data(), n);
-@@ -2307,8 +2353,26 @@ extern "C" struct cohere_v2_context* cohere_v2_init_from_file(const char* path,
++#ifdef DICTATE_ENABLE_OPENCL
++    if (!ggml_backend_is_cpu(c->backend) && ggml_backend_is_opencl(c->backend) && dictate_opencl_backend_had_error(c->backend))
++        return false;
++#endif
+     if (ctc_logits) {
+         ctc_logits->resize((size_t)T_enc * c->m.ctc_w->ne[1]);
+         get(gf, "ctc_logits", ctc_logits->data(), ctc_logits->size());
+@@ -2307,8 +2372,26 @@ extern "C" struct cohere_v2_context* cohere_v2_init_from_file(const char* path,
      c->params = params;
      c->backend_cpu = core_cpu_backend::init();
      const int threads = params.n_threads > 0 ? params.n_threads : 4;
@@ -129,7 +151,7 @@ index b9bcd45..905ff94 100644
      if (!c->backend)
          c->backend = c->backend_cpu;
      c->compute_meta.resize(ggml_tensor_overhead() * kGraphNodes + ggml_graph_overhead_custom(kGraphNodes, false));
-@@ -2365,12 +2429,19 @@ extern "C" struct cohere_v2_context* cohere_v2_init_from_file(const char* path,
+@@ -2365,12 +2448,19 @@ extern "C" struct cohere_v2_context* cohere_v2_init_from_file(const char* path,
          c->step_cache.width = std::max(1, std::atoi(v));
      if (const char* v = std::getenv("CRISPASR_COHERE_V2_BATCH"); v && *v)
          c->batch = std::max(1, std::atoi(v));
@@ -151,7 +173,7 @@ index b9bcd45..905ff94 100644
          // Keep one ggml worker pool across graphs and transcriptions for the 7-thread Cohere 2 profile.
          c->worker_pool = core_cpu_backend::threadpool_new(threads);
          if (!c->worker_pool) {
-@@ -2414,12 +2485,16 @@ extern "C" void cohere_v2_free(struct cohere_v2_context* c) {
+@@ -2414,12 +2504,16 @@ extern "C" void cohere_v2_free(struct cohere_v2_context* c) {
          ggml_free(c->kv_ctx);
      if (c->sched)
          ggml_backend_sched_free(c->sched);
@@ -168,7 +190,7 @@ index b9bcd45..905ff94 100644
      if (c->backend_blas)
          ggml_backend_free(c->backend_blas);
      if (c->worker_pool) {
-@@ -2434,6 +2509,23 @@ extern "C" void cohere_v2_free(struct cohere_v2_context* c) {
+@@ -2434,6 +2528,23 @@ extern "C" void cohere_v2_free(struct cohere_v2_context* c) {
      delete c;
  }
  

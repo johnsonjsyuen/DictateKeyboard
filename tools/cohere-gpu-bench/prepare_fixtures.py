@@ -2,11 +2,12 @@
 """Build a deterministic, hashed 16 kHz mono float32 English fixture manifest from LibriSpeech PCMs."""
 import hashlib
 import json
+import os
 import struct
 from pathlib import Path
 
-LAB = Path("/home/johnson/code/DictateKeyboard/build/cohere-lab")
 WORK = Path(__file__).resolve().parent
+LAB = Path(os.environ.get("COHERE_LAB_DIR", str(WORK.parents[1] / "build" / "cohere-lab")))
 OUT_DIR = WORK.parents[1] / "build" / "cohere-gpu-bench" / "fixtures"
 MANIFEST_PATH = WORK / "fixtures_manifest.json"
 RATE = 16000

@@ -12,7 +12,7 @@
    - **Initial upstream `opencl_hybrid` findings (Phase 1):** Warm latency was **−38% to −60% faster** than `cpu7` from 5 s through 28 s (0/70 transcript mismatches, identical WER, flat 30.3–31.8 °C battery temp; 60 s segmented **−48.8%**, 120 s segmented **−54.9%**). Duration-based switching lost to single-resident `always_opencl_hybrid`: single-slot reload added **29.2 s** (+37% slower total), while dual-resident consumed **2.90 GiB** RAM. Three blockers prevented shipping upstream `ggml-opencl` directly: (1) 57.0 s cold compile / 9.2 s warm load from eagerly compiling 285 embedded kernels + ~3,400 synchronous upload stalls, (2) CI/APK `libOpenCL.so` dependency, and (3) `untrusted_app` sandbox verification.
    - **All three blockers resolved and verified on-device (Phase 2):**
      1. **Trimmed OpenCL kernels + pipelined Q4_K upload + 4-thread hybrid CPU decoder (`app/src/main/cpp/opencl/trim_opencl.py`, `app/src/main/cpp/cohere_v2_opencl_hybrid.patch`):**
-        - Tracing live dispatches across 0.9–28 s showed Cohere Transcribe 2 Q4_K executes only **21 OpenCL kernels** across 17 `.cl` files. Trimming `load_cl_kernels` & `CMakeLists.txt` from 285 → **30** programs (17 traced + 13 safety-net) and trimming `cvt.cl` from 75 → 6 kernels + pipelining Q4_K SOA_Q uploads on the in-order queue cut **cold load from 57.0 s → 7.75–8.07 s** (only ~1.9–2.4 s compiling 30 kernels; on-disk cache **8.1 MB → 752 KB**), **warm load from 9.2–10.0 s → 5.33–5.88 s**, and **steady-state RAM from ~1.72 GiB → ~1.42–1.47 GiB** (~+250–300 MiB over `cpu7`, with 1.0 GiB *lower* peak CPU `VmHWM`).
+        - Tracing live dispatches across 0.9–28 s showed Cohere Transcribe 2 Q4_K executes only **21 OpenCL kernels** across 17 `.cl` files. Trimming `load_cl_kernels` & `CMakeLists.txt` from 285 → **30** programs (17 traced + 13 safety-net), trimming `cvt.cl` from 75 → 6 kernels, pipelining Q4_K SOA_Q uploads on the in-order queue, and removing **377 MiB** of unused upfront Adreno scratch preallocations (allocating on demand and releasing at `ref_count == 0`) cut **cold load from 57.0 s → 7.75–8.07 s** (only ~1.9–2.4 s compiling 30 kernels; on-disk cache **8.1 MB → 752 KB**), **warm load from 9.2–10.0 s → 5.33–5.40 s**, and **steady-state RAM from ~1.72 GiB → ~0.9–1.1 GiB** (now at or *below* `cpu7`'s ~1.16 GiB, releasing cleanly to `23 MiB` `VmRSS` on unload).
         - Switching the hybrid CPU decoder from the paused 7-thread worker pool to **4 CPU threads** eliminated the ~150–185 ms pool-wakeup stall on `dec_cross`, bringing 2 s latency down to **399–423 ms** (faster than `cpu7`'s 447 ms even at 2 s!), 5 s to **470 ms** (−57%), 10 s to **773–802 ms** (−63%), and 28 s to **1,834–1,865 ms** (−69%).
      2. **CI-ready lazy `dlopen("libOpenCL.so")` packaging (`app/src/main/cpp/opencl_dlopen_shim.cpp`, `tools/build-qwen-native.sh`):**
         - `tools/build-qwen-native.sh` fetches pinned Khronos `OpenCL-Headers` (`8a97ebc8`) and links trimmed `ggml-opencl` into `libdictate-crispasr-dotprod.so` through a hidden-visibility runtime `dlopen` shim (33 OpenCL 1.2 entry points). Both `libdictate-crispasr.so` (CPU-only) and `libdictate-crispasr-dotprod.so` have **zero `DT_NEEDED: libOpenCL.so`**, never touch `dlopen` unless full Cohere 2 on OPPO Find N6 requests it, and fall back automatically to pooled 7-thread CPU if `libOpenCL.so` or device init fails.
@@ -125,25 +125,31 @@ Session: `[2, 5, 20, 2, 28, 5, 25, 10, 28, 2]` s. System `MemAvailable` baseline
 ## Reproducing the Device Benchmark
 
 ```bash
-# 1. Build instrumented ARM64 binaries (leaves pinned CrispASR/ggml checkout clean)
+# 1. Build instrumented ARM64 binaries (leaves pinned CrispASR/ggml checkout clean).
+#    Phase 1 study used `opencl` (upstream 285 kernels, 7-thread decoder);
+#    Phase 2 production-equivalent uses `opencl-trim` (30 kernels, pipelined upload, 4-thread decoder).
 tools/cohere-gpu-bench/build-bench.sh vulkan
 tools/cohere-gpu-bench/build-bench.sh opencl
+tools/cohere-gpu-bench/build-bench.sh opencl-trim
 
-# 2. Generate hashed 2–28 s sweep, holdout, and 60/120 s fixtures
-python3 tools/cohere-gpu-bench/prepare_fixtures.py
+# 2. Generate hashed 2–28 s sweep, holdout, and 60/120 s fixtures (set COHERE_LAB_DIR to LibriSpeech cache)
+COHERE_LAB_DIR=/path/to/cohere-lab python3 tools/cohere-gpu-bench/prepare_fixtures.py
 
-# 3. Push binaries, fixtures, and model to the OPPO Find N6
+# 3. Push binaries, fixtures, and model GGUF to the OPPO Find N6
 adb -s <serial> shell 'mkdir -p /data/local/tmp/cohere-gpu-bench/{bin,clips}'
+adb -s <serial> push /path/to/cohere-transcribe-2.0/model.gguf /data/local/tmp/cohere-gpu-bench/model.gguf
+adb -s <serial> push build/cohere-gpu-bench/fixtures/. /data/local/tmp/cohere-gpu-bench/clips/
 adb -s <serial> push build/cohere-gpu-bench/build-vulkan/cohere_gpu_bench /data/local/tmp/cohere-gpu-bench/bin/
 adb -s <serial> push build/cohere-gpu-bench/build-opencl/cohere_opencl_bench /data/local/tmp/cohere-gpu-bench/bin/
+adb -s <serial> push build/cohere-gpu-bench/build-opencl-trim/cohere_opencl_trim_bench /data/local/tmp/cohere-gpu-bench/bin/
 adb -s <serial> shell 'chmod +x /data/local/tmp/cohere-gpu-bench/bin/*'
 
-# 4. Run startup separation, paired sweep, MMQ control, mixed switching, holdout, and segmented 60/120 s
+# 4. Run Phase 1 startup separation, paired sweep (7-thread decoder), MMQ control, mixed switching, holdout, and segmented 60/120 s
 python3 tools/cohere-gpu-bench/run_phone_experiments.py --serial <serial> --phase startup
 python3 tools/cohere-gpu-bench/run_phone_experiments.py --serial <serial> --phase sweep --passes 2
 python3 tools/cohere-gpu-bench/run_phone_experiments.py --serial <serial> --phase sweep_mmq
 python3 tools/cohere-gpu-bench/run_phone_experiments.py --serial <serial> --phase mixed --threshold 5
 python3 tools/cohere-gpu-bench/run_phone_experiments.py --serial <serial> --phase holdout --modes cpu7,opencl_hybrid
-python3 tools/cohere-gpu-bench/run_long_and_mixed.py
+python3 tools/cohere-gpu-bench/run_long_and_mixed.py --serial <serial>
 python3 tools/cohere-gpu-bench/analyze_results.py --results-dir build/cohere-gpu-bench/results
 ```

@@ -62,6 +62,8 @@ internal object CrispAsrNative {
     ): Long
     @JvmStatic external fun decode(handle: Long, samples: FloatArray, language: String): ByteArray
     @JvmStatic external fun backendInfo(handle: Long): String
+    @JvmStatic external fun openClDlopenAttempts(): Int
+    @JvmStatic external fun setOpenClFaultStage(stage: String?)
     @JvmStatic external fun free(handle: Long)
 }
 

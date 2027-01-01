@@ -1,9 +1,13 @@
 #!/usr/bin/env python3
-"""Trim ggml-opencl in a generated build directory to the Cohere Transcribe 2 Q4_K kernel subset.
+"""Trim & harden ggml-opencl in a generated build directory for Cohere Transcribe 2 Q4_K.
 
-Leaves the pinned CrispASR/ggml checkout untouched. Replaces unkept blocks in load_cl_kernels()
-and strips unkept kernels from ggml-opencl/CMakeLists.txt so cold compile, warm load, binary size,
-and Adreno driver memory all drop sharply.
+Leaves the pinned CrispASR/ggml checkout untouched.
+1. Trims CMakeLists.txt, cvt.cl, and load_cl_kernels() to the 30 Cohere Q4_K + safety-net programs.
+2. Pipelines Q4_K weight uploads on the in-order command queue (per-context accounting, zero global static state).
+3. Removes 377 MiB of unused upfront Adreno scratch preallocations, allocates on demand, releases all
+   scratch buffers when ref_count reaches 0, and frees the ggml_backend wrapper on unload.
+4. Converts fatal CL_CHECK / exit(1) / GGML_ABORT OpenCL errors into recoverable C++ exceptions caught
+   at every C-ABI backend entry point so initialization or runtime GPU errors fall back cleanly to CPU7.
 """
 import re
 import sys
@@ -46,6 +50,13 @@ KEEP_KERNELS = {
 }
 
 
+def replace_once(text: str, old: str, new: str, label: str) -> str:
+    n = text.count(old)
+    if n != 1:
+        raise RuntimeError(f"[{label}] expected 1 occurrence, found {n}")
+    return text.replace(old, new, 1)
+
+
 def trim_cmake(cmake_path: Path) -> None:
     s = cmake_path.read_text()
     m = re.search(r"set\(GGML_OPENCL_KERNELS\n(.*?)\n\)", s, re.S)
@@ -54,7 +65,6 @@ def trim_cmake(cmake_path: Path) -> None:
     kept_sorted = sorted(KEEP_KERNELS)
     new_block = "set(GGML_OPENCL_KERNELS\n" + "\n".join(f"    {k}" for k in kept_sorted) + "\n)"
     s = s[: m.start()] + new_block + s[m.end() :]
-    # Also remove optional xmem kernels appended under GGML_OPENCL_USE_ADRENO_KERNELS
     s = s.replace(
         "    list(APPEND GGML_OPENCL_KERNELS gemm_xmem_f16_f32_os8 sdpa_xmem_f32_f16_os8)\n",
         "    # trimmed: xmem kernels unused by Cohere Transcribe 2\n",
@@ -65,7 +75,6 @@ def trim_cmake(cmake_path: Path) -> None:
 def trim_cvt_cl(cvt_path: Path) -> None:
     """Keep only Q4_K (and Q8_0) block conversion/restore kernels in cvt.cl."""
     s = cvt_path.read_text()
-    # Keep header up to first 'kernel void kernel_'
     first_k = re.search(r"^kernel void kernel_", s, re.M)
     if not first_k:
         raise RuntimeError("Could not find first kernel in cvt.cl")
@@ -74,7 +83,6 @@ def trim_cvt_cl(cvt_path: Path) -> None:
     if m_q8 and m_q8.start() >= first_k.start():
         header = header + "\n" + m_q8.group(0) + "\n\n"
     rest = s[first_k.start() :]
-    # Split into individual kernel definitions
     starts = [m.start() for m in re.finditer(r"^kernel void kernel_[A-Za-z0-9_]+\s*\(", rest, re.M)]
     starts.append(len(rest))
     keep_cvt_names = {
@@ -96,10 +104,51 @@ def trim_cvt_cl(cvt_path: Path) -> None:
     cvt_path.write_text(header + "\n".join(kept_chunks))
 
 
+def wrap_function_body(text: str, signature: str, try_prefix: str, catch_body: str, label: str) -> str:
+    """Wrap the body of a top-level C/C++ function starting at `signature` in try { ... } catch (...) { ... }."""
+    idx = text.find(signature)
+    if idx == -1 or text.find(signature, idx + 1) != -1:
+        raise RuntimeError(f"[{label}] expected unique function signature: {signature}")
+    brace_start = text.find("{", idx)
+    if brace_start == -1:
+        raise RuntimeError(f"[{label}] missing opening brace")
+    depth = 0
+    in_str = None
+    i = brace_start
+    while i < len(text):
+        ch = text[i]
+        if in_str:
+            if ch == "\\" and i + 1 < len(text):
+                i += 2
+                continue
+            if ch == in_str:
+                in_str = None
+        else:
+            if ch == "/" and i + 1 < len(text) and text[i + 1] == "/":
+                nl = text.find("\n", i)
+                i = len(text) if nl == -1 else nl + 1
+                continue
+            if ch == "/" and i + 1 < len(text) and text[i + 1] == "*":
+                end_c = text.find("*/", i + 2)
+                i = len(text) if end_c == -1 else end_c + 2
+                continue
+            if ch in ('"', "'"):
+                in_str = ch
+            elif ch == "{":
+                depth += 1
+            elif ch == "}":
+                depth -= 1
+                if depth == 0:
+                    body = text[brace_start + 1 : i]
+                    wrapped = f"{{\n    try {{{try_prefix}{body}\n    }} catch (const std::exception & _cl_e) {{\n{catch_body}\n    }}\n}}"
+                    return text[:brace_start] + wrapped + text[i + 1 :]
+        i += 1
+    raise RuntimeError(f"[{label}] unbalanced braces")
+
+
 def trim_ggml_opencl_cpp(ocl_path: Path, profile_compile: bool = False) -> None:
     lines = ocl_path.read_text().splitlines()
 
-    # Locate load_cl_kernels(
     start = None
     for i, l in enumerate(lines):
         if l.startswith("static void load_cl_kernels(ggml_backend_opencl_context *backend_ctx) {"):
@@ -108,7 +157,6 @@ def trim_ggml_opencl_cpp(ocl_path: Path, profile_compile: bool = False) -> None:
     if start is None:
         raise RuntimeError("Could not find load_cl_kernels()")
 
-    # Find matching closing brace of load_cl_kernels()
     depth = 0
     end = None
     for i in range(start, len(lines)):
@@ -120,8 +168,6 @@ def trim_ggml_opencl_cpp(ocl_path: Path, profile_compile: bool = False) -> None:
     if end is None:
         raise RuntimeError("Could not find end of load_cl_kernels()")
 
-    # Extract the 30 kept top-level 4-space { ... } blocks inside load_cl_kernels and rebuild
-    # load_cl_kernels cleanly from ONLY those blocks (eliminating all stray if(...) / iq*_grid blocks).
     adreno_only_kernels = {"gemm_noshuffle_q4_k_f32", "gemv_noshuffle_q4_k_f32"}
     header_lines = []
     kept_blocks = []
@@ -190,10 +236,9 @@ def trim_ggml_opencl_cpp(ocl_path: Path, profile_compile: bool = False) -> None:
     new_func.append("    backend_ctx->kernels_loaded = true;")
     new_func.append(lines[end - 1])
 
-    out_lines = lines[:start] + new_func + lines[end:]
-    text = "\n".join(out_lines) + "\n"
+    text = "\n".join(lines[:start] + new_func + lines[end:]) + "\n"
 
-    # Replace any remaining #include "<unkept>.cl.h" in dead helper functions with ""
+    # Replace unkept #include "*.cl.h" in dead helper functions with ""
     def repl_inc(m: re.Match) -> str:
         name = m.group(1)
         if name in KEEP_KERNELS:
@@ -202,23 +247,275 @@ def trim_ggml_opencl_cpp(ocl_path: Path, profile_compile: bool = False) -> None:
 
     text = re.sub(r'#include "([^"]+)\.cl\.h"', repl_inc, text)
 
-    # Guard enqueue_ndrange_kernel against null kernel just in case
-    enq_anchor = "        GGML_UNUSED(tensor);\n        CL_CHECK(clEnqueueNDRangeKernel(queue, kernel, work_dim, NULL, global_work_size, local_work_size, 0, NULL, NULL));"
-    if text.count(enq_anchor) != 1:
-        raise RuntimeError("enqueue_ndrange_kernel anchor mismatch")
-    text = text.replace(
-        enq_anchor,
-        "        GGML_UNUSED(tensor);\n"
-        "        if (!kernel) { GGML_ABORT(\"ggml_opencl: trimmed kernel was unexpectedly dispatched\"); }\n"
-        "        CL_CHECK(clEnqueueNDRangeKernel(queue, kernel, work_dim, NULL, global_work_size, local_work_size, 0, NULL, NULL));",
-        1,
+    # 1. Convert CL_CHECK from GGML_ASSERT(0) to recoverable C++ exception (ggml_cl_error)
+    text = replace_once(
+        text,
+        """#define CL_CHECK(err)                                               \\
+    do {                                                            \\
+        cl_int err_ = (err);                                        \\
+        if (err_ != CL_SUCCESS) {                                   \\
+            GGML_LOG_ERROR("ggml_opencl: %s error %d at %s:%d\\n",  \\
+                #err, err_, __FILE__, __LINE__);                    \\
+            GGML_ASSERT(0);                                         \\
+        }                                                           \\
+    } while (0)""",
+        """struct ggml_cl_error : public std::runtime_error {
+    cl_int code;
+    ggml_cl_error(const std::string & msg, cl_int err) : std::runtime_error(msg), code(err) {}
+};
+
+#define CL_CHECK(err)                                               \\
+    do {                                                            \\
+        cl_int err_ = (err);                                        \\
+        if (err_ != CL_SUCCESS) {                                   \\
+            GGML_LOG_ERROR("ggml_opencl: %s error %d at %s:%d\\n",  \\
+                #err, err_, __FILE__, __LINE__);                    \\
+            throw ggml_cl_error(std::string(#err) + " error " + std::to_string(err_), err_); \\
+        }                                                           \\
+    } while (0)""",
+        "cl_check_throw",
     )
 
-    # Pipeline Q4_K weight upload & SOA_Q transposes on the in-order queue:
-    # Upstream performs 6 synchronous clWaitForEvents/clEnqueueWriteBuffer(CL_TRUE) stalls per Q4_K
-    # tensor (577 * 6 = 3,462 stalls = ~6 seconds of dead CPU-GPU ping-pong). Because queue is
-    # strictly in-order, CL_MEM_COPY_HOST_PTR + non-blocking convert/transposes + periodic clFinish
-    # every 32 MiB caps staging RAM while pipelining all GPU work.
+    # 2. Convert fatal exit(1) in build_program_from_source_ex into recoverable ggml_cl_error
+    text = replace_once(
+        text,
+        """        if(err < 0) {
+            GGML_LOG_ERROR("OpenCL error creating program");
+            if (fatal) exit(1);
+            return NULL;
+        }""",
+        """        if(err < 0) {
+            GGML_LOG_ERROR("OpenCL error creating program (%d)", err);
+            if (fatal) throw ggml_cl_error("clCreateProgramWithSource failed", err);
+            return NULL;
+        }""",
+        "build_prog_create_throw",
+    )
+    text = replace_once(
+        text,
+        """        if (fatal) {
+            exit(1);
+        }""",
+        """        if (fatal) {
+            throw ggml_cl_error("clBuildProgram failed", err);
+        }""",
+        "build_prog_build_throw",
+    )
+
+    # 3. Make ggml_cl_buffer destructor noexcept-safe, add release(), and keep allocate() exception-safe
+    text = replace_once(
+        text,
+        """    ~ggml_cl_buffer() {
+        if (buffer) {
+            CL_CHECK(clReleaseMemObject(buffer));
+        }
+    }
+
+    void allocate(cl_context context, size_t new_size) {
+        if (new_size > size) {
+            size = new_size;
+            if (buffer) {
+                CL_CHECK(clReleaseMemObject(buffer));
+            }
+            cl_int err;
+            CL_CHECK((buffer = clCreateBuffer(context, CL_MEM_READ_WRITE, size, NULL, &err), err));
+        }
+    }""",
+        """    void release() {
+        if (buffer) {
+            clReleaseMemObject(buffer);
+            buffer = nullptr;
+        }
+        size = 0;
+    }
+
+    ~ggml_cl_buffer() {
+        release();
+    }
+
+    void allocate(cl_context context, size_t new_size) {
+        if (new_size > size) {
+            cl_int err = CL_SUCCESS;
+            cl_mem next = clCreateBuffer(context, CL_MEM_READ_WRITE, new_size, NULL, &err);
+            CL_CHECK(err);
+            if (buffer) {
+                clReleaseMemObject(buffer);
+            }
+            buffer = next;
+            size = new_size;
+        }
+    }""",
+        "cl_buffer_safe",
+    )
+
+    # 4. Add per-context upload accounting, transpose_scratch, and had_error flag
+    text = replace_once(
+        text,
+        """    ggml_cl_buffer prealloc_quant_trans;
+    ggml_cl_buffer prealloc_scales_trans;
+    ggml_cl_buffer prealloc_act_trans;""",
+        """    ggml_cl_buffer prealloc_quant_trans;
+    ggml_cl_buffer prealloc_scales_trans;
+    ggml_cl_buffer prealloc_act_trans;
+    ggml_cl_buffer transpose_scratch;
+    size_t q4k_queued_bytes = 0;
+    bool had_error = false;""",
+        "ctx_extra_fields",
+    )
+
+    # 5. Guard enqueue_ndrange_kernel against null kernel (recoverable exception, never GGML_ABORT)
+    text = replace_once(
+        text,
+        "        GGML_UNUSED(tensor);\n        CL_CHECK(clEnqueueNDRangeKernel(queue, kernel, work_dim, NULL, global_work_size, local_work_size, 0, NULL, NULL));",
+        "        GGML_UNUSED(tensor);\n"
+        "        if (!kernel) { throw ggml_cl_error(\"ggml_opencl: missing trimmed kernel\", CL_INVALID_KERNEL); }\n"
+        "        CL_CHECK(clEnqueueNDRangeKernel(queue, kernel, work_dim, NULL, global_work_size, local_work_size, 0, NULL, NULL));",
+        "enqueue_null_guard",
+    )
+
+    # 6. Make free() noexcept-safe and release all scratch buffers when ref_count reaches 0
+    text = replace_once(
+        text,
+        """    void free() {
+        clFinish(queue);
+
+        ref_count--;
+        if (ref_count == 0) {
+            if (fa.fd_partial.buffer) {
+                CL_CHECK(clReleaseMemObject(fa.fd_partial.buffer));
+                fa.fd_partial.buffer = nullptr;
+                fa.fd_partial.size = 0;
+            }""",
+        """    void free() {
+        if (queue) {
+            clFinish(queue);
+        }
+        q4k_queued_bytes = 0;
+
+        if (ref_count > 0) {
+            ref_count--;
+        }
+        if (ref_count == 0) {
+            prealloc_quant_trans.release();
+            prealloc_scales_trans.release();
+            prealloc_act_trans.release();
+            transpose_scratch.release();
+            if (fa.fd_partial.buffer) {
+                clReleaseMemObject(fa.fd_partial.buffer);
+                fa.fd_partial.buffer = nullptr;
+                fa.fd_partial.size = 0;
+            }""",
+        "free_release_scratch",
+    )
+
+    # 7. Remove 377 MiB upfront Adreno scratch preallocations (allocated on demand and freed at ref_count==0)
+    text = replace_once(
+        text,
+        """    backend_ctx->prealloc_quant_trans.allocate(context, max_A_q_d_bytes);
+    backend_ctx->prealloc_scales_trans.allocate(context, max_A_s_d_bytes);
+    backend_ctx->prealloc_act_trans.allocate(context, max_B_d_bytes);""",
+        """    // Do not eagerly preallocate 377 MiB of scratch (quant_trans & scales_trans are unused;
+    // act_trans is allocated on demand and released when ref_count reaches 0).
+    (void)max_A_q_d_bytes;
+    (void)max_A_s_d_bytes;
+    (void)max_B_d_bytes;""",
+        "remove_377mb_prealloc",
+    )
+
+    # 8. Move static transpose_2d buffer onto backend_ctx->transpose_scratch (no global static state)
+    text = replace_once(
+        text,
+        """    static ggml_cl_buffer buf;
+
+    cl_event evt;
+    cl_int err;
+
+    buf.allocate(backend_ctx->context, size);
+
+    cl_mem trans;
+    cl_buffer_region region;
+
+    region.origin = 0;
+    region.size = size;
+    CL_CHECK((trans = clCreateSubBuffer(
+        buf.buffer, CL_MEM_READ_WRITE,
+        CL_BUFFER_CREATE_TYPE_REGION, &region, &err), err));""",
+        """    cl_event evt;
+    cl_int err;
+
+    backend_ctx->transpose_scratch.allocate(backend_ctx->context, size);
+
+    cl_mem trans;
+    cl_buffer_region region;
+
+    region.origin = 0;
+    region.size = size;
+    CL_CHECK((trans = clCreateSubBuffer(
+        backend_ctx->transpose_scratch.buffer, CL_MEM_READ_WRITE,
+        CL_BUFFER_CREATE_TYPE_REGION, &region, &err), err));""",
+        "transpose_ctx_scratch",
+    )
+
+    # 9. Delete ggml_backend wrapper in ggml_backend_opencl_free and keep destructors noexcept-safe
+    for dtor_sig in (
+        "~ggml_backend_opencl_context()",
+        "~ggml_backend_opencl_buffer_context()",
+        "~ggml_cl_flash_attn_temp_buffer()",
+    ):
+        idx = text.find(dtor_sig)
+        if idx == -1:
+            raise RuntimeError(f"Could not find destructor {dtor_sig}")
+        b0 = text.find("{", idx)
+        depth = 0
+        j = b0
+        while j < len(text):
+            if text[j] == "{":
+                depth += 1
+            elif text[j] == "}":
+                depth -= 1
+                if depth == 0:
+                    break
+            j += 1
+        body = text[b0 : j + 1]
+        body = re.sub(r"CL_CHECK\((clRelease[A-Za-z]+\([^)]+\))\)", r"\1", body)
+        text = text[:b0] + body + text[j + 1 :]
+
+    text = replace_once(
+        text,
+        """static void ggml_backend_opencl_free(ggml_backend_t backend) {
+    ggml_cl_free(backend);
+}""",
+        """extern "C" bool dictate_opencl_backend_had_error(ggml_backend_t backend);
+extern "C" bool dictate_opencl_backend_had_error(ggml_backend_t backend) {
+    if (!backend || !backend->context) return true;
+    auto * ctx = static_cast<ggml_backend_opencl_context *>(backend->context);
+    return ctx->had_error;
+}
+
+static void ggml_backend_opencl_free(ggml_backend_t backend) {
+    if (!backend) return;
+    try {
+        ggml_cl_free(backend);
+    } catch (const std::exception & e) {
+        GGML_LOG_ERROR("ggml_opencl: error during free: %s\\n", e.what());
+    }
+    delete backend;
+}""",
+        "free_delete_backend",
+    )
+
+    # 10. Pipeline Q4_K weight uploads using per-context accounting + recoverable allocation check
+    text = replace_once(
+        text,
+        '        cl_mem data_device = ggml_cl_create_temp_upload_buffer(context, queue, ggml_nbytes(tensor), data, tensor->name);\n'
+        '        GGML_ASSERT(data_device != NULL && "q4_K set_tensor: temp upload buffer alloc failed");',
+        '        cl_mem data_device = ggml_cl_create_temp_upload_buffer(context, queue, ggml_nbytes(tensor), data, tensor->name);\n'
+        '        if (data_device == NULL) {\n'
+        '            throw ggml_cl_error("q4_K set_tensor: temp upload buffer alloc failed", CL_MEM_OBJECT_ALLOCATION_FAILURE);\n'
+        '        }',
+        "q4k_temp_buf_throw",
+    )
+
     q4k_upload_anchor = """        cl_event evt;
         CL_CHECK(clEnqueueNDRangeKernel(queue, kernel, 3, NULL, global_work_size, local_work_size, 0, NULL, &evt));
         CL_CHECK(clWaitForEvents(1, &evt));
@@ -259,8 +556,6 @@ def trim_ggml_opencl_cpp(ocl_path: Path, profile_compile: bool = False) -> None:
             transpose_2d_as_8b(backend_ctx, extra->s, extra->s, size_s, K/256*12, M, true, true);
         }
 #endif // GGML_OPENCL_USE_ADRENO_KERNELS"""
-    if text.count(q4k_upload_anchor) != 1:
-        raise RuntimeError("q4k_upload_anchor mismatch")
     q4k_upload_new = """        CL_CHECK(clEnqueueNDRangeKernel(queue, kernel, 3, NULL, global_work_size, local_work_size, 0, NULL, NULL));
         CL_CHECK(clReleaseMemObject(data_device));
 
@@ -299,16 +594,16 @@ def trim_ggml_opencl_cpp(ocl_path: Path, profile_compile: bool = False) -> None:
             transpose_2d_as_8b(backend_ctx, extra->s, extra->s, size_s, K/256*12, M, false, true);
         }
 #endif // GGML_OPENCL_USE_ADRENO_KERNELS
-        static size_t s_q4k_queued_bytes = 0;
-        s_q4k_queued_bytes += ggml_nbytes(tensor);
-        if (s_q4k_queued_bytes >= 32u * 1024u * 1024u) {
+        backend_ctx->q4k_queued_bytes += ggml_nbytes(tensor);
+        if (backend_ctx->q4k_queued_bytes >= 32u * 1024u * 1024u) {
             CL_CHECK(clFinish(queue));
-            s_q4k_queued_bytes = 0;
+            backend_ctx->q4k_queued_bytes = 0;
         }"""
-    text = text.replace(q4k_upload_anchor, q4k_upload_new, 1)
+    text = replace_once(text, q4k_upload_anchor, q4k_upload_new, "q4k_upload_pipeline")
 
-    # Also use CL_MEM_COPY_HOST_PTR in ggml_cl_create_temp_upload_buffer so uploads don't stall the in-order queue!
-    tmp_up_anchor = """    cl_mem buf = clCreateBuffer(context, CL_MEM_READ_WRITE, nbytes, NULL, &err);
+    text = replace_once(
+        text,
+        """    cl_mem buf = clCreateBuffer(context, CL_MEM_READ_WRITE, nbytes, NULL, &err);
     if (err != CL_SUCCESS) {
         clFinish(queue);
         buf = clCreateBuffer(context, CL_MEM_READ_WRITE, nbytes, NULL, &err);
@@ -319,41 +614,154 @@ def trim_ggml_opencl_cpp(ocl_path: Path, profile_compile: bool = False) -> None:
             return buf;
         }
         clReleaseMemObject(buf);
-    }"""
-    if text.count(tmp_up_anchor) != 1:
-        raise RuntimeError("tmp_up_anchor mismatch")
-    tmp_up_new = """    cl_mem buf = clCreateBuffer(context, CL_MEM_READ_ONLY | CL_MEM_COPY_HOST_PTR, nbytes, const_cast<void*>(data), &err);
+    }""",
+        """    cl_mem buf = clCreateBuffer(context, CL_MEM_READ_ONLY | CL_MEM_COPY_HOST_PTR, nbytes, const_cast<void*>(data), &err);
     if (err != CL_SUCCESS) {
         clFinish(queue);
         buf = clCreateBuffer(context, CL_MEM_READ_ONLY | CL_MEM_COPY_HOST_PTR, nbytes, const_cast<void*>(data), &err);
     }
     if (err == CL_SUCCESS) {
         return buf;
-    }"""
-    text = text.replace(tmp_up_anchor, tmp_up_new, 1)
+    }""",
+        "tmp_upload_copy_host_ptr",
+    )
+
+    # 11. Catch ggml_cl_error at every C-ABI entry point so no OpenCL error can abort the process
+    text = wrap_function_body(
+        text,
+        "static ggml_status ggml_backend_opencl_graph_compute(ggml_backend_t backend, ggml_cgraph * cgraph)",
+        "\n        if (((ggml_backend_opencl_context *)backend->context)->had_error) return GGML_STATUS_FAILED;\n",
+        '        ((ggml_backend_opencl_context *)backend->context)->had_error = true;\n'
+        '        GGML_LOG_ERROR("ggml_opencl: graph_compute failed: %s\\n", _cl_e.what());\n'
+        '        return GGML_STATUS_FAILED;',
+        "wrap_graph_compute",
+    )
+    text = wrap_function_body(
+        text,
+        "static void ggml_backend_opencl_synchronize(ggml_backend_t backend)",
+        "",
+        '        ((ggml_backend_opencl_context *)backend->context)->had_error = true;\n'
+        '        GGML_LOG_ERROR("ggml_opencl: synchronize failed: %s\\n", _cl_e.what());',
+        "wrap_synchronize",
+    )
+    text = wrap_function_body(
+        text,
+        "static void ggml_backend_opencl_buffer_set_tensor(ggml_backend_buffer_t buffer, ggml_tensor * tensor, const void * data, size_t offset, size_t size)",
+        "",
+        '        auto * _dc = (ggml_backend_opencl_device_context *) buffer->buft->device->context;\n'
+        '        if (_dc && _dc->backend_ctx) _dc->backend_ctx->had_error = true;\n'
+        '        GGML_LOG_ERROR("ggml_opencl: set_tensor failed: %s\\n", _cl_e.what());',
+        "wrap_set_tensor",
+    )
+    text = wrap_function_body(
+        text,
+        "static void ggml_backend_opencl_buffer_get_tensor(ggml_backend_buffer_t buffer, const ggml_tensor * tensor, void * data, size_t offset, size_t size)",
+        "",
+        '        auto * _dc = (ggml_backend_opencl_device_context *) buffer->buft->device->context;\n'
+        '        if (_dc && _dc->backend_ctx) _dc->backend_ctx->had_error = true;\n'
+        '        GGML_LOG_ERROR("ggml_opencl: get_tensor failed: %s\\n", _cl_e.what());',
+        "wrap_get_tensor",
+    )
+    text = wrap_function_body(
+        text,
+        "static enum ggml_status ggml_backend_opencl_buffer_init_tensor(ggml_backend_buffer_t buffer, ggml_tensor * tensor)",
+        "",
+        '        auto * _dc = (ggml_backend_opencl_device_context *) buffer->buft->device->context;\n'
+        '        if (_dc && _dc->backend_ctx) _dc->backend_ctx->had_error = true;\n'
+        '        GGML_LOG_ERROR("ggml_opencl: init_tensor failed: %s\\n", _cl_e.what());\n'
+        '        return GGML_STATUS_FAILED;',
+        "wrap_init_tensor",
+    )
+    text = wrap_function_body(
+        text,
+        "static ggml_backend_buffer_t ggml_backend_opencl_buffer_type_alloc_buffer(ggml_backend_buffer_type_t buffer_type, size_t size)",
+        "",
+        '        GGML_LOG_ERROR("ggml_opencl: alloc_buffer failed: %s\\n", _cl_e.what());\n'
+        '        return nullptr;',
+        "wrap_alloc_buffer",
+    )
+    text = wrap_function_body(
+        text,
+        "static ggml_backend_t ggml_backend_opencl_device_init(ggml_backend_dev_t dev, const char * params)",
+        "",
+        '        GGML_LOG_ERROR("ggml_opencl: device_init failed: %s\\n", _cl_e.what());\n'
+        '        return nullptr;',
+        "wrap_device_init",
+    )
+    # Reset had_error on fresh device_init
+    text = replace_once(
+        text,
+        "    // Getting a new reference to the backend, increase ref_count\n    backend_ctx->ref_count++;",
+        "    backend_ctx->had_error = false;\n    backend_ctx->q4k_queued_bytes = 0;\n    // Getting a new reference to the backend, increase ref_count\n    backend_ctx->ref_count++;",
+        "reset_had_error_on_init",
+    )
+    text = wrap_function_body(
+        text,
+        "static bool ggml_backend_opencl_device_supports_op(ggml_backend_dev_t dev, const struct ggml_tensor * op)",
+        "",
+        '        GGML_LOG_ERROR("ggml_opencl: supports_op failed: %s\\n", _cl_e.what());\n'
+        '        return false;',
+        "wrap_supports_op",
+    )
+    text = replace_once(
+        text,
+        """    if (initialized) {
+        return &reg;
+    }
+    initialized = true;
+
+    g_ggml_backend_opencl_devices = ggml_opencl_probe_devices(&reg);
+
+    reg = ggml_backend_reg{
+        /* .api_version = */ GGML_BACKEND_API_VERSION,
+        /* .iface       = */ ggml_backend_opencl_reg_i,
+        /* .context     = */ NULL,
+    };""",
+        """    if (initialized) {
+        return &reg;
+    }
+
+    reg = ggml_backend_reg{
+        /* .api_version = */ GGML_BACKEND_API_VERSION,
+        /* .iface       = */ ggml_backend_opencl_reg_i,
+        /* .context     = */ NULL,
+    };
+    g_ggml_backend_opencl_devices = ggml_opencl_probe_devices(&reg);
+    initialized = true;""",
+        "opencl_reg_init_order",
+    )
+    text = wrap_function_body(
+        text,
+        "ggml_backend_reg_t ggml_backend_opencl_reg(void)",
+        "",
+        '        GGML_LOG_ERROR("ggml_opencl: reg init failed: %s\\n", _cl_e.what());\n'
+        '        g_ggml_backend_opencl_devices.clear();\n'
+        '        g_ggml_backend_opencl_dev_ctxs.clear();\n'
+        '        return nullptr;',
+        "wrap_opencl_reg",
+    )
 
     if profile_compile:
-        # Log elapsed ms per build_program_from_source call
         bp_anchor = "static cl_program build_program_from_source(ggml_backend_opencl_context * backend_ctx, const char* program_buffer, const std::string &compile_opts, bool fatal = true) {"
-        assert text.count(bp_anchor) == 1
-        text = text.replace(
+        text = replace_once(
+            text,
             bp_anchor,
             bp_anchor + "\n    const auto _t_bp0 = std::chrono::steady_clock::now();",
-            1,
+            "prof_start",
         )
         ret_anchor = "    if (p != nullptr) {\n        cl_program_cache_try_save(backend_ctx->program_cache, p, dev, program_buffer, compile_opts);\n    }\n    return p;"
-        assert text.count(ret_anchor) == 1
-        text = text.replace(
+        text = replace_once(
+            text,
             ret_anchor,
             "    if (p != nullptr) {\n        cl_program_cache_try_save(backend_ctx->program_cache, p, dev, program_buffer, compile_opts);\n    }\n"
             "    const double _bp_ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - _t_bp0).count();\n"
             "    fprintf(stderr, \"[OCL_COMPILE] miss %.1f ms (src=%zu B)\\n\", _bp_ms, strlen(program_buffer));\n"
             "    return p;",
-            1,
+            "prof_end",
         )
 
     ocl_path.write_text(text)
-    print(f"Trimmed ggml-opencl: kept {kept_count} kernel programs, dropped {dropped_count} programs.")
+    print(f"Trimmed & hardened ggml-opencl: kept {kept_count} kernel programs, dropped {dropped_count} programs.")
 
 
 if __name__ == "__main__":

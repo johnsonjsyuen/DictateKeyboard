@@ -1,16 +1,30 @@
 #!/usr/bin/env python3
-"""Prepare a patched, trimmed build-directory copy of ggml/src/ggml-opencl for Android.
+"""Prepare a patched, trimmed build-directory copy of ggml with OpenCL for Android.
 
-Never modifies the pinned CrispASR/ggml checkout. Copies ggml/src/ggml-opencl into the build
-directory, applies the three Adreno mobile patches, and trims to the Cohere Transcribe 2 Q4_K
-kernel subset with pipelined Q4_K weight uploads.
+Never modifies the pinned CrispASR/ggml checkout. Copies ggml into the build directory,
+removes automatic OpenCL registration from ggml-backend-reg.cpp (so CPU-only model loads
+never touch dlopen/libOpenCL.so), applies the three Adreno mobile patches, and trims/hardens
+ggml-opencl for Cohere Transcribe 2 Q4_K.
 """
+import os
 import shutil
 import subprocess
 import sys
 from pathlib import Path
 
-from trim_opencl import trim_cmake, trim_cvt_cl, trim_ggml_opencl_cpp
+from trim_opencl import replace_once, trim_cmake, trim_cvt_cl, trim_ggml_opencl_cpp
+
+
+def disable_auto_opencl_registration(reg_cpp: Path) -> None:
+    """Prevent ggml_backend_dev_by_type(CPU) from probing OpenCL on non-opted-in devices/models."""
+    s = reg_cpp.read_text()
+    s = replace_once(
+        s,
+        "#ifdef GGML_USE_OPENCL\n        register_backend(ggml_backend_opencl_reg());\n#endif",
+        "#ifdef GGML_USE_OPENCL\n        // Disabled auto-registration: OpenCL is probed explicitly only for opted-in Cohere V2 hybrid.\n#endif",
+        "disable_auto_opencl_reg",
+    )
+    reg_cpp.write_text(s)
 
 
 def main() -> None:
@@ -24,7 +38,6 @@ def main() -> None:
         shutil.rmtree(out_ggml)
     out_ggml.mkdir(parents=True)
 
-    # Copy full ggml tree cleanly from pinned checkout (excluding .git) so add_subdirectory works.
     shutil.copytree(
         ggml_src,
         out_ggml,
@@ -32,7 +45,7 @@ def main() -> None:
         ignore=shutil.ignore_patterns(".git"),
     )
 
-    clean_env = {k: v for k, v in __import__("os").environ.items() if k not in ("GIT_DIR", "GIT_WORK_TREE")}
+    clean_env = {k: v for k, v in os.environ.items() if k not in ("GIT_DIR", "GIT_WORK_TREE")}
     clean_env["GIT_CEILING_DIRECTORIES"] = str(out_ggml.parent)
     for patch_name in ("opencl-tail.patch", "opencl-groups.patch", "opencl-mobile.patch"):
         patch_path = patches_dir / patch_name
@@ -43,26 +56,31 @@ def main() -> None:
             env=clean_env,
         )
 
+    disable_auto_opencl_registration(out_ggml / "src" / "ggml-backend-reg.cpp")
+
     ocl_dir = out_ggml / "src" / "ggml-opencl"
     trim_cmake(ocl_dir / "CMakeLists.txt")
     trim_cvt_cl(ocl_dir / "kernels" / "cvt.cl")
     trim_ggml_opencl_cpp(ocl_dir / "ggml-opencl.cpp", profile_compile=False)
 
-    # Replace find_package(OpenCL REQUIRED) + target_link_libraries(${TARGET_NAME} PRIVATE ${OpenCL_LIBRARIES})
-    # with our header-only include dir + runtime dlopen shim so libdictate-crispasr-dotprod.so has
-    # ZERO DT_NEEDED dependency on libOpenCL.so and needs no host ICD loader in CI.
+    # Replace find_package(OpenCL REQUIRED) + ${OpenCL_LIBRARIES} with our header-only include dir
+    # + runtime dlopen shim so libdictate-crispasr-dotprod.so has ZERO DT_NEEDED libOpenCL.so.
     cm = ocl_dir / "CMakeLists.txt"
     s = cm.read_text()
-    old_find = "find_package(OpenCL REQUIRED)\n"
-    if old_find not in s:
-        raise RuntimeError("Missing find_package(OpenCL REQUIRED) in ggml-opencl/CMakeLists.txt")
-    s = s.replace(old_find, "# OpenCL symbols are resolved lazily at runtime via opencl_dlopen_shim.cpp\n", 1)
-    old_link = "target_link_libraries(${TARGET_NAME} PRIVATE ${OpenCL_LIBRARIES})\n"
-    if old_link not in s:
-        raise RuntimeError("Missing target_link_libraries(OpenCL_LIBRARIES) in ggml-opencl/CMakeLists.txt")
-    s = s.replace(old_link, "target_link_libraries(${TARGET_NAME} PRIVATE dl)\n", 1)
+    s = replace_once(
+        s,
+        "find_package(OpenCL REQUIRED)\n",
+        "# OpenCL symbols are resolved lazily at runtime via opencl_dlopen_shim.cpp\n",
+        "cm_find_opencl",
+    )
+    s = replace_once(
+        s,
+        "target_link_libraries(${TARGET_NAME} PRIVATE ${OpenCL_LIBRARIES})\n",
+        "target_link_libraries(${TARGET_NAME} PRIVATE dl)\n",
+        "cm_link_opencl",
+    )
     cm.write_text(s)
-    print(f"Prepared trimmed ggml-opencl tree at {out_ggml}")
+    print(f"Prepared trimmed & hardened ggml-opencl tree at {out_ggml}")
 
 
 if __name__ == "__main__":

@@ -4,8 +4,11 @@
 #define CL_USE_DEPRECATED_OPENCL_1_2_APIS
 #include <CL/cl.h>
 
+#include <atomic>
+#include <cstring>
 #include <dlfcn.h>
 #include <mutex>
+#include <string>
 
 #ifdef __ANDROID__
 #include <android/log.h>
@@ -58,6 +61,24 @@ struct OpenClTable {
 OpenClTable g_cl{};
 bool g_cl_ready = false;
 std::once_flag g_cl_once;
+std::atomic<int> g_dlopen_attempts{0};
+
+std::mutex g_fault_mu;
+std::string g_fault_stage;
+
+bool consume_fault(const char* stage, bool one_shot = true) {
+    std::lock_guard<std::mutex> lk(g_fault_mu);
+    if (!g_fault_stage.empty() && g_fault_stage == stage) {
+        if (one_shot) {
+            OCL_LOGW("Injecting one-shot OpenCL fault at stage '%s'", stage);
+            g_fault_stage.clear();
+        } else {
+            OCL_LOGW("Injecting persistent OpenCL fault at stage '%s'", stage);
+        }
+        return true;
+    }
+    return false;
+}
 
 template <typename Fn>
 bool resolve_sym(void* lib, const char* name, Fn& out) {
@@ -70,6 +91,7 @@ bool resolve_sym(void* lib, const char* name, Fn& out) {
 }
 
 void init_opencl_once() {
+    g_dlopen_attempts.fetch_add(1, std::memory_order_relaxed);
     static const char* const kCandidates[] = {
         "libOpenCL.so",
         "/vendor/lib64/libOpenCL.so",
@@ -78,15 +100,19 @@ void init_opencl_once() {
     };
     void* handle = nullptr;
     const char* loaded_path = nullptr;
+    std::string last_err;
     for (const char* path : kCandidates) {
         handle = dlopen(path, RTLD_LAZY | RTLD_LOCAL);
         if (handle) {
             loaded_path = path;
             break;
         }
+        const char* err = dlerror();
+        if (err) last_err = err;
     }
     if (!handle) {
-        OCL_LOGW("libOpenCL.so unavailable (%s); falling back to CPU", dlerror() ? dlerror() : "unknown");
+        OCL_LOGW("libOpenCL.so unavailable (%s); falling back to CPU",
+                 last_err.empty() ? "unknown" : last_err.c_str());
         return;
     }
 
@@ -145,15 +171,27 @@ bool ensure_loaded() {
 extern "C" {
 
 bool dictate_opencl_available(void) {
+    if (consume_fault("dlopen")) return false;
     return ensure_loaded();
+}
+
+int dictate_opencl_dlopen_attempts(void) {
+    return g_dlopen_attempts.load(std::memory_order_relaxed);
+}
+
+void dictate_opencl_set_fault_stage(const char* stage) {
+    std::lock_guard<std::mutex> lk(g_fault_mu);
+    g_fault_stage = stage ? std::string(stage) : std::string();
 }
 
 cl_int CL_API_CALL clBuildProgram(cl_program program, cl_uint num_devices, const cl_device_id* device_list,
                                   const char* options, void (CL_CALLBACK* pfn_notify)(cl_program, void*), void* user_data) {
+    if (consume_fault("build_program")) return CL_BUILD_PROGRAM_FAILURE;
     return ensure_loaded() ? g_cl.build_program(program, num_devices, device_list, options, pfn_notify, user_data) : CL_DEVICE_NOT_AVAILABLE;
 }
 
 cl_mem CL_API_CALL clCreateBuffer(cl_context context, cl_mem_flags flags, size_t size, void* host_ptr, cl_int* errcode_ret) {
+    if (consume_fault("alloc_buffer", /*one_shot=*/false)) { if (errcode_ret) *errcode_ret = CL_MEM_OBJECT_ALLOCATION_FAILURE; return nullptr; }
     if (!ensure_loaded()) { if (errcode_ret) *errcode_ret = CL_DEVICE_NOT_AVAILABLE; return nullptr; }
     return g_cl.create_buffer(context, flags, size, host_ptr, errcode_ret);
 }
@@ -168,6 +206,7 @@ cl_context CL_API_CALL clCreateContext(const cl_context_properties* properties, 
                                        const cl_device_id* devices,
                                        void (CL_CALLBACK* pfn_notify)(const char*, const void*, size_t, void*),
                                        void* user_data, cl_int* errcode_ret) {
+    if (consume_fault("create_context")) { if (errcode_ret) *errcode_ret = CL_OUT_OF_HOST_MEMORY; return nullptr; }
     if (!ensure_loaded()) { if (errcode_ret) *errcode_ret = CL_DEVICE_NOT_AVAILABLE; return nullptr; }
     return g_cl.create_context(properties, num_devices, devices, pfn_notify, user_data, errcode_ret);
 }
@@ -236,6 +275,7 @@ cl_int CL_API_CALL clEnqueueNDRangeKernel(cl_command_queue command_queue, cl_ker
                                           const size_t* global_work_offset, const size_t* global_work_size,
                                           const size_t* local_work_size, cl_uint num_events_in_wait_list,
                                           const cl_event* event_wait_list, cl_event* event) {
+    if (consume_fault("enqueue")) return CL_OUT_OF_RESOURCES;
     return ensure_loaded() ? g_cl.enqueue_ndrange_kernel(command_queue, kernel, work_dim, global_work_offset, global_work_size, local_work_size, num_events_in_wait_list, event_wait_list, event) : CL_DEVICE_NOT_AVAILABLE;
 }
 
