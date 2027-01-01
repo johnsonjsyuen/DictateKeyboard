@@ -10,6 +10,7 @@
 
 package dev.patrickgold.florisboard.app.settings.dictate
 
+import android.widget.Toast
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
@@ -22,7 +23,6 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Slider
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
-import android.widget.Toast
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
@@ -37,15 +37,13 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
 import dev.patrickgold.florisboard.R
 import dev.patrickgold.florisboard.app.FlorisPreferenceStore
-import kotlinx.coroutines.launch
 import dev.patrickgold.florisboard.dictate.provider.LocalModelCatalog
 import dev.patrickgold.florisboard.dictate.provider.LocalModelDownloads
-import dev.patrickgold.florisboard.dictate.provider.LocalModelEntry
-import dev.patrickgold.florisboard.dictate.provider.LocalModelFamily
 import dev.patrickgold.florisboard.dictate.provider.LocalModelManager
 import dev.patrickgold.florisboard.dictate.provider.LocalModelRuntime
 import dev.patrickgold.florisboard.dictate.provider.LocalModelSpec
 import kotlin.math.roundToInt
+import kotlinx.coroutines.launch
 import org.florisboard.lib.compose.stringRes
 
 /**
@@ -85,10 +83,8 @@ fun LocalModelSection(
 
     val prefs by FlorisPreferenceStore
 
-    // Store the family key, not a snapshot of its members: deleting a retired model can remove its row.
-    var openFamily by remember { mutableStateOf<LocalModelFamily?>(null) }
     val rows = remember(installed) {
-        LocalModelCatalog.visibleTopLevel(installed, LocalModelRuntime.abis)
+        LocalModelCatalog.visibleModels(installed, LocalModelRuntime.abis)
     }
 
     val rowState = LocalModelState(
@@ -98,9 +94,6 @@ fun LocalModelSection(
         activeStreamingModelId = activeStreamingModelId,
         runtimeAbis = LocalModelRuntime.abis,
     )
-    // Built once and handed to both levels, so a Kroko variant behaves identically whether it is tapped
-    // in the list or inside its family's dialog — including which of the two slots it lands in and what
-    // the delete dialog afterwards has to repair.
     val rowActions = LocalModelActions(
         onSelect = { spec ->
             if (rowState.canSelect(spec)) {
@@ -210,18 +203,8 @@ fun LocalModelSection(
         )
         HorizontalDivider(modifier = Modifier.padding(top = 4.dp, bottom = 12.dp))
 
-        ModelRows(rows, rowState, rowActions) { openFamily = it.family }
+        ModelRows(rows, rowState, rowActions)
     }
-
-    rows.filterIsInstance<LocalModelEntry.Family>().firstOrNull { it.family == openFamily }?.let { entry ->
-        LocalModelFamilyDialog(
-            entry = entry,
-            state = rowState,
-            actions = rowActions,
-            onDismiss = { openFamily = null },
-        )
-    }
-
 
     pendingDelete?.let { spec ->
         AlertDialog(
@@ -229,7 +212,6 @@ fun LocalModelSection(
             title = { Text(spec.displayName) },
             text = {
                 val message = when {
-                    !spec.isOfferedForDownload -> R.string.dictate__local_model_delete_retired_confirm
                     !rowState.isSupported(spec) -> R.string.dictate__local_model_delete_incompatible_confirm
                     else -> R.string.dictate__local_model_delete_confirm
                 }
@@ -256,19 +238,12 @@ fun LocalModelSection(
     }
 }
 
-/**
- * One group of the first level, with the "Live" heading injected where the streaming rows begin.
- *
- * The heading belongs to the capability rather than to Kroko — a future live model under another name
- * would otherwise be swallowed by a brand's family row — and it lands correctly because the streaming
- * entries are a contiguous tail of the catalog, which a test holds them to.
- */
+/** Keep streaming models under a separate heading because they require real-time transcription. */
 @Composable
 private fun ModelRows(
-    entries: List<LocalModelEntry>,
+    entries: List<LocalModelSpec>,
     state: LocalModelState,
     actions: LocalModelActions,
-    onOpenFamily: (LocalModelEntry.Family) -> Unit,
 ) {
     var liveHeaderShown = false
     entries.forEach { entry ->
@@ -280,11 +255,14 @@ private fun ModelRows(
                 style = MaterialTheme.typography.titleSmall,
                 modifier = Modifier.padding(bottom = 4.dp),
             )
+            Text(
+                text = stringRes(R.string.dictate__local_models_live_summary),
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                modifier = Modifier.padding(bottom = 8.dp),
+            )
         }
-        when (entry) {
-            is LocalModelEntry.Single -> ModelRow(entry.spec, state, actions)
-            is LocalModelEntry.Family -> FamilyRow(entry, state) { onOpenFamily(entry) }
-        }
+        ModelRow(entry, state, actions)
     }
 }
 

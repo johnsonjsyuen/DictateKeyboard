@@ -24,6 +24,7 @@ import dev.patrickgold.florisboard.dictate.provider.LocalModelManager
 import dev.patrickgold.florisboard.dictate.provider.LocalTranscriptionProvider
 import dev.patrickgold.florisboard.dictate.provider.TranscriptionRequest
 import kotlinx.coroutines.runBlocking
+import org.junit.Assert.assertTrue
 import org.junit.Assume.assumeTrue
 import org.junit.Test
 import org.junit.runner.RunWith
@@ -126,7 +127,7 @@ class SherpaOnnxSpikeTest {
 
     /**
      * Phase 3a proof (issue #104): the full download → verify → install → transcribe loop via
-     * [LocalModelManager]. Gated behind an instrumentation arg because it pulls ~99 MB over the network:
+     * [LocalModelManager]. Gated behind an instrumentation arg because it pulls ~664 MB over the network:
      *
      *   ./gradlew :app:connectedDebugAndroidTest \
      *     -Pandroid.testInstrumentationRunnerArguments.class=dev.patrickgold.florisboard.SherpaOnnxSpikeTest#downloadsInstallsAndTranscribes \
@@ -135,13 +136,14 @@ class SherpaOnnxSpikeTest {
     @Test
     fun downloadsInstallsAndTranscribes() {
         val runIt = InstrumentationRegistry.getArguments().getString("runDownloadTest") == "1"
-        assumeTrue("set runDownloadTest=1 to run the ~99 MB download test", runIt)
+        assumeTrue("set runDownloadTest=1 to run the ~664 MB download test", runIt)
         val m4a = File(dir, "test0.m4a")
         assumeTrue("test0.m4a not pushed to $dir — skipping", m4a.exists())
 
         val context = InstrumentationRegistry.getInstrumentation().targetContext
-        val spec = LocalModelCatalog.WHISPER_TINY
-        LocalModelManager.delete(context, spec.id) // clean slate
+        val spec = LocalModelCatalog.PARAKEET_UNIFIED_EN
+        val modelDir = LocalTranscriptionProvider.modelDir(context, spec.id)
+        assumeTrue("Preserve the existing Parakeet installation", !modelDir.exists())
 
         val start = System.currentTimeMillis()
         var lastLogged = -1
@@ -152,18 +154,19 @@ class SherpaOnnxSpikeTest {
             }
         }
         Log.i(TAG, "download+install (incl. checksum verify) in ${System.currentTimeMillis() - start}ms")
-        assert(LocalModelManager.isInstalled(context, spec.id)) { "model not installed after download" }
-
-        val audio = File(context.cacheDir, "dl-test.m4a").also { m4a.copyTo(it, overwrite = true) }
-        val result = runBlocking {
-            LocalTranscriptionProvider(LocalTranscriptionProvider.modelDir(context, spec.id))
-                .transcribe(TranscriptionRequest(audioFile = audio, model = spec.id))
+        val audio = File(context.cacheDir, "dl-test.m4a")
+        try {
+            assertTrue("model not installed after download", LocalModelManager.isInstalled(context, spec.id))
+            m4a.copyTo(audio, overwrite = true)
+            val result = runBlocking {
+                LocalTranscriptionProvider(modelDir)
+                    .transcribe(TranscriptionRequest(audioFile = audio, model = spec.id))
+            }
+            assertContainsYellow(result.text)
+        } finally {
+            audio.delete()
+            LocalModelManager.delete(context, spec.id)
         }
-        Log.i(TAG, "[downloaded] transcript: \"${result.text}\"")
-
-        audio.delete()
-        LocalModelManager.delete(context, spec.id) // leave device clean
-        assertContainsYellow(result.text)
     }
 
     /**
@@ -246,11 +249,8 @@ class SherpaOnnxSpikeTest {
     }
 
     private fun assertContainsYellow(text: String) {
-        assert(text.isNotBlank()) { "Expected a non-empty transcript from sherpa-onnx" }
-        // The source clip says "...THE YELLOW LAMPS WOULD LIGHT UP..."; sanity-check one stable word.
-        assert(text.contains("yellow", ignoreCase = true)) {
-            "Transcript did not contain the expected word 'yellow': \"$text\""
-        }
+        // The source clip says "...THE YELLOW LAMPS WOULD LIGHT UP...".
+        assertTrue("Expected 'yellow' in transcript: $text", text.contains("yellow", ignoreCase = true))
     }
 
     /** Minimal 16-bit PCM WAV reader → (FloatArray in [-1,1], sampleRate). Mono assumed. */
