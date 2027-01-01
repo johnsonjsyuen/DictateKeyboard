@@ -1,0 +1,295 @@
+{
+  "q4_0": {
+    "clips": 52,
+    "speakers": 41,
+    "words": 951,
+    "errors_base": 16,
+    "errors": 16,
+    "wer_base_pct": 1.6824395373291272,
+    "wer_pct": 1.6824395373291272,
+    "delta_pp": 0.0,
+    "ci95_pp": [
+      0.0,
+      0.0
+    ],
+    "changed": 6,
+    "changed_words": 0,
+    "worse": 0,
+    "better": 0,
+    "empty": 0
+  },
+  "nano": {
+    "clips": 52,
+    "speakers": 41,
+    "words": 951,
+    "errors_base": 16,
+    "errors": 25,
+    "wer_base_pct": 1.6824395373291272,
+    "wer_pct": 2.6288117770767614,
+    "delta_pp": 0.9463722397476341,
+    "ci95_pp": [
+      0.2798507462686567,
+      1.767503601564107
+    ],
+    "changed": 24,
+    "changed_words": 8,
+    "worse": 6,
+    "better": 0,
+    "empty": 0
+  },
+  "hybrid": {
+    "clean": {
+      "clips": 79,
+      "speakers": 39,
+      "words": 1124,
+      "errors_base": 14,
+      "errors": 14,
+      "wer_base_pct": 1.2455516014234875,
+      "wer_pct": 1.2455516014234875,
+      "delta_pp": 0.0,
+      "ci95_pp": [
+        0.0,
+        0.0
+      ],
+      "changed": 1,
+      "changed_words": 0,
+      "worse": 0,
+      "better": 0,
+      "empty": 0
+    },
+    "dictation": {
+      "clips": 52,
+      "speakers": 41,
+      "words": 951,
+      "errors_base": 16,
+      "errors": 16,
+      "wer_base_pct": 1.6824395373291272,
+      "wer_pct": 1.6824395373291272,
+      "delta_pp": 0.0,
+      "ci95_pp": [
+        0.0,
+        0.0
+      ],
+      "changed": 0,
+      "changed_words": 0,
+      "worse": 0,
+      "better": 0,
+      "empty": 0
+    },
+    "other": {
+      "clips": 78,
+      "speakers": 33,
+      "words": 1094,
+      "errors_base": 30,
+      "errors": 30,
+      "wer_base_pct": 2.742230347349177,
+      "wer_pct": 2.742230347349177,
+      "delta_pp": 0.0,
+      "ci95_pp": [
+        0.0,
+        0.0
+      ],
+      "changed": 1,
+      "changed_words": 0,
+      "worse": 0,
+      "better": 0,
+      "empty": 0
+    },
+    "libri": {
+      "clips": 157,
+      "speakers": 72,
+      "words": 2218,
+      "errors_base": 44,
+      "errors": 44,
+      "wer_base_pct": 1.9837691614066726,
+      "wer_pct": 1.9837691614066726,
+      "delta_pp": 0.0,
+      "ci95_pp": [
+        0.0,
+        0.0
+      ],
+      "changed": 2,
+      "changed_words": 0,
+      "worse": 0,
+      "better": 0,
+      "empty": 0
+    },
+    "dispatch": [
+      [
+        "Vulkan0",
+        577,
+        1
+      ]
+    ]
+  },
+  "vulkan": {
+    "clean": {
+      "clips": 79,
+      "speakers": 39,
+      "words": 1124,
+      "errors_base": 14,
+      "errors": 13,
+      "wer_base_pct": 1.2455516014234875,
+      "wer_pct": 1.1565836298932384,
+      "delta_pp": -0.08896797153024912,
+      "ci95_pp": [
+        -0.2952755905511811,
+        0.0
+      ],
+      "changed": 2,
+      "changed_words": 1,
+      "worse": 0,
+      "better": 1,
+      "empty": 0
+    },
+    "dictation": {
+      "clips": 52,
+      "speakers": 41,
+      "words": 951,
+      "errors_base": 16,
+      "errors": 16,
+      "wer_base_pct": 1.6824395373291272,
+      "wer_pct": 1.6824395373291272,
+      "delta_pp": 0.0,
+      "ci95_pp": [
+        0.0,
+        0.0
+      ],
+      "changed": 0,
+      "changed_words": 0,
+      "worse": 0,
+      "better": 0,
+      "empty": 0
+    },
+    "other": {
+      "clips": 78,
+      "speakers": 33,
+      "words": 1094,
+      "errors_base": 30,
+      "errors": 30,
+      "wer_base_pct": 2.742230347349177,
+      "wer_pct": 2.742230347349177,
+      "delta_pp": 0.0,
+      "ci95_pp": [
+        0.0,
+        0.0
+      ],
+      "changed": 1,
+      "changed_words": 0,
+      "worse": 0,
+      "better": 0,
+      "empty": 0
+    },
+    "libri": {
+      "clips": 157,
+      "speakers": 72,
+      "words": 2218,
+      "errors_base": 44,
+      "errors": 43,
+      "wer_base_pct": 1.9837691614066726,
+      "wer_pct": 1.9386834986474302,
+      "delta_pp": -0.04508566275924256,
+      "ci95_pp": [
+        -0.14430361806384914,
+        0.0
+      ],
+      "changed": 3,
+      "changed_words": 1,
+      "worse": 0,
+      "better": 1,
+      "empty": 0
+    },
+    "dispatch": [
+      [
+        "Vulkan0",
+        577,
+        1
+      ]
+    ]
+  },
+  "opencl": {
+    "clean": {
+      "clips": 79,
+      "speakers": 39,
+      "words": 1124,
+      "errors_base": 14,
+      "errors": 14,
+      "wer_base_pct": 1.2455516014234875,
+      "wer_pct": 1.2455516014234875,
+      "delta_pp": 0.0,
+      "ci95_pp": [
+        0.0,
+        0.0
+      ],
+      "changed": 0,
+      "changed_words": 0,
+      "worse": 0,
+      "better": 0,
+      "empty": 0
+    },
+    "dictation": {
+      "clips": 52,
+      "speakers": 41,
+      "words": 951,
+      "errors_base": 16,
+      "errors": 16,
+      "wer_base_pct": 1.6824395373291272,
+      "wer_pct": 1.6824395373291272,
+      "delta_pp": 0.0,
+      "ci95_pp": [
+        0.0,
+        0.0
+      ],
+      "changed": 0,
+      "changed_words": 0,
+      "worse": 0,
+      "better": 0,
+      "empty": 0
+    },
+    "other": {
+      "clips": 78,
+      "speakers": 33,
+      "words": 1094,
+      "errors_base": 30,
+      "errors": 30,
+      "wer_base_pct": 2.742230347349177,
+      "wer_pct": 2.742230347349177,
+      "delta_pp": 0.0,
+      "ci95_pp": [
+        0.0,
+        0.0
+      ],
+      "changed": 1,
+      "changed_words": 0,
+      "worse": 0,
+      "better": 0,
+      "empty": 0
+    },
+    "libri": {
+      "clips": 157,
+      "speakers": 72,
+      "words": 2218,
+      "errors_base": 44,
+      "errors": 44,
+      "wer_base_pct": 1.9837691614066726,
+      "wer_pct": 1.9837691614066726,
+      "delta_pp": 0.0,
+      "ci95_pp": [
+        0.0,
+        0.0
+      ],
+      "changed": 1,
+      "changed_words": 0,
+      "worse": 0,
+      "better": 0,
+      "empty": 0
+    },
+    "dispatch": [
+      [
+        "OpenCL",
+        577,
+        1
+      ]
+    ]
+  }
+}

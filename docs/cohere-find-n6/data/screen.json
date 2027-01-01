@@ -1,0 +1,607 @@
+{
+  "q4_0": {
+    "short": {
+      "clean": {
+        "clips": 79,
+        "speakers": 39,
+        "words": 1124,
+        "errors_base": 14,
+        "errors": 13,
+        "wer_base_pct": 1.2455516014234875,
+        "wer_pct": 1.1565836298932384,
+        "delta_pp": -0.08896797153024912,
+        "ci95_pp": [
+          -0.2952755905511811,
+          0.0
+        ],
+        "changed": 5,
+        "changed_words": 1,
+        "worse": 0,
+        "better": 1,
+        "empty": 0
+      },
+      "other": {
+        "clips": 78,
+        "speakers": 33,
+        "words": 1094,
+        "errors_base": 30,
+        "errors": 31,
+        "wer_base_pct": 2.742230347349177,
+        "wer_pct": 2.83363802559415,
+        "delta_pp": 0.09140767824497258,
+        "ci95_pp": [
+          0.0,
+          0.2918287937743191
+        ],
+        "changed": 6,
+        "changed_words": 1,
+        "worse": 1,
+        "better": 0,
+        "empty": 0
+      },
+      "libri": {
+        "clips": 157,
+        "speakers": 72,
+        "words": 2218,
+        "errors_base": 44,
+        "errors": 44,
+        "wer_base_pct": 1.9837691614066726,
+        "wer_pct": 1.9837691614066726,
+        "delta_pp": 0.0,
+        "ci95_pp": [
+          -0.1345910122242063,
+          0.13221975172940434
+        ],
+        "changed": 11,
+        "changed_words": 2,
+        "worse": 1,
+        "better": 1,
+        "empty": 0
+      }
+    },
+    "up_to_28s": {
+      "clean": {
+        "clips": 120,
+        "speakers": 40,
+        "words": 2715,
+        "errors_base": 33,
+        "errors": 33,
+        "wer_base_pct": 1.2154696132596685,
+        "wer_pct": 1.2154696132596685,
+        "delta_pp": 0.0,
+        "ci95_pp": [
+          -0.11169024571854058,
+          0.10478610567414368
+        ],
+        "changed": 12,
+        "changed_words": 2,
+        "worse": 1,
+        "better": 1,
+        "empty": 0
+      },
+      "other": {
+        "clips": 99,
+        "speakers": 33,
+        "words": 2027,
+        "errors_base": 40,
+        "errors": 43,
+        "wer_base_pct": 1.973359644795264,
+        "wer_pct": 2.121361618154909,
+        "delta_pp": 0.1480019733596448,
+        "ci95_pp": [
+          0.0,
+          0.4594239363540944
+        ],
+        "changed": 11,
+        "changed_words": 4,
+        "worse": 2,
+        "better": 1,
+        "empty": 0
+      },
+      "libri": {
+        "clips": 219,
+        "speakers": 73,
+        "words": 4742,
+        "errors_base": 73,
+        "errors": 76,
+        "wer_base_pct": 1.5394348376212568,
+        "wer_pct": 1.6026992830029523,
+        "delta_pp": 0.06326444538169548,
+        "ci95_pp": [
+          -0.044238245121585994,
+          0.21440969638556792
+        ],
+        "changed": 23,
+        "changed_words": 6,
+        "worse": 3,
+        "better": 2,
+        "empty": 0
+      }
+    }
+  },
+  "q3_k_m": {
+    "short": {
+      "clean": {
+        "clips": 79,
+        "speakers": 39,
+        "words": 1124,
+        "errors_base": 14,
+        "errors": 16,
+        "wer_base_pct": 1.2455516014234875,
+        "wer_pct": 1.4234875444839858,
+        "delta_pp": 0.17793594306049823,
+        "ci95_pp": [
+          0.0,
+          0.5649717514124294
+        ],
+        "changed": 7,
+        "changed_words": 3,
+        "worse": 1,
+        "better": 0,
+        "empty": 0
+      },
+      "other": {
+        "clips": 78,
+        "speakers": 33,
+        "words": 1094,
+        "errors_base": 30,
+        "errors": 32,
+        "wer_base_pct": 2.742230347349177,
+        "wer_pct": 2.9250457038391224,
+        "delta_pp": 0.18281535648994515,
+        "ci95_pp": [
+          -0.38911453025130804,
+          0.7561794695537601
+        ],
+        "changed": 10,
+        "changed_words": 4,
+        "worse": 3,
+        "better": 1,
+        "empty": 0
+      },
+      "libri": {
+        "clips": 157,
+        "speakers": 72,
+        "words": 2218,
+        "errors_base": 44,
+        "errors": 48,
+        "wer_base_pct": 1.9837691614066726,
+        "wer_pct": 2.1641118124436427,
+        "delta_pp": 0.18034265103697025,
+        "ci95_pp": [
+          -0.13742871167159512,
+          0.5204052482088758
+        ],
+        "changed": 17,
+        "changed_words": 7,
+        "worse": 4,
+        "better": 1,
+        "empty": 0
+      }
+    },
+    "up_to_28s": {
+      "clean": {
+        "clips": 120,
+        "speakers": 40,
+        "words": 2715,
+        "errors_base": 33,
+        "errors": 33,
+        "wer_base_pct": 1.2154696132596685,
+        "wer_pct": 1.2154696132596685,
+        "delta_pp": 0.0,
+        "ci95_pp": [
+          -0.2296299262598468,
+          0.23400936037441497
+        ],
+        "changed": 14,
+        "changed_words": 6,
+        "worse": 2,
+        "better": 2,
+        "empty": 0
+      },
+      "other": {
+        "clips": 99,
+        "speakers": 33,
+        "words": 2027,
+        "errors_base": 40,
+        "errors": 50,
+        "wer_base_pct": 1.973359644795264,
+        "wer_pct": 2.46669955599408,
+        "delta_pp": 0.493339911198816,
+        "ci95_pp": [
+          0.05054975962956709,
+          0.9394817442294222
+        ],
+        "changed": 22,
+        "changed_words": 10,
+        "worse": 7,
+        "better": 1,
+        "empty": 0
+      },
+      "libri": {
+        "clips": 219,
+        "speakers": 73,
+        "words": 4742,
+        "errors_base": 73,
+        "errors": 83,
+        "wer_base_pct": 1.5394348376212568,
+        "wer_pct": 1.7503163222269085,
+        "delta_pp": 0.21088148460565162,
+        "ci95_pp": [
+          -0.02233339986374944,
+          0.4488798007131517
+        ],
+        "changed": 36,
+        "changed_words": 16,
+        "worse": 9,
+        "better": 3,
+        "empty": 0
+      }
+    }
+  },
+  "q2_k": {
+    "short": {
+      "clean": {
+        "clips": 79,
+        "speakers": 39,
+        "words": 1124,
+        "errors_base": 14,
+        "errors": 16,
+        "wer_base_pct": 1.2455516014234875,
+        "wer_pct": 1.4234875444839858,
+        "delta_pp": 0.17793594306049823,
+        "ci95_pp": [
+          -0.19305019305019305,
+          0.631768953068592
+        ],
+        "changed": 16,
+        "changed_words": 5,
+        "worse": 2,
+        "better": 1,
+        "empty": 0
+      },
+      "other": {
+        "clips": 78,
+        "speakers": 33,
+        "words": 1094,
+        "errors_base": 30,
+        "errors": 43,
+        "wer_base_pct": 2.742230347349177,
+        "wer_pct": 3.930530164533821,
+        "delta_pp": 1.1882998171846435,
+        "ci95_pp": [
+          0.5079564514158331,
+          1.9685408695395248
+        ],
+        "changed": 22,
+        "changed_words": 14,
+        "worse": 10,
+        "better": 0,
+        "empty": 0
+      },
+      "libri": {
+        "clips": 157,
+        "speakers": 72,
+        "words": 2218,
+        "errors_base": 44,
+        "errors": 59,
+        "wer_base_pct": 1.9837691614066726,
+        "wer_pct": 2.660054102795311,
+        "delta_pp": 0.6762849413886384,
+        "ci95_pp": [
+          0.280760867924454,
+          1.1246485473289598
+        ],
+        "changed": 38,
+        "changed_words": 19,
+        "worse": 12,
+        "better": 1,
+        "empty": 0
+      }
+    },
+    "up_to_28s": {
+      "clean": {
+        "clips": 120,
+        "speakers": 40,
+        "words": 2715,
+        "errors_base": 33,
+        "errors": 36,
+        "wer_base_pct": 1.2154696132596685,
+        "wer_pct": 1.3259668508287292,
+        "delta_pp": 0.11049723756906077,
+        "ci95_pp": [
+          -0.22531191695869576,
+          0.43716643856493115
+        ],
+        "changed": 37,
+        "changed_words": 11,
+        "worse": 6,
+        "better": 3,
+        "empty": 0
+      },
+      "other": {
+        "clips": 99,
+        "speakers": 33,
+        "words": 2027,
+        "errors_base": 40,
+        "errors": 61,
+        "wer_base_pct": 1.973359644795264,
+        "wer_pct": 3.0093734583127776,
+        "delta_pp": 1.0360138135175136,
+        "ci95_pp": [
+          0.521645008396023,
+          1.5618392802605956
+        ],
+        "changed": 40,
+        "changed_words": 21,
+        "worse": 15,
+        "better": 1,
+        "empty": 0
+      },
+      "libri": {
+        "clips": 219,
+        "speakers": 73,
+        "words": 4742,
+        "errors_base": 73,
+        "errors": 97,
+        "wer_base_pct": 1.5394348376212568,
+        "wer_pct": 2.045550400674821,
+        "delta_pp": 0.5061155630535639,
+        "ci95_pp": [
+          0.2140857737042609,
+          0.8085860856769127
+        ],
+        "changed": 77,
+        "changed_words": 32,
+        "worse": 21,
+        "better": 4,
+        "empty": 0
+      }
+    }
+  },
+  "q8_0": {
+    "short": {
+      "clean": {
+        "clips": 79,
+        "speakers": 39,
+        "words": 1124,
+        "errors_base": 14,
+        "errors": 13,
+        "wer_base_pct": 1.2455516014234875,
+        "wer_pct": 1.1565836298932384,
+        "delta_pp": -0.08896797153024912,
+        "ci95_pp": [
+          -0.2952755905511811,
+          0.0
+        ],
+        "changed": 3,
+        "changed_words": 1,
+        "worse": 0,
+        "better": 1,
+        "empty": 0
+      },
+      "other": {
+        "clips": 78,
+        "speakers": 33,
+        "words": 1094,
+        "errors_base": 30,
+        "errors": 30,
+        "wer_base_pct": 2.742230347349177,
+        "wer_pct": 2.742230347349177,
+        "delta_pp": 0.0,
+        "ci95_pp": [
+          0.0,
+          0.0
+        ],
+        "changed": 2,
+        "changed_words": 0,
+        "worse": 0,
+        "better": 0,
+        "empty": 0
+      },
+      "libri": {
+        "clips": 157,
+        "speakers": 72,
+        "words": 2218,
+        "errors_base": 44,
+        "errors": 43,
+        "wer_base_pct": 1.9837691614066726,
+        "wer_pct": 1.9386834986474302,
+        "delta_pp": -0.04508566275924256,
+        "ci95_pp": [
+          -0.14430361806384914,
+          0.0
+        ],
+        "changed": 5,
+        "changed_words": 1,
+        "worse": 0,
+        "better": 1,
+        "empty": 0
+      }
+    },
+    "up_to_28s": {
+      "clean": {
+        "clips": 120,
+        "speakers": 40,
+        "words": 2715,
+        "errors_base": 33,
+        "errors": 33,
+        "wer_base_pct": 1.2154696132596685,
+        "wer_pct": 1.2154696132596685,
+        "delta_pp": 0.0,
+        "ci95_pp": [
+          -0.11169024571854058,
+          0.10478610567414368
+        ],
+        "changed": 6,
+        "changed_words": 2,
+        "worse": 1,
+        "better": 1,
+        "empty": 0
+      },
+      "other": {
+        "clips": 99,
+        "speakers": 33,
+        "words": 2027,
+        "errors_base": 40,
+        "errors": 39,
+        "wer_base_pct": 1.973359644795264,
+        "wer_pct": 1.9240256536753824,
+        "delta_pp": -0.0493339911198816,
+        "ci95_pp": [
+          -0.15907526006831477,
+          0.0
+        ],
+        "changed": 4,
+        "changed_words": 1,
+        "worse": 0,
+        "better": 1,
+        "empty": 0
+      },
+      "libri": {
+        "clips": 219,
+        "speakers": 73,
+        "words": 4742,
+        "errors_base": 73,
+        "errors": 72,
+        "wer_base_pct": 1.5394348376212568,
+        "wer_pct": 1.5183466891606916,
+        "delta_pp": -0.021088148460565163,
+        "ci95_pp": [
+          -0.09764579021885536,
+          0.043754341302101006
+        ],
+        "changed": 10,
+        "changed_words": 3,
+        "worse": 1,
+        "better": 2,
+        "empty": 0
+      }
+    }
+  },
+  "nano": {
+    "short": {
+      "clean": {
+        "clips": 79,
+        "speakers": 39,
+        "words": 1124,
+        "errors_base": 14,
+        "errors": 22,
+        "wer_base_pct": 1.2455516014234875,
+        "wer_pct": 1.9572953736654803,
+        "delta_pp": 0.7117437722419929,
+        "ci95_pp": [
+          0.09224879691193226,
+          1.5050206552415233
+        ],
+        "changed": 12,
+        "changed_words": 5,
+        "worse": 5,
+        "better": 0,
+        "empty": 0
+      },
+      "other": {
+        "clips": 78,
+        "speakers": 33,
+        "words": 1094,
+        "errors_base": 30,
+        "errors": 36,
+        "wer_base_pct": 2.742230347349177,
+        "wer_pct": 3.290676416819013,
+        "delta_pp": 0.5484460694698354,
+        "ci95_pp": [
+          -0.09615384615384616,
+          1.2868376517273565
+        ],
+        "changed": 27,
+        "changed_words": 11,
+        "worse": 8,
+        "better": 3,
+        "empty": 0
+      },
+      "libri": {
+        "clips": 157,
+        "speakers": 72,
+        "words": 2218,
+        "errors_base": 44,
+        "errors": 58,
+        "wer_base_pct": 1.9837691614066726,
+        "wer_pct": 2.6149684400360687,
+        "delta_pp": 0.6311992786293958,
+        "ci95_pp": [
+          0.17490161783996502,
+          1.1598062746157833
+        ],
+        "changed": 39,
+        "changed_words": 16,
+        "worse": 13,
+        "better": 3,
+        "empty": 0
+      }
+    },
+    "up_to_28s": {
+      "clean": {
+        "clips": 120,
+        "speakers": 40,
+        "words": 2715,
+        "errors_base": 33,
+        "errors": 44,
+        "wer_base_pct": 1.2154696132596685,
+        "wer_pct": 1.6206261510128914,
+        "delta_pp": 0.40515653775322286,
+        "ci95_pp": [
+          0.11524721187865468,
+          0.7689424185963978
+        ],
+        "changed": 27,
+        "changed_words": 7,
+        "worse": 7,
+        "better": 0,
+        "empty": 0
+      },
+      "other": {
+        "clips": 99,
+        "speakers": 33,
+        "words": 2027,
+        "errors_base": 40,
+        "errors": 50,
+        "wer_base_pct": 1.973359644795264,
+        "wer_pct": 2.46669955599408,
+        "delta_pp": 0.493339911198816,
+        "ci95_pp": [
+          0.0,
+          1.0194174757281553
+        ],
+        "changed": 42,
+        "changed_words": 15,
+        "worse": 10,
+        "better": 3,
+        "empty": 0
+      },
+      "libri": {
+        "clips": 219,
+        "speakers": 73,
+        "words": 4742,
+        "errors_base": 73,
+        "errors": 94,
+        "wer_base_pct": 1.5394348376212568,
+        "wer_pct": 1.9822859552931253,
+        "delta_pp": 0.4428511176718684,
+        "ci95_pp": [
+          0.17627942367258911,
+          0.7464278097675411
+        ],
+        "changed": 69,
+        "changed_words": 22,
+        "worse": 17,
+        "better": 3,
+        "empty": 0
+      }
+    }
+  },
+  "q3_k_s": {
+    "failure_probe_clips": 9,
+    "clips_at_506_tokens": 8,
+    "warmup_tokens": 506
+  }
+}

@@ -1,0 +1,5 @@
+attn.q M=35 solver-chunk digest matches 32-column run, relative L2=0.0008984642
+attn.q M=119 solver-chunk digest matches 32-column run, relative L2=0.00088393907
+ff1.down M=35 solver-chunk digest matches 32-column run, relative L2=0.00095206756
+ff1.down M=119 solver-chunk digest matches 32-column run, relative L2=0.00092229557
+Checked 394240 output elements, both ARM repack comparisons and all 12 profile results.
