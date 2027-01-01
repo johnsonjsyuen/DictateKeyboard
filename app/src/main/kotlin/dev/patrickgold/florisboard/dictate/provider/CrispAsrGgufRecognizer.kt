@@ -103,7 +103,10 @@ private object JniCrispAsrEngine : CrispAsrEngine {
         CrispAsrNative.decode(handle, samples, language)
     override fun backendInfo(handle: Long) = CrispAsrNative.backendInfo(handle)
     override fun setCpuThreads(handle: Long, threads: Int) = CrispAsrNative.setCpuThreads(handle, threads)
-    override fun free(handle: Long) = CrispAsrNative.free(handle)
+    override fun free(handle: Long) {
+        CrispAsrNative.free(handle)
+        ModelHeap.afterUnload()
+    }
 }
 
 /**

@@ -1,9 +1,11 @@
 package dev.patrickgold.florisboard.dictate.provider
 
-import kotlinx.coroutines.sync.Mutex
-import kotlinx.coroutines.sync.withLock
+import android.os.Build
+import androidx.annotation.Keep
 import com.k2fsa.sherpa.onnx.OfflineRecognizer
 import dev.patrickgold.florisboard.dictate.audio.AudioDecode
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 
 /** A borrowed, process-local batch decoder. Its owner serializes use and release. */
 internal interface LocalBatchRecognizer {
@@ -23,7 +25,23 @@ internal class SherpaBatchRecognizer(private val recognizer: OfflineRecognizer) 
         }
     }
 
-    override fun release() = recognizer.release()
+    override fun release() {
+        recognizer.release()
+        ModelHeap.afterUnload()
+    }
+}
+
+/** Best-effort allocator trim after model release, never while a cached model is in use. */
+@Keep
+internal object ModelHeap {
+    @JvmStatic private external fun purge()
+
+    private val available = Build.VERSION.SDK_INT >= 28 &&
+        runCatching { System.loadLibrary("dictate-heap") }.isSuccess
+
+    fun afterUnload() {
+        if (available) runCatching { purge() }
+    }
 }
 
 /** Hold across acquire, all decode passes, and endUse so another caller cannot replace a live model. */
