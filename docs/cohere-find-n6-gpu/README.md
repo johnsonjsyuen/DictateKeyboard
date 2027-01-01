@@ -2,22 +2,25 @@
 
 ## Decision
 
-**Retain the pooled 7-thread CPU default (`cpu7`) for production on the OPPO Find N6 right now. Do NOT enable Vulkan. Do NOT ship duration-based backend switching.**
+**Ship single-resident trimmed Adreno OpenCL hybrid (`enc=OpenCL`, `dec=CPU(4t)`) for the full Cohere Transcribe 2 model on the OPPO Find N6, with automatic fallback to pooled 7-thread CPU (`cpu7`). Do NOT enable Vulkan. Do NOT ship duration-based backend switching.**
 
 1. **Vulkan (`vk_hybrid` / `vk_full`) fails decisively across all usable segment lengths (2–28 s):**
    - Default Vulkan (`intdot=1`, MMQ shader `matmul_q4_k_q8_1_1` with Adreno 8-bit workaround) is **2.6× to 7.2× slower** than `cpu7` (28 s: **41.7 s** vs **5.8 s**).
    - Disabling Vulkan integer dot product (`GGML_VK_DISABLE_INTEGER_DOT_PRODUCT=1`, switching to FP16-accumulated `mul_mm`) speeds Vulkan up ~4×, yet it remains **+48% to +223% slower** than `cpu7` at every duration from 2 s to 28 s (28 s: **8.66 s** vs **5.90 s**; 120 s segmented: **48.09 s** vs **23.89 s**).
    - Because `ggml-vulkan` passes `VK_NULL_HANDLE` to `createComputePipeline`, **every fresh process** compiles 18–27 shaders (**3.1–4.5 s**) on first decode plus 2 more (**0.65–0.81 s**) on switching between short (2 s) and longer (≥10 s) shapes.
-2. **Adreno OpenCL (`opencl_hybrid` = Adreno OpenCL encoder + pooled 7-thread CPU decoder) has a large, repeatable warm crossover between 2 s and 5 s — but is not yet ship-ready for production:**
-   - **Warm latency**: **−38% to −60% faster** than `cpu7` everywhere from 5 s through 28 s (confirmed on both sweep and disjoint-speaker holdout; **0/70 transcript mismatches**, identical WER, flat 30.3–31.8 °C battery temp). On 60 s and 120 s segmented recordings, warm total decode drops **−48.8%** (11.74 s → 6.01 s) and **−54.9%** (23.89 s → 10.77 s).
-   - **Why duration-based switching is the wrong architecture even for OpenCL**:
-     - Single-slot reload (`cpu7` ↔ `opencl_hybrid`) adds **29.2 s** of reload overhead on a 10-clip mixed session (**42.38 s** total vs **30.88 s** for `always_cpu7`, **+37% slower**).
-     - Dual-resident (`cpu7` + `opencl_hybrid`) consumes **2.90 GiB** system RAM (`MemAvailable` 5,511 → 2,611 MiB), too heavy for an Android IME process.
-     - Single-resident `always_opencl_hybrid` costs only **+60–79 ms** on 2 s clips (514 vs 447 ms), uses **1.72 GiB** RAM, and beats `always_cpu7` on the mixed session (**26.35 s** vs **30.88 s**, −14.7% even including warm load).
-   - **Three concrete blockers before shipping single-context `opencl_hybrid` in a follow-up:**
-     1. **57.0 s cold-cache kernel compilation / 9.2 s warm-cache load**: upstream `ggml-opencl` eagerly compiles ~260 embedded kernels at init instead of lazily compiling only the ~15 kernels Cohere Q4_K uses. A synchronous 57 s cold stall would hit dictation timeouts.
-     2. **CI & APK packaging**: `.github/workflows/android-apk.yml` builds with NDK only (no OpenCL headers/stub loader); shipping OpenCL safely requires an optional separate JNI library (`libdictate-crispasr-opencl.so`) and `<uses-native-library android:name="libOpenCL.so" android:required="false" />` so non-Qualcomm phones keep unchanged CPU-only libraries.
-     3. **Android `untrusted_app` verification**: CLI benchmarks ran in `adb shell` (`u:r:shell:s0`); `/vendor/lib64/libOpenCL.so` is listed in `/vendor/etc/public.libraries.txt` (`same_process_hal_file`), but in-app execution and `GGML_OPENCL_KERNEL_CACHE_DIR` pointing to `context.cacheDir` should be verified in an instrumented APK test before enabling.
+2. **Adreno OpenCL (`opencl_hybrid`) wins across the board once the three production blockers are resolved:**
+   - **Initial upstream `opencl_hybrid` findings (Phase 1):** Warm latency was **−38% to −60% faster** than `cpu7` from 5 s through 28 s (0/70 transcript mismatches, identical WER, flat 30.3–31.8 °C battery temp; 60 s segmented **−48.8%**, 120 s segmented **−54.9%**). Duration-based switching lost to single-resident `always_opencl_hybrid`: single-slot reload added **29.2 s** (+37% slower total), while dual-resident consumed **2.90 GiB** RAM. Three blockers prevented shipping upstream `ggml-opencl` directly: (1) 57.0 s cold compile / 9.2 s warm load from eagerly compiling 285 embedded kernels + ~3,400 synchronous upload stalls, (2) CI/APK `libOpenCL.so` dependency, and (3) `untrusted_app` sandbox verification.
+   - **All three blockers resolved and verified on-device (Phase 2):**
+     1. **Trimmed OpenCL kernels + pipelined Q4_K upload + 4-thread hybrid CPU decoder (`app/src/main/cpp/opencl/trim_opencl.py`, `app/src/main/cpp/cohere_v2_opencl_hybrid.patch`):**
+        - Tracing live dispatches across 0.9–28 s showed Cohere Transcribe 2 Q4_K executes only **21 OpenCL kernels** across 17 `.cl` files. Trimming `load_cl_kernels` & `CMakeLists.txt` from 285 → **30** programs (17 traced + 13 safety-net) and trimming `cvt.cl` from 75 → 6 kernels + pipelining Q4_K SOA_Q uploads on the in-order queue cut **cold load from 57.0 s → 7.75–8.07 s** (only ~1.9–2.4 s compiling 30 kernels; on-disk cache **8.1 MB → 752 KB**), **warm load from 9.2–10.0 s → 5.33–5.88 s**, and **steady-state RAM from ~1.72 GiB → ~1.42–1.47 GiB** (~+250–300 MiB over `cpu7`, with 1.0 GiB *lower* peak CPU `VmHWM`).
+        - Switching the hybrid CPU decoder from the paused 7-thread worker pool to **4 CPU threads** eliminated the ~150–185 ms pool-wakeup stall on `dec_cross`, bringing 2 s latency down to **399–423 ms** (faster than `cpu7`'s 447 ms even at 2 s!), 5 s to **470 ms** (−57%), 10 s to **773–802 ms** (−63%), and 28 s to **1,834–1,865 ms** (−69%).
+     2. **CI-ready lazy `dlopen("libOpenCL.so")` packaging (`app/src/main/cpp/opencl_dlopen_shim.cpp`, `tools/build-qwen-native.sh`):**
+        - `tools/build-qwen-native.sh` fetches pinned Khronos `OpenCL-Headers` (`8a97ebc8`) and links trimmed `ggml-opencl` into `libdictate-crispasr-dotprod.so` through a hidden-visibility runtime `dlopen` shim (33 OpenCL 1.2 entry points). Both `libdictate-crispasr.so` (CPU-only) and `libdictate-crispasr-dotprod.so` have **zero `DT_NEEDED: libOpenCL.so`**, never touch `dlopen` unless full Cohere 2 on OPPO Find N6 requests it, and fall back automatically to pooled 7-thread CPU if `libOpenCL.so` or device init fails.
+     3. **Live Android `untrusted_app` verification (`CohereOpenClHybridInstrumentedTest`):**
+        - Verified headlessly inside an `untrusted_app` APK with `<uses-native-library android:name="libOpenCL.so" android:required="false"/>` on the OPPO Find N6 (real 10.09 s speech clip `sw_10s_1.f32`):
+          - Cold OpenCL hybrid (`enc=OpenCL(QUALCOMM Adreno(TM) 840) dec=CPU(4t)`): **load 7,751 ms**, **decode 796.9 ms**, **31 `.clbin` files** written to `context.cacheDir`.
+          - Warm OpenCL hybrid: **load 5,329 ms**, **decode 772.9 ms** (**−64.3% / 2.80× faster** vs `cpu7`).
+          - Explicit `cpu7` fallback (`enc=CPU(7t) dec=CPU(7t)`): **load 2,334 ms**, **decode 2,165.3 ms** — **character-for-character identical transcript**.
 
 ---
 

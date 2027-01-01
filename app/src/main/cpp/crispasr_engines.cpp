@@ -12,9 +12,22 @@
 #include <cmath>
 #include <cstdlib>
 #include <cstring>
+#include <filesystem>
 #include <fstream>
 #include <stdexcept>
 #include <vector>
+
+#ifdef __ANDROID__
+#include <android/log.h>
+#define ENGINE_LOGI(...) __android_log_print(ANDROID_LOG_INFO, "DictateCrispASR", __VA_ARGS__)
+#define ENGINE_LOGW(...) __android_log_print(ANDROID_LOG_WARN, "DictateCrispASR", __VA_ARGS__)
+#else
+#include <cstdio>
+#define ENGINE_LOGI(...) do {} while (0)
+#define ENGINE_LOGW(...) do { std::fprintf(stderr, "DictateCrispASR WARN: " __VA_ARGS__); std::fprintf(stderr, "\n"); } while (0)
+#endif
+
+extern "C" void cohere_v2_describe_backend(const struct cohere_v2_context* c, char* out, size_t cap);
 
 namespace dictate {
 namespace {
@@ -167,14 +180,36 @@ private:
 /** Both Transcribe 2 sizes use native language detection and verbatim output. */
 class CohereV2Engine final : public Engine {
 public:
-    CohereV2Engine(const std::string& path, int threads) {
+    CohereV2Engine(const std::string& path, int threads, const EngineOptions& options) {
+        if (options.prefer_opencl_hybrid && !options.opencl_cache_dir.empty()) {
+            std::error_code ec;
+            std::filesystem::create_directories(options.opencl_cache_dir, ec);
+#if !defined(_WIN32)
+            setenv("GGML_OPENCL_KERNEL_CACHE_DIR", options.opencl_cache_dir.c_str(), 1);
+#endif
+        }
         auto params = cohere_v2_context_default_params();
         params.n_threads = threads;
         params.verbosity = 0;
-        params.use_gpu = false;
         params.word_timestamps = false;
-        ctx_ = cohere_v2_init_from_file(path.c_str(), params);
+#ifdef DICTATE_ENABLE_OPENCL
+        if (options.prefer_opencl_hybrid) {
+            params.use_gpu = true;
+            ctx_ = cohere_v2_init_from_file(path.c_str(), params);
+            if (!ctx_) {
+                ENGINE_LOGW("OpenCL hybrid init failed for Cohere Transcribe 2; falling back to CPU (%d threads)", threads);
+            }
+        }
+#endif
+        if (!ctx_) {
+            params.use_gpu = false;
+            ctx_ = cohere_v2_init_from_file(path.c_str(), params);
+        }
         if (!ctx_) throw std::runtime_error("Cohere Transcribe 2 GGUF loading failed");
+        char info[256] = {};
+        cohere_v2_describe_backend(ctx_, info, sizeof(info));
+        backend_info_ = info[0] ? std::string(info) : std::string("CPU");
+        ENGINE_LOGI("Loaded Cohere Transcribe 2: %s", backend_info_.c_str());
     }
     ~CohereV2Engine() override { cohere_v2_free(ctx_); }
 
@@ -185,8 +220,11 @@ public:
         return trimmed(text.get());
     }
 
+    std::string backend_info() const override { return backend_info_; }
+
 private:
     cohere_v2_context* ctx_ = nullptr;
+    std::string backend_info_;
 };
 
 /** Cohere Transcribe: encoder-decoder that must be told its language (it cannot detect one). */
@@ -247,6 +285,9 @@ public:
         check_audio(samples, count);
         return inner_->decode(samples, count, language);
     }
+    std::string backend_info() const override {
+        return inner_->backend_info();
+    }
 private:
     std::unique_ptr<Engine> inner_;
 };
@@ -285,7 +326,8 @@ std::string cohere_language(const std::string& language, const std::string* supp
     return "en";
 }
 
-std::unique_ptr<Engine> load_engine(Backend backend, const std::string& path, int threads) {
+std::unique_ptr<Engine> load_engine(Backend backend, const std::string& path, int threads,
+                                    const EngineOptions& options) {
     check_threads(threads);
     check_gguf(path);
     std::unique_ptr<Engine> engine;
@@ -293,7 +335,7 @@ std::unique_ptr<Engine> load_engine(Backend backend, const std::string& path, in
         case Backend::Qwen3Asr: engine = std::make_unique<QwenEngine>(path, threads); break;
         case Backend::GraniteSpeech: engine = std::make_unique<GraniteEngine>(path, threads, false); break;
         case Backend::GraniteSpeech41: engine = std::make_unique<GraniteEngine>(path, threads, true); break;
-        case Backend::CohereV2: engine = std::make_unique<CohereV2Engine>(path, threads); break;
+        case Backend::CohereV2: engine = std::make_unique<CohereV2Engine>(path, threads, options); break;
         case Backend::Cohere: engine = std::make_unique<CohereEngine>(path, threads); break;
         case Backend::MoonshineStreaming: engine = std::make_unique<MoonshineStreamingEngine>(path, threads); break;
         default: throw std::invalid_argument("Unknown speech backend");

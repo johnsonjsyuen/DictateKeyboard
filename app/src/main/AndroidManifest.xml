@@ -69,6 +69,9 @@
         <!-- Allow app to be profiled for benchmarking and baseline profile generation -->
         <profileable android:shell="true"/>
 
+        <!-- Allow the optional Adreno OpenCL hybrid encoder for Cohere Transcribe 2 on supported Qualcomm devices. -->
+        <uses-native-library android:name="libOpenCL.so" android:required="false"/>
+
         <!-- IME service -->
         <service
             android:name="dev.patrickgold.florisboard.FlorisImeService"

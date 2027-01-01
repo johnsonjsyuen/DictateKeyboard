@@ -39,6 +39,30 @@ extern "C" JNIEXPORT jlong JNICALL Java_dev_patrickgold_florisboard_dictate_prov
         return handle;
     } catch (...) { failure(env); return 0; }
 }
+extern "C" JNIEXPORT jlong JNICALL Java_dev_patrickgold_florisboard_dictate_provider_CrispAsrNative_loadWithOptions(
+        JNIEnv* env, jclass, jstring path, jint backend, jint threads, jboolean prefer_opencl_hybrid, jstring opencl_cache_dir) {
+    try {
+        auto value = utf(env, path, "Model path is null");
+        dictate::EngineOptions opts;
+        opts.prefer_opencl_hybrid = (prefer_opencl_hybrid == JNI_TRUE);
+        if (opencl_cache_dir) opts.opencl_cache_dir = utf(env, opencl_cache_dir, "Cache dir is null");
+        auto model = dictate::load_engine(static_cast<dictate::Backend>(backend), value, threads, opts);
+        std::lock_guard<std::mutex> lock(mutex);
+        jlong handle = next_handle++;
+        models.emplace(handle, std::move(model));
+        return handle;
+    } catch (...) { failure(env); return 0; }
+}
+extern "C" JNIEXPORT jstring JNICALL Java_dev_patrickgold_florisboard_dictate_provider_CrispAsrNative_backendInfo(
+        JNIEnv* env, jclass, jlong handle) {
+    try {
+        std::lock_guard<std::mutex> lock(mutex);
+        auto it = models.find(handle);
+        if (it == models.end()) throw std::invalid_argument("Invalid speech model handle");
+        auto info = it->second->backend_info();
+        return env->NewStringUTF(info.c_str());
+    } catch (...) { failure(env); return nullptr; }
+}
 extern "C" JNIEXPORT jbyteArray JNICALL Java_dev_patrickgold_florisboard_dictate_provider_CrispAsrNative_decode(JNIEnv* env, jclass, jlong handle, jfloatArray samples, jstring language) {
     try {
         if (!samples) throw std::invalid_argument("Audio is null");

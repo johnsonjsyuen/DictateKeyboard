@@ -99,6 +99,9 @@ Native runtime: CrispASR and ggml, MIT License, Copyright (c) 2023-2026 The ggml
 https://github.com/CrispStrobe/CrispASR
 https://github.com/CrispStrobe/ggml
 The bundled license text is app/src/main/assets/licenses/qwen-native.txt.
+Build-time OpenCL C headers (for optional Android Adreno OpenCL runtime loading):
+KhronosGroup/OpenCL-Headers, Apache License 2.0, Copyright (c) The Khronos Group Inc.
+https://github.com/KhronosGroup/OpenCL-Headers
 
 Additional GGUF models on the same native runtime (weights downloaded separately)
 ---------------------------------------------------------------------------------

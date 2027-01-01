@@ -1,0 +1,118 @@
+diff --git a/src/core/gguf_loader.cpp b/src/core/gguf_loader.cpp
+index 07f631d..21e687c 100644
+--- a/src/core/gguf_loader.cpp
++++ b/src/core/gguf_loader.cpp
+@@ -1073,6 +1073,9 @@ bool load_weights_fit(const char* path, ggml_backend_t backend, ggml_backend_t c
+     return load_weights_split(path, backend, cpu_backend, fit_is_gpu, &f, model_tag, out, usage);
+ }
+ 
++static ggml_backend_buffer_type_t repack_buft();
++static bool repack_enabled();
++
+ bool load_weights_split(const char* path, ggml_backend_t gpu_backend, ggml_backend_t cpu_backend, IsGpuTensor is_gpu,
+                         void* user, const char* model_tag, WeightLoad& out, WeightUsagePolicy usage) {
+     const char* tag = model_tag ? model_tag : "core_gguf";
+@@ -1097,7 +1100,9 @@ bool load_weights_split(const char* path, ggml_backend_t gpu_backend, ggml_backe
+     }
+ 
+     // Pass 1: partition tensors by predicate, sum sizes per partition.
+-    std::vector<ggml_tensor*> gpu_tensors, cpu_tensors;
++    std::vector<ggml_tensor*> gpu_tensors, cpu_tensors, packed;
++    auto* rbuft = usage.classify && repack_enabled() ? repack_buft() : nullptr;
++    std::map<std::tuple<int, int64_t, int64_t>, bool> accepted;
+     size_t gpu_size = 0, cpu_size = 0;
+     for (ggml_tensor* t = ggml_get_first_tensor(out.ctx); t; t = ggml_get_next_tensor(out.ctx, t)) {
+         const char* tname = ggml_get_name(t);
+@@ -1107,7 +1112,15 @@ bool load_weights_split(const char* path, ggml_backend_t gpu_backend, ggml_backe
+             gpu_tensors.push_back(t);
+             gpu_size += ggml_nbytes(t);
+         } else {
+-            cpu_tensors.push_back(t);
++            bool use_packed = false;
++            if (rbuft && (t->flags & GGML_TENSOR_FLAG_WEIGHT_MATMUL_ONLY) && ggml_n_dims(t) == 2) {
++                const auto key = std::make_tuple((int)t->type, t->ne[0], t->ne[1]);
++                auto it = accepted.find(key);
++                if (it == accepted.end())
++                    it = accepted.emplace(key, repack_buft_accepts(t->type, t->ne[0], t->ne[1])).first;
++                use_packed = it->second;
++            }
++            (use_packed ? packed : cpu_tensors).push_back(t);
+             cpu_size += ggml_nbytes(t);
+         }
+         out.tensors[tname] = t;
+@@ -1127,7 +1140,7 @@ bool load_weights_split(const char* path, ggml_backend_t gpu_backend, ggml_backe
+     // tighter cap than AMD's is the field use; the test use is that reaching
+     // the chunked path otherwise costs a multi-gigabyte allocation, so without
+     // this the branch that produces overflow buffers has no coverage at all.
+-    size_t max_alloc_chunk = (size_t)1536 * 1024 * 1024; // 1.5 GiB
++    size_t max_alloc_chunk = (size_t)256 * 1024 * 1024; // 256 MiB mobile GPU chunk cap
+     if (const char* v = std::getenv("CRISPASR_GGUF_MAX_ALLOC_CHUNK")) {
+         const long long parsed = std::atoll(v);
+         if (parsed > 0)
+@@ -1135,11 +1148,11 @@ bool load_weights_split(const char* path, ggml_backend_t gpu_backend, ggml_backe
+     }
+ 
+     auto round_up = [](size_t n, size_t a) { return (n + a - 1) & ~(a - 1); };
+-    auto bind_partition = [&](ggml_backend_t be, const std::vector<ggml_tensor*>& tensors,
++    auto bind_partition = [&](ggml_backend_buffer_type_t buft, const std::vector<ggml_tensor*>& tensors,
+                               std::vector<ggml_backend_buffer_t>& out_bufs) -> bool {
+         if (tensors.empty())
+             return true;
+-        const size_t align = ggml_backend_get_alignment(be);
++        const size_t align = ggml_backend_buft_get_alignment(buft);
+ 
+         // Size tensors by the BUFFER TYPE's alloc size, not ggml_nbytes().
+         //
+@@ -1155,7 +1168,6 @@ bool load_weights_split(const char* path, ggml_backend_t gpu_backend, ggml_backe
+         // while passing on Metal, whose alloc size equals ggml_nbytes.
+         // Everything using load_weights_split with quantized weights on CUDA was
+         // affected, not just moonshine.
+-        ggml_backend_buffer_type_t buft = ggml_backend_get_default_buffer_type(be);
+         auto tensor_size = [&](const ggml_tensor* t) { return ggml_backend_buft_get_alloc_size(buft, t); };
+ 
+         // Partition tensors into chunks that each fit under max_alloc_chunk.
+@@ -1179,7 +1191,7 @@ bool load_weights_split(const char* path, ggml_backend_t gpu_backend, ggml_backe
+         }
+ 
+         for (auto& chunk : chunks) {
+-            ggml_backend_buffer_t buf = ggml_backend_alloc_buffer(be, chunk.aligned_total);
++            ggml_backend_buffer_t buf = ggml_backend_buft_alloc_buffer(buft, chunk.aligned_total);
+             if (!buf) {
+                 fprintf(stderr, "%s: failed to allocate %zu MiB backend buffer\n", tag, chunk.aligned_total / 1048576);
+                 for (auto& b : out_bufs)
+@@ -1187,6 +1199,7 @@ bool load_weights_split(const char* path, ggml_backend_t gpu_backend, ggml_backe
+                 out_bufs.clear();
+                 return false;
+             }
++            ggml_backend_buffer_set_usage(buf, GGML_BACKEND_BUFFER_USAGE_WEIGHTS);
+             char* base = (char*)ggml_backend_buffer_get_base(buf);
+             size_t cursor = 0;
+             for (ggml_tensor* t : chunk.ts) {
+@@ -1200,13 +1213,14 @@ bool load_weights_split(const char* path, ggml_backend_t gpu_backend, ggml_backe
+     };
+ 
+     std::vector<ggml_backend_buffer_t> gpu_bufs, cpu_bufs;
+-    if (!bind_partition(gpu_backend, gpu_tensors, gpu_bufs)) {
++    if (!bind_partition(ggml_backend_get_default_buffer_type(gpu_backend), gpu_tensors, gpu_bufs)) {
+         gguf_free(gctx);
+         ggml_free(out.ctx);
+         out.ctx = nullptr;
+         return false;
+     }
+-    if (!bind_partition(cpu_backend, cpu_tensors, cpu_bufs)) {
++    if (!bind_partition(ggml_backend_get_default_buffer_type(cpu_backend), cpu_tensors, cpu_bufs) ||
++        !bind_partition(rbuft, packed, cpu_bufs)) {
+         for (auto& b : gpu_bufs)
+             release_weight_buffer(b);
+         gguf_free(gctx);
+@@ -1292,8 +1306,8 @@ bool load_weights_split(const char* path, ggml_backend_t gpu_backend, ggml_backe
+         }
+     }
+ 
+-    fprintf(stderr, "%s: weight residency: gpu=%zu MiB (%zu tensors), cpu=%zu MiB (%zu tensors)\n", tag,
+-            gpu_size / 1048576, gpu_tensors.size(), cpu_size / 1048576, cpu_tensors.size());
++    fprintf(stderr, "%s: weight residency: gpu=%zu MiB (%zu tensors), cpu=%zu MiB (%zu tensors, %zu repacked)\n", tag,
++            gpu_size / 1048576, gpu_tensors.size(), cpu_size / 1048576, cpu_tensors.size() + packed.size(), packed.size());
+ 
+     gguf_free(gctx);
+     return true;
