@@ -1,0 +1,261 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+<style>
+  * { box-sizing: border-box; }
+  body {
+    margin: 0;
+    padding: 0;
+    font-family: var(--font-sans, system-ui, -apple-system, sans-serif);
+    color: var(--foreground, #111827);
+    font-size: 13px;
+    line-height: 1.45;
+  }
+  .grid {
+    display: grid;
+    grid-template-columns: 1fr;
+    gap: 14px;
+  }
+  .panel {
+    background: var(--card, rgba(128,128,128,0.06));
+    border: 1px solid var(--border, rgba(128,128,128,0.22));
+    border-radius: var(--radius, 10px);
+    padding: 16px;
+  }
+  .panel-title {
+    font-size: 13px;
+    font-weight: 600;
+    margin: 0 0 2px 0;
+    color: var(--foreground);
+  }
+  .panel-sub {
+    font-size: 11.5px;
+    margin: 0 0 10px 0;
+    color: var(--muted-foreground, #6b7280);
+  }
+  .legend {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 12px;
+    margin-bottom: 8px;
+    font-size: 11.5px;
+  }
+  .leg-item {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+  }
+  .leg-swatch {
+    width: 14px;
+    height: 3px;
+    border-radius: 2px;
+    display: inline-block;
+  }
+  .leg-dash {
+    width: 14px;
+    height: 0;
+    border-top: 2px dashed;
+    display: inline-block;
+  }
+  svg {
+    display: block;
+    width: 100%;
+    overflow: visible;
+  }
+  .stats-row {
+    display: grid;
+    grid-template-columns: repeat(4, minmax(0, 1fr));
+    gap: 10px;
+  }
+  @media (max-width: 560px) {
+    .stats-row { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  }
+  .kpi {
+    background: var(--card, rgba(128,128,128,0.06));
+    border: 1px solid var(--border, rgba(128,128,128,0.22));
+    border-radius: var(--radius, 10px);
+    padding: 12px 14px;
+  }
+  .kpi-label {
+    font-size: 11px;
+    color: var(--muted-foreground, #6b7280);
+  }
+  .kpi-val {
+    font-family: var(--font-mono, ui-monospace, monospace);
+    font-size: 17px;
+    font-weight: 700;
+    margin: 2px 0;
+  }
+  .kpi-sub {
+    font-size: 11px;
+    color: var(--muted-foreground, #6b7280);
+  }
+  .good { color: var(--success, #16a34a); }
+  .bad { color: var(--destructive, #dc2626); }
+  .axis-label { fill: var(--muted-foreground, #6b7280); font-size: 11px; }
+  .grid-line { stroke: var(--border, rgba(128,128,128,0.22)); stroke-width: 1; }
+  .axis-line { stroke: var(--muted-foreground, #6b7280); stroke-width: 1.2; opacity: 0.6; }
+  .bar-val { font-family: var(--font-mono, ui-monospace, monospace); font-size: 10.5px; fill: var(--foreground); }
+</style>
+</head>
+<body>
+<div class="grid">
+  <div class="stats-row">
+    <div class="kpi">
+      <div class="kpi-label">OpenCL Hybrid (28 s warm)</div>
+      <div class="kpi-val good">−55.3%</div>
+      <div class="kpi-sub">2,603 ms vs 5,901 ms CPU7</div>
+    </div>
+    <div class="kpi">
+      <div class="kpi-label">Vulkan Tuned (28 s warm)</div>
+      <div class="kpi-val bad">+48.0%</div>
+      <div class="kpi-sub">8,657 ms (MMQ: 41,734 ms)</div>
+    </div>
+    <div class="kpi">
+      <div class="kpi-label">Transcript Agreement</div>
+      <div class="kpi-val">70 / 70</div>
+      <div class="kpi-sub">0 mismatches · WER 2.04% / 1.96%</div>
+    </div>
+    <div class="kpi">
+      <div class="kpi-label">OpenCL Cold / Warm Load</div>
+      <div class="kpi-val">57.0 s / 9.2 s</div>
+      <div class="kpi-sub">vs 3.1 s CPU7 · 1.72 GiB RAM</div>
+    </div>
+  </div>
+
+  <div class="panel">
+    <div class="panel-title">Warm Median Latency vs. Segment Duration (OPPO Find N6 · Q4_K · 2–28 s)</div>
+    <div class="panel-sub">Sweep (n=6/bucket, solid) &amp; disjoint-speaker holdout (n=4/bucket, dashed). Default Vulkan MMQ reaches 41.7 s at 28 s (off-scale).</div>
+    <div class="legend">
+      <span class="leg-item"><span class="leg-swatch" style="background:var(--chart-1,#2563eb)"></span>CPU 7 pooled (baseline)</span>
+      <span class="leg-item"><span class="leg-swatch" style="background:var(--success,#16a34a)"></span>OpenCL enc + CPU 7 dec (sweep)</span>
+      <span class="leg-item"><span class="leg-dash" style="border-color:var(--success,#16a34a)"></span>OpenCL hybrid (holdout)</span>
+      <span class="leg-item"><span class="leg-swatch" style="background:var(--destructive,#dc2626)"></span>Vulkan hybrid (DISABLE_INTDOT=1)</span>
+      <span class="leg-item"><span class="leg-swatch" style="background:var(--warning,#d97706)"></span>Vulkan full (DISABLE_INTDOT=1)</span>
+    </div>
+    <div id="chart-main" style="height:260px;"></div>
+  </div>
+
+  <div class="panel">
+    <div class="panel-title">Paired % Latency Change vs. CPU 7 Pooled (Negative = Faster, 95% Bootstrap CI)</div>
+    <div class="panel-sub">Dashed reference marks the −10% decision threshold. Crossover for Adreno OpenCL lies cleanly between 2 s and 5 s.</div>
+    <div id="chart-pct" style="height:210px;"></div>
+  </div>
+</div>
+
+<script>
+const buckets = [2, 5, 10, 15, 20, 25, 28];
+const data = {
+  cpu7:       [447, 1087, 2141, 3217, 4291, 5445, 5901],
+  ocl:        [514,  665, 1006, 1434, 1872, 2514, 2603],
+  ocl_ho:     [522,  675, 1021, 1443, 1760, 2264, 2778],
+  vk_hyb:     [1452, 2738, 4554, 6171, 7041, 8096, 8657],
+  vk_full:    [1303, 2786, 4781, 6577, 7484, 10120, 12898],
+};
+const oclPct = [
+  { b: 2,  med:  18.0, lo:  12.7, hi:  21.8, ho:  11.7 },
+  { b: 5,  med: -40.2, lo: -53.6, hi: -30.8, ho: -37.7 },
+  { b: 10, med: -52.0, lo: -56.9, hi: -43.6, ho: -52.1 },
+  { b: 15, med: -55.4, lo: -63.0, hi: -48.5, ho: -54.2 },
+  { b: 20, med: -56.8, lo: -60.7, hi: -54.7, ho: -59.9 },
+  { b: 25, med: -53.8, lo: -54.8, hi: -50.7, ho: -57.2 },
+  { b: 28, med: -55.3, lo: -57.7, hi: -52.7, ho: -55.0 },
+];
+
+function buildMainChart() {
+  const W = 680, H = 260, pl = 52, pr = 24, pt = 14, pb = 34;
+  const pw = W - pl - pr, ph = H - pt - pb;
+  const maxY = 14000, maxX = 29;
+  const sx = x => pl + (x / maxX) * pw;
+  const sy = y => pt + ph - (y / maxY) * ph;
+
+  let s = `<svg viewBox="0 0 ${W} ${H}" height="260">`;
+  for (let y = 0; y <= 14000; y += 2000) {
+    const yy = sy(y);
+    s += `<line class="grid-line" x1="${pl}" y1="${yy}" x2="${W-pr}" y2="${yy}"/>`;
+    s += `<text class="axis-label" x="${pl-8}" y="${yy+4}" text-anchor="end">${(y/1000).toFixed(0)}s</text>`;
+  }
+  for (const b of buckets) {
+    const xx = sx(b);
+    s += `<line class="grid-line" x1="${xx}" y1="${pt}" x2="${xx}" y2="${pt+ph}" opacity="0.45"/>`;
+    s += `<text class="axis-label" x="${xx}" y="${pt+ph+18}" text-anchor="middle">${b}s</text>`;
+  }
+  s += `<line class="axis-line" x1="${pl}" y1="${pt}" x2="${pl}" y2="${pt+ph}"/>`;
+  s += `<line class="axis-line" x1="${pl}" y1="${pt+ph}" x2="${W-pr}" y2="${pt+ph}"/>`;
+
+  const series = [
+    { vals: data.vk_full, col: 'var(--warning,#d97706)', dash: '', w: 2 },
+    { vals: data.vk_hyb,  col: 'var(--destructive,#dc2626)', dash: '', w: 2.2 },
+    { vals: data.cpu7,    col: 'var(--chart-1,#2563eb)', dash: '', w: 2.6 },
+    { vals: data.ocl_ho,  col: 'var(--success,#16a34a)', dash: '5 4', w: 1.8 },
+    { vals: data.ocl,     col: 'var(--success,#16a34a)', dash: '', w: 2.8 },
+  ];
+  for (const sr of series) {
+    const d = buckets.map((b, i) => `${i===0?'M':'L'}${sx(b).toFixed(1)},${sy(sr.vals[i]).toFixed(1)}`).join(' ');
+    s += `<path d="${d}" fill="none" stroke="${sr.col}" stroke-width="${sr.w}" ${sr.dash ? `stroke-dasharray="${sr.dash}"` : ''}/>`;
+    buckets.forEach((b, i) => {
+      if (sr.dash) return;
+      s += `<circle cx="${sx(b).toFixed(1)}" cy="${sy(sr.vals[i]).toFixed(1)}" r="3.5" fill="${sr.col}"/>`;
+    });
+  }
+  // End-point labels at 28s
+  const endLabels = [
+    { y: data.vk_full[6], txt: '12.9s', col: 'var(--warning,#d97706)', dy: -6 },
+    { y: data.vk_hyb[6],  txt: '8.7s',  col: 'var(--destructive,#dc2626)', dy: -6 },
+    { y: data.cpu7[6],    txt: '5.9s',  col: 'var(--chart-1,#2563eb)', dy: -6 },
+    { y: data.ocl[6],     txt: '2.6s',  col: 'var(--success,#16a34a)', dy: 14 },
+  ];
+  for (const el of endLabels) {
+    s += `<text x="${sx(28)+6}" y="${sy(el.y)+el.dy*0.4}" font-size="10.5" font-weight="600" fill="${el.col}" font-family="var(--font-mono,monospace)">${el.txt}</text>`;
+  }
+  s += `</svg>`;
+  document.getElementById('chart-main').innerHTML = s;
+}
+
+function buildPctChart() {
+  const W = 680, H = 210, pl = 52, pr = 20, pt = 14, pb = 30;
+  const pw = W - pl - pr, ph = H - pt - pb;
+  const minY = -70, maxY = 30;
+  const sy = y => pt + ((maxY - y) / (maxY - minY)) * ph;
+
+  let s = `<svg viewBox="0 0 ${W} ${H}" height="210">`;
+  for (const y of [20, 0, -10, -20, -40, -60]) {
+    const yy = sy(y);
+    const isThresh = y === -10;
+    const isZero = y === 0;
+    s += `<line x1="${pl}" y1="${yy}" x2="${W-pr}" y2="${yy}" stroke="${isThresh ? 'var(--warning,#d97706)' : isZero ? 'var(--foreground,#111)' : 'var(--border,rgba(128,128,128,0.22))'}" stroke-width="${isThresh||isZero?1.3:1}" ${isThresh?'stroke-dasharray="5 4"':''} opacity="${isZero?0.5:0.85}"/>`;
+    s += `<text class="axis-label" x="${pl-8}" y="${yy+4}" text-anchor="end">${y>0?'+':''}${y}%</text>`;
+  }
+  s += `<text x="${W-pr-4}" y="${sy(-10)-5}" text-anchor="end" font-size="10" fill="var(--warning,#d97706)">−10% threshold</text>`;
+
+  const step = pw / oclPct.length;
+  oclPct.forEach((d, idx) => {
+    const cx = pl + step * (idx + 0.5);
+    const bw = 28;
+    const y0 = sy(0);
+    const ym = sy(d.med);
+    const top = Math.min(y0, ym), h = Math.abs(ym - y0);
+    const col = d.med < 0 ? 'var(--success,#16a34a)' : 'var(--destructive,#dc2626)';
+    s += `<rect x="${cx - bw/2}" y="${top}" width="${bw}" height="${h}" rx="4" fill="${col}" opacity="0.82"/>`;
+    // 95% CI whisker
+    s += `<line x1="${cx}" y1="${sy(d.lo)}" x2="${cx}" y2="${sy(d.hi)}" stroke="var(--foreground,#111)" stroke-width="1.5"/>`;
+    s += `<line x1="${cx-5}" y1="${sy(d.lo)}" x2="${cx+5}" y2="${sy(d.lo)}" stroke="var(--foreground,#111)" stroke-width="1.5"/>`;
+    s += `<line x1="${cx-5}" y1="${sy(d.hi)}" x2="${cx+5}" y2="${sy(d.hi)}" stroke="var(--foreground,#111)" stroke-width="1.5"/>`;
+    // Holdout diamond marker
+    const yh = sy(d.ho);
+    s += `<polygon points="${cx},${yh-4.5} ${cx+4.5},${yh} ${cx},${yh+4.5} ${cx-4.5},${yh}" fill="var(--background,#fff)" stroke="var(--foreground,#111)" stroke-width="1.5"/>`;
+    const lblY = d.med < 0 ? sy(d.lo) + 13 : sy(d.hi) - 5;
+    s += `<text class="bar-val" x="${cx}" y="${lblY}" text-anchor="middle">${d.med>0?'+':''}${d.med.toFixed(1)}%</text>`;
+    s += `<text class="axis-label" x="${cx}" y="${pt+ph+18}" text-anchor="middle">${d.b}s</text>`;
+  });
+  s += `</svg>`;
+  document.getElementById('chart-pct').innerHTML = s;
+}
+
+buildMainChart();
+buildPctChart();
+</script>
+</body>
+</html>

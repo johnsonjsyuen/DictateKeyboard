@@ -1,0 +1,635 @@
+{
+  "sample_rate": 16000,
+  "sweep": [
+    {
+      "id": "sw_02s_1",
+      "group": "sweep",
+      "bucket_s": 2,
+      "source_ids": [
+        "4507-16021-0027"
+      ],
+      "speaker": "4507",
+      "split": "clean",
+      "samples": 31920,
+      "duration_s": 1.995,
+      "wps": 1.5,
+      "ref": "PHOENICIAN VERY GOOD",
+      "sha256": "69d38c364056fdcca8509b36cbf7aa530bd1aea7f323cc71a209b8c80138f0f4",
+      "filename": "sw_02s_1.f32"
+    },
+    {
+      "id": "sw_02s_2",
+      "group": "sweep",
+      "bucket_s": 2,
+      "source_ids": [
+        "8463-294828-0025"
+      ],
+      "speaker": "8463",
+      "split": "clean",
+      "samples": 31840,
+      "duration_s": 1.99,
+      "wps": 3.02,
+      "ref": "BUT WE'RE GOING JUST THE SAME",
+      "sha256": "35134b03db7963d6dd8dd6a801215189605ed4c8b5b7dfe1a1dbc06fe6a07ec4",
+      "filename": "sw_02s_2.f32"
+    },
+    {
+      "id": "sw_02s_3",
+      "group": "sweep",
+      "bucket_s": 2,
+      "source_ids": [
+        "3528-168669-0015"
+      ],
+      "speaker": "3528",
+      "split": "other",
+      "samples": 31760,
+      "duration_s": 1.985,
+      "wps": 3.53,
+      "ref": "I WILL PUT THE LEVER THROUGH IT",
+      "sha256": "226cb7eb640590dd45dea62a6257b21390dda84e1b11f0ecd11d3a4f60f61bb7",
+      "filename": "sw_02s_3.f32"
+    },
+    {
+      "id": "sw_05s_1",
+      "group": "sweep",
+      "bucket_s": 5,
+      "source_ids": [
+        "121-121726-0008"
+      ],
+      "speaker": "121",
+      "split": "clean",
+      "samples": 79840,
+      "duration_s": 4.99,
+      "wps": 1.4,
+      "ref": "HOSE MAN'S EXCUSE FOR WETTING THE WALK",
+      "sha256": "e908f49758d400796010a52b0559b37c7218a0bb633997ded896671dda9d2047",
+      "filename": "sw_05s_1.f32"
+    },
+    {
+      "id": "sw_05s_2",
+      "group": "sweep",
+      "bucket_s": 5,
+      "source_ids": [
+        "6930-81414-0020"
+      ],
+      "speaker": "6930",
+      "split": "clean",
+      "samples": 80000,
+      "duration_s": 5.0,
+      "wps": 2.6,
+      "ref": "I SAY YOU DO KNOW WHAT THIS MEANS AND YOU MUST TELL US",
+      "sha256": "0ba9867dd4db2452b90a8244f698c808c13efbd83d60e434b82fdf04db5792ba",
+      "filename": "sw_05s_2.f32"
+    },
+    {
+      "id": "sw_05s_3",
+      "group": "sweep",
+      "bucket_s": 5,
+      "source_ids": [
+        "4077-13754-0004"
+      ],
+      "speaker": "4077",
+      "split": "clean",
+      "samples": 79760,
+      "duration_s": 4.985,
+      "wps": 3.21,
+      "ref": "ALREADY A NORTH AND A SOUTH WERE TALKED OF WHY NOT SET UP ALSO A WEST",
+      "sha256": "56fe5040fef8dfddbb4dc7a8896ff0d4f5f98d6cf14b7a5224827323f4f58a1d",
+      "filename": "sw_05s_3.f32"
+    },
+    {
+      "id": "sw_10s_1",
+      "group": "sweep",
+      "bucket_s": 10,
+      "source_ids": [
+        "8224-274381-0007"
+      ],
+      "speaker": "8224",
+      "split": "clean",
+      "samples": 161360,
+      "duration_s": 10.085,
+      "wps": 1.78,
+      "ref": "BY QUICK MARCHES THROUGH THESE INACCESSIBLE MOUNTAINS THAT GENERAL FREED HIMSELF FROM THE SUPERIOR FORCES OF THE COVENANTERS",
+      "sha256": "7bdc7eae0c8ed37da12a176d4c02363d414b7833fb3859493ccfdcb0c7441407",
+      "filename": "sw_10s_1.f32"
+    },
+    {
+      "id": "sw_10s_2",
+      "group": "sweep",
+      "bucket_s": 10,
+      "source_ids": [
+        "1320-122617-0010"
+      ],
+      "speaker": "1320",
+      "split": "clean",
+      "samples": 160000,
+      "duration_s": 10.0,
+      "wps": 2.3,
+      "ref": "THE TASK WILL NOT BE DIFFICULT RETURNED DAVID HESITATING THOUGH I GREATLY FEAR YOUR PRESENCE WOULD RATHER INCREASE THAN MITIGATE HIS UNHAPPY FORTUNES",
+      "sha256": "ba7238aad53b952b15fc9c14724b3bb1cf2b56a9ecd0fbc54c305fe34c829a4c",
+      "filename": "sw_10s_2.f32"
+    },
+    {
+      "id": "sw_10s_3",
+      "group": "sweep",
+      "bucket_s": 10,
+      "source_ids": [
+        "7127-75947-0014"
+      ],
+      "speaker": "7127",
+      "split": "clean",
+      "samples": 161840,
+      "duration_s": 10.115,
+      "wps": 2.67,
+      "ref": "FORGIVE ME I HARDLY KNOW WHAT I AM SAYING A THOUSAND TIMES FORGIVE ME MADAME WAS RIGHT QUITE RIGHT THIS BRUTAL EXILE HAS COMPLETELY TURNED MY BRAIN",
+      "sha256": "b9a3993ff93d4a333dcd40ed810631b26c59f6b32c172499484beb3a888618d1",
+      "filename": "sw_10s_3.f32"
+    },
+    {
+      "id": "sw_15s_1",
+      "group": "sweep",
+      "bucket_s": 15,
+      "source_ids": [
+        "7729-102255-0026"
+      ],
+      "speaker": "7729",
+      "split": "clean",
+      "samples": 240960,
+      "duration_s": 15.06,
+      "wps": 2.32,
+      "ref": "IN THE SHOOTING OF SHERIFF JONES IN LAWRENCE AND IN THE REFUSAL OF EX GOVERNOR BEEDER TO ALLOW THE DEPUTY MARSHAL TO ARREST HIM THEY DISCOVERED GRAVE OFFENSES AGAINST THE TERRITORIAL AND UNITED STATES LAWS",
+      "sha256": "fc7253049551232a4bbd519d85994eb8554545793e38e2b5ad513b323b4c9eb1",
+      "filename": "sw_15s_1.f32"
+    },
+    {
+      "id": "sw_15s_2",
+      "group": "sweep",
+      "bucket_s": 15,
+      "source_ids": [
+        "8230-279154-0041"
+      ],
+      "speaker": "8230",
+      "split": "clean",
+      "samples": 239120,
+      "duration_s": 14.945,
+      "wps": 2.41,
+      "ref": "THE DEFINITION OF MY EXPERIENCE IS DIFFICULT BROADLY SPEAKING IT IS EVERYTHING THAT IS CONNECTED WITH WHAT I AM EXPERIENCING NOW BY CERTAIN LINKS OF WHICH THE VARIOUS FORMS OF MEMORY ARE AMONG THE MOST IMPORTANT",
+      "sha256": "51d357b7c6b1d1c4c111a01c36a21bb0f6d5245e909ecf1ccab1a479aa73450b",
+      "filename": "sw_15s_2.f32"
+    },
+    {
+      "id": "sw_15s_3",
+      "group": "sweep",
+      "bucket_s": 15,
+      "source_ids": [
+        "1284-1180-0019"
+      ],
+      "speaker": "1284",
+      "split": "clean",
+      "samples": 240400,
+      "duration_s": 15.025,
+      "wps": 3.33,
+      "ref": "YOU MUST KNOW SAID MARGOLOTTE WHEN THEY WERE ALL SEATED TOGETHER ON THE BROAD WINDOW SEAT THAT MY HUSBAND FOOLISHLY GAVE AWAY ALL THE POWDER OF LIFE HE FIRST MADE TO OLD MOMBI THE WITCH WHO USED TO LIVE IN THE COUNTRY OF THE GILLIKINS TO THE NORTH OF HERE",
+      "sha256": "266655000a232a268adc0aacbd5cad361b32e94a20089c189e6cb115b7532cdd",
+      "filename": "sw_15s_3.f32"
+    },
+    {
+      "id": "sw_20s_1",
+      "group": "sweep",
+      "bucket_s": 20,
+      "source_ids": [
+        "2414-165385-0000"
+      ],
+      "speaker": "2414",
+      "split": "other",
+      "samples": 319360,
+      "duration_s": 19.96,
+      "wps": 1.75,
+      "ref": "THUS ACCOMPLISHED HE EXCITED THE ADMIRATION OF EVERY SILLY COQUETTE AND THE ENVY OF EVERY FLUTTERING COXCOMB BUT BY ALL YOUNG GENTLEMEN AND LADIES OF UNDERSTANDING HE WAS HEARTILY DESPISED AS A MERE CIVILIZED MONKEY",
+      "sha256": "efa46ef991f91632fd96354025080ae5dcc3a28e76f4a9748a6343ced81e73b9",
+      "filename": "sw_20s_1.f32"
+    },
+    {
+      "id": "sw_20s_2",
+      "group": "sweep",
+      "bucket_s": 20,
+      "source_ids": [
+        "1089-134691-0009"
+      ],
+      "speaker": "1089",
+      "split": "clean",
+      "samples": 320880,
+      "duration_s": 20.055,
+      "wps": 2.44,
+      "ref": "ANGRY WITH HIMSELF HE TRIED TO HIDE HIS FACE FROM THEIR EYES BY GAZING DOWN SIDEWAYS INTO THE SHALLOW SWIRLING WATER UNDER THE BRIDGE BUT HE STILL SAW A REFLECTION THEREIN OF THEIR TOP HEAVY SILK HATS AND HUMBLE TAPE LIKE COLLARS AND LOOSELY HANGING CLERICAL CLOTHES BROTHER HICKEY",
+      "sha256": "b3847c6e2fb88a265759c3f06d273104469543773d10b6032eb62dba4a4eff8c",
+      "filename": "sw_20s_2.f32"
+    },
+    {
+      "id": "sw_20s_3",
+      "group": "sweep",
+      "bucket_s": 20,
+      "source_ids": [
+        "5442-41169-0015"
+      ],
+      "speaker": "5442",
+      "split": "other",
+      "samples": 321280,
+      "duration_s": 20.08,
+      "wps": 2.99,
+      "ref": "IF WE'RE LAYING OUT A GARDEN PLANNING ONE BEFORE THE HOUSE YOU KNOW AND THERE YOU'VE A TREE THAT'S STOOD FOR CENTURIES IN THE VERY SPOT OLD AND GNARLED IT MAY BE AND YET YOU DON'T CUT DOWN THE OLD FELLOW TO MAKE ROOM FOR THE FLOWERBEDS BUT LAY OUT YOUR BEDS SO AS TO TAKE ADVANTAGE OF THE TREE",
+      "sha256": "b6f7f22892a3caa7ef8291a0d70f64a7f27451f8e412e6176a3b48e66844baab",
+      "filename": "sw_20s_3.f32"
+    },
+    {
+      "id": "sw_25s_1",
+      "group": "sweep",
+      "bucket_s": 25,
+      "source_ids": [
+        "5105-28233-0007"
+      ],
+      "speaker": "5105",
+      "split": "clean",
+      "samples": 418240,
+      "duration_s": 26.14,
+      "wps": 2.26,
+      "ref": "BEN ZOOF'S MOST AMBITIOUS DESIRE WAS TO INDUCE THE CAPTAIN TO GO WITH HIM AND END HIS DAYS IN HIS MUCH LOVED HOME AND SO INCESSANTLY WERE SERVADAC'S EARS BESIEGED WITH DESCRIPTIONS OF THE UNPARALLELED BEAUTIES AND ADVANTAGES OF THIS EIGHTEENTH ARRONDISSEMENT OF PARIS THAT HE COULD SCARCELY HEAR THE NAME OF MONTMARTRE WITHOUT A CONSCIOUS THRILL OF AVERSION",
+      "sha256": "afb794b9664c3faf44d31820029c14a949d8f70cec329eec87bb0ef8f9f23d45",
+      "filename": "sw_25s_1.f32"
+    },
+    {
+      "id": "sw_25s_2",
+      "group": "sweep",
+      "bucket_s": 25,
+      "source_ids": [
+        "3729-6852-0006"
+      ],
+      "speaker": "3729",
+      "split": "clean",
+      "samples": 379840,
+      "duration_s": 23.74,
+      "wps": 2.61,
+      "ref": "SILVIA DID NOT THINK THAT HER GOOD CONDUCT WAS A MERIT FOR SHE KNEW THAT SHE WAS VIRTUOUS ONLY BECAUSE HER SELF LOVE COMPELLED HER TO BE SO AND SHE NEVER EXHIBITED ANY PRIDE OR ASSUMED ANY SUPERIORITY TOWARDS HER THEATRICAL SISTERS ALTHOUGH SATISFIED TO SHINE BY THEIR TALENT OR THEIR BEAUTY THEY CARED LITTLE ABOUT RENDERING THEMSELVES CONSPICUOUS BY THEIR VIRTUE",
+      "sha256": "ddc3451849b01b5430adecd76be7905850e19abea6064ea94e10943ab4f56abd",
+      "filename": "sw_25s_2.f32"
+    },
+    {
+      "id": "sw_25s_3",
+      "group": "sweep",
+      "bucket_s": 25,
+      "source_ids": [
+        "7018-75789-0001"
+      ],
+      "speaker": "7018",
+      "split": "other",
+      "samples": 406240,
+      "duration_s": 25.39,
+      "wps": 3.03,
+      "ref": "THEN SIGHING FOR MYSELF I SET TO WORK COLLECTING A NUMBER OF PIECES OF CHINESE AND COMORIN ALOES WOOD AND I BOUND THEM TOGETHER WITH ROPES FROM THE WRECKAGE THEN I CHOSE OUT FROM THE BROKEN UP SHIPS STRAIGHT PLANKS OF EVEN SIZE AND FIXED THEM FIRMLY UPON THE ALOES WOOD MAKING ME A BOAT RAFT A LITTLE NARROWER THAN THE CHANNEL OF THE STREAM AND I TIED IT TIGHTLY AND FIRMLY AS THOUGH IT WERE NAILED",
+      "sha256": "51908d95ba2da1e98abc4d6b438a339d773d01adcacc7f37f1ab60f0b860a944",
+      "filename": "sw_25s_3.f32"
+    },
+    {
+      "id": "sw_28s_1",
+      "group": "sweep",
+      "bucket_s": 28,
+      "source_ids": [
+        "8224-274381-0016"
+      ],
+      "speaker": "8224",
+      "split": "clean",
+      "samples": 440400,
+      "duration_s": 27.525,
+      "wps": 2.22,
+      "ref": "VALOR INDEED WAS VERY GENERALLY DIFFUSED OVER THE ONE PARTY AS WELL AS THE OTHER DURING THIS PERIOD DISCIPLINE ALSO WAS ATTAINED BY THE FORCES OF THE PARLIAMENT BUT THE PERFECTION OF THE MILITARY ART IN CONCERTING THE GENERAL PLANS OF ACTION AND THE OPERATIONS OF THE FIELD SEEMS STILL ON BOTH SIDES TO HAVE BEEN IN A GREAT MEASURE WANTING",
+      "sha256": "326bbdea89136d7351cdc7a7013db7bffe0128e5dd33463b6d4f6efc1697d820",
+      "filename": "sw_28s_1.f32"
+    },
+    {
+      "id": "sw_28s_2",
+      "group": "sweep",
+      "bucket_s": 28,
+      "source_ids": [
+        "8461-278226-0001"
+      ],
+      "speaker": "8461",
+      "split": "other",
+      "samples": 434400,
+      "duration_s": 27.15,
+      "wps": 2.54,
+      "ref": "SHE MEANT TO BE SCRUPULOUSLY CONSCIENTIOUS IN THE ADMINISTRATION OF HER TALENTS AND SOMETIMES AT CHURCH ON A SUNDAY WHEN THE SERMON WAS PARTICULARLY AWAKENING SHE MENTALLY DEBATED THE SERIOUS QUESTION AS TO WHETHER NEW BONNETS AND A PAIR OF JOUVIN'S GLOVES DAILY WERE NOT SINFUL BUT I THINK SHE DECIDED THAT THE NEW BONNETS AND GLOVES WERE ON THE WHOLE A PARDONABLE WEAKNESS AS BEING GOOD FOR TRADE",
+      "sha256": "59ebafb5f95d97621f2e7156753cd5d47888787ddf99dc3a137e6c174408f0a3",
+      "filename": "sw_28s_2.f32"
+    },
+    {
+      "id": "sw_28s_3",
+      "group": "sweep",
+      "bucket_s": 28,
+      "source_ids": [
+        "6070-86745-0003",
+        "6070-86744-0022"
+      ],
+      "speaker": "6070",
+      "split": "other",
+      "samples": 446399,
+      "duration_s": 27.9,
+      "wps": 2.58,
+      "ref": "WAIT THEN DURING THE DAY TELL ROSA THAT WHEN I LEAVE THE OPERA I WILL SUP WITH HER AS SHE WISHES TALKING OF COUNTRIES REPLIED FRANZ OF WHAT COUNTRY IS THE COUNT WHAT IS HIS NATIVE TONGUE WHENCE DOES HE DERIVE HIS IMMENSE FORTUNE AND WHAT WERE THOSE EVENTS OF HIS EARLY LIFE A LIFE AS MARVELLOUS AS UNKNOWN THAT HAVE TINCTURED HIS SUCCEEDING YEARS WITH SO DARK AND GLOOMY A MISANTHROPY",
+      "sha256": "1941a9cf027d446f77a9d863c65317aaf0312540ad0bb80bd012425daef87d4d",
+      "filename": "sw_28s_3.f32",
+      "note": "concatenated same-speaker utterances with 0.35s pause"
+    }
+  ],
+  "holdout": [
+    {
+      "id": "ho_02s_1",
+      "group": "holdout",
+      "bucket_s": 2,
+      "source_ids": [
+        "3005-163389-0007"
+      ],
+      "speaker": "3005",
+      "split": "other",
+      "samples": 32720,
+      "duration_s": 2.045,
+      "wps": 2.44,
+      "ref": "YOU DIDN'T WANT TO COME",
+      "sha256": "3df173c9ee0d966edd66993e8d0ea0d3e10cbe3d6a283674c37c0537396c33ee",
+      "filename": "ho_02s_1.f32"
+    },
+    {
+      "id": "ho_02s_2",
+      "group": "holdout",
+      "bucket_s": 2,
+      "source_ids": [
+        "1995-1837-0008"
+      ],
+      "speaker": "1995",
+      "split": "clean",
+      "samples": 31280,
+      "duration_s": 1.955,
+      "wps": 3.07,
+      "ref": "WHERE WAS THE USE OF IMAGINING",
+      "sha256": "c287b9ac26f4ea70324831d855dbaccfe6424ef5dc3110396b4ee8a68178182b",
+      "filename": "ho_02s_2.f32"
+    },
+    {
+      "id": "ho_05s_1",
+      "group": "holdout",
+      "bucket_s": 5,
+      "source_ids": [
+        "5764-299665-0038"
+      ],
+      "speaker": "5764",
+      "split": "other",
+      "samples": 80480,
+      "duration_s": 5.03,
+      "wps": 1.59,
+      "ref": "AS PEOPLE ADVANCE THE REMOTE CONSEQUENCES ARE PERCEIVED",
+      "sha256": "03fe27f5dca641654712523eb23ffa50ed3d0d6ee2b814335b475a5f1a77e0a2",
+      "filename": "ho_05s_1.f32"
+    },
+    {
+      "id": "ho_05s_2",
+      "group": "holdout",
+      "bucket_s": 5,
+      "source_ids": [
+        "237-134493-0011"
+      ],
+      "speaker": "237",
+      "split": "clean",
+      "samples": 80560,
+      "duration_s": 5.035,
+      "wps": 3.57,
+      "ref": "HOW BROWN YOU'VE GOT SINCE YOU CAME HOME I WISH I HAD AN ATHLETE TO MOW MY ORCHARD",
+      "sha256": "73a924cfbcdb7b6eb2af185da980427c43bf055492f209a7f062cae32180cbeb",
+      "filename": "ho_05s_2.f32"
+    },
+    {
+      "id": "ho_10s_1",
+      "group": "holdout",
+      "bucket_s": 10,
+      "source_ids": [
+        "908-31957-0008"
+      ],
+      "speaker": "908",
+      "split": "clean",
+      "samples": 160080,
+      "duration_s": 10.005,
+      "wps": 2.1,
+      "ref": "NAY I RATHER THRILLED DISTRUSTING EVERY LIGHT THAT SEEMED TO GILD THE ONWARD PATH AND FEARED TO OVERLEAN A FINGER EVEN",
+      "sha256": "f6a358bf2f2b26e03bcdf27e08da5bbfb09d7353e03a87a6d011e00531059a7c",
+      "filename": "ho_10s_1.f32"
+    },
+    {
+      "id": "ho_10s_2",
+      "group": "holdout",
+      "bucket_s": 10,
+      "source_ids": [
+        "5683-32866-0024"
+      ],
+      "speaker": "5683",
+      "split": "clean",
+      "samples": 157680,
+      "duration_s": 9.855,
+      "wps": 3.04,
+      "ref": "I SHAN'T TROUBLE YOU ABOUT MY TRAIN OF THOUGHTS OR FANCIES BUT I BEGAN TO FEEL VERY LIKE A GENTLEMAN IN A GHOST STORY WATCHING EXPERIMENTALLY IN A HAUNTED CHAMBER",
+      "sha256": "299dd258f95211ae080944c62372985654dcf2d490a875320f2aa27d5dd320bf",
+      "filename": "ho_10s_2.f32"
+    },
+    {
+      "id": "ho_15s_1",
+      "group": "holdout",
+      "bucket_s": 15,
+      "source_ids": [
+        "4970-29095-0031"
+      ],
+      "speaker": "4970",
+      "split": "clean",
+      "samples": 240800,
+      "duration_s": 15.05,
+      "wps": 2.33,
+      "ref": "HE DOESN'T SAY EXACTLY WHAT IT IS SAID RUTH A LITTLE DUBIOUSLY BUT IT'S SOMETHING ABOUT LAND AND RAILROADS AND THEE KNOWS FATHER THAT FORTUNES ARE MADE NOBODY KNOWS EXACTLY HOW IN A NEW COUNTRY",
+      "sha256": "5d3187aa01c7ece8cc49b283fe56cf45ca06fed1ce7942ecd5b47e377c723b3d",
+      "filename": "ho_15s_1.f32"
+    },
+    {
+      "id": "ho_15s_2",
+      "group": "holdout",
+      "bucket_s": 15,
+      "source_ids": [
+        "7176-88083-0013"
+      ],
+      "speaker": "7176",
+      "split": "clean",
+      "samples": 240000,
+      "duration_s": 15.0,
+      "wps": 3.07,
+      "ref": "LIKE HIS UNFORTUNATE LITTLE COUSIN THE TEAL HE TOO HAD FELT THE FEAR OF DEATH SMITTEN INTO HIS HEART AND WAS HEADING DESPERATELY FOR THE REFUGE OF SOME DARK OVERHANGING BANK DEEP FRINGED WITH WEEDS WHERE THE DREADFUL EYE OF THE HAWK SHOULD NOT DISCERN HIM",
+      "sha256": "296b7ce357af7cf8dc9e071d06e2719266409e53d92bb97fa734f9908b081cd7",
+      "filename": "ho_15s_2.f32"
+    },
+    {
+      "id": "ho_20s_1",
+      "group": "holdout",
+      "bucket_s": 20,
+      "source_ids": [
+        "2300-131720-0004"
+      ],
+      "speaker": "2300",
+      "split": "clean",
+      "samples": 318560,
+      "duration_s": 19.91,
+      "wps": 2.21,
+      "ref": "OWING TO HIS INSISTENCE ON LOW PRESSURE DIRECT CURRENT FOR USE IN DENSELY POPULATED DISTRICTS AS THE ONLY SAFE AND TRULY UNIVERSAL PROFITABLE WAY OF DELIVERING ELECTRICAL ENERGY TO THE CONSUMERS EDISON HAS BEEN FREQUENTLY SPOKEN OF AS AN OPPONENT OF THE ALTERNATING CURRENT",
+      "sha256": "104564363fd7619e7719c647b3db491894ace0d63b1e6ad5fff347f2a5d397a9",
+      "filename": "ho_20s_1.f32"
+    },
+    {
+      "id": "ho_20s_2",
+      "group": "holdout",
+      "bucket_s": 20,
+      "source_ids": [
+        "5484-24317-0027"
+      ],
+      "speaker": "5484",
+      "split": "other",
+      "samples": 326720,
+      "duration_s": 20.42,
+      "wps": 2.84,
+      "ref": "THE RHODIAN WAS JUST BEGINNING TO PRAISE ARSINOE ALSO AS A SPECIAL FRIEND AND CONNOISSEUR OF THE SCULPTOR'S ART WHEN CRATES HERMON'S FELLOW STUDENT ASKED THE BLIND ARTIST IN BEHALF OF HIS BEAUTIFUL COMPANION WHY HIS DEMETER WAS PLACED UPON A PEDESTAL WHICH TO OTHERS AS WELL AS HIMSELF SEEMED TOO HIGH FOR THE SIZE OF THE STATUE",
+      "sha256": "3f368db1aeb54aa24c74145e79528b5cd3ad8cd015d1acee6c125f1c2df6580b",
+      "filename": "ho_20s_2.f32"
+    },
+    {
+      "id": "ho_25s_1",
+      "group": "holdout",
+      "bucket_s": 25,
+      "source_ids": [
+        "7021-79759-0004"
+      ],
+      "speaker": "7021",
+      "split": "clean",
+      "samples": 391520,
+      "duration_s": 24.47,
+      "wps": 2.29,
+      "ref": "WITHOUT GOING TO ANY SUCH EXTREME AS THIS WE CAN EASILY SEE ON REFLECTION HOW VAST AN INFLUENCE ON THE IDEAS AND CONCEPTIONS AS WELL AS ON THE PRINCIPLES OF ACTION IN MATURE YEARS MUST BE EXERTED BY THE NATURE AND CHARACTER OF THE IMAGES WHICH THE PERIOD OF INFANCY AND CHILDHOOD IMPRESSES UPON THE MIND",
+      "sha256": "42094d403855bbf6492adf7947a50e9223ef3c5f8e70ea43141af56e9e77521a",
+      "filename": "ho_25s_1.f32"
+    },
+    {
+      "id": "ho_25s_2",
+      "group": "holdout",
+      "bucket_s": 25,
+      "source_ids": [
+        "1188-133604-0009"
+      ],
+      "speaker": "1188",
+      "split": "clean",
+      "samples": 368960,
+      "duration_s": 23.06,
+      "wps": 3.04,
+      "ref": "NOW YOU WILL SEE IN THESE STUDIES THAT THE MOMENT THE WHITE IS INCLOSED PROPERLY AND HARMONIZED WITH THE OTHER HUES IT BECOMES SOMEHOW MORE PRECIOUS AND PEARLY THAN THE WHITE PAPER AND THAT I AM NOT AFRAID TO LEAVE A WHOLE FIELD OF UNTREATED WHITE PAPER ALL ROUND IT BEING SURE THAT EVEN THE LITTLE DIAMONDS IN THE ROUND WINDOW WILL TELL AS JEWELS IF THEY ARE GRADATED JUSTLY",
+      "sha256": "18e8b78c770f58fdce58272aee3a75999e1b56c7be0911ec46ac44ecd872fa91",
+      "filename": "ho_25s_2.f32"
+    },
+    {
+      "id": "ho_28s_1",
+      "group": "holdout",
+      "bucket_s": 28,
+      "source_ids": [
+        "4992-41797-0009",
+        "4992-41806-0000"
+      ],
+      "speaker": "4992",
+      "split": "clean",
+      "samples": 446480,
+      "duration_s": 27.905,
+      "wps": 2.94,
+      "ref": "HENRY LORD WITH THE DEGREE OF PH D TO HIS CREDIT HAD BEEN PROFESSOR OF ZOOLOGY AT A NEW ENGLAND COLLEGE BUT HAD RESIGNED HIS POST IN ORDER TO WRITE A SERIES OF SCIENTIFIC TEXT BOOKS NATTY HARMON TRIED THE KITCHEN PUMP SECRETLY SEVERAL TIMES DURING THE EVENING FOR THE WATER HAD TO RUN UP HILL ALL THE WAY FROM THE WELL TO THE KITCHEN SINK AND HE BELIEVED THIS TO BE A CONTINUAL MIRACLE THAT MIGHT GIVE OUT AT ANY MOMENT",
+      "sha256": "fdd85f87791e0d51bab392503f9fcd1893f0a7baef28d93c4263d6acaf10740a",
+      "filename": "ho_28s_1.f32",
+      "note": "concatenated same-speaker utterances with 0.35s pause"
+    },
+    {
+      "id": "ho_28s_2",
+      "group": "holdout",
+      "bucket_s": 28,
+      "source_ids": [
+        "5639-40744-0034",
+        "5639-40744-0026"
+      ],
+      "speaker": "5639",
+      "split": "clean",
+      "samples": 446480,
+      "duration_s": 27.905,
+      "wps": 2.97,
+      "ref": "ALL ROSE TO DO HER REVERENCE AS IF SOMETHING FROM HEAVEN HAD MIRACULOUSLY APPEARED BEFORE THEM BUT GAZING ON HER ENTRANCED WITH ADMIRATION NOT ONE OF THEM WAS ABLE TO ADDRESS A SINGLE WORD TO HER LUIS WAS OUT OF DANGER IN A FORTNIGHT IN A MONTH HE ROSE FROM HIS BED AND DURING ALL THAT TIME HE WAS VISITED DAILY BY HIS MOTHER AND GRANDMOTHER AND TREATED BY THE MASTER AND MISTRESS OF THE HOUSE AS IF HE WAS THEIR OWN CHILD",
+      "sha256": "97fa330e16014949cdef6f146a37c9f28e03c05bfee70dc27b552e64e38b7863",
+      "filename": "ho_28s_2.f32",
+      "note": "concatenated same-speaker utterances with 0.35s pause"
+    }
+  ],
+  "long": [
+    {
+      "id": "long_60s",
+      "group": "long",
+      "target_s": 60,
+      "source_ids": [
+        "7021-79740-0001",
+        "3575-170457-0041",
+        "3997-180294-0022",
+        "8555-292519-0009",
+        "1221-135767-0013",
+        "3729-6852-0025"
+      ],
+      "pauses_s": [
+        0.7,
+        0.9,
+        0.6,
+        0.8,
+        0.7
+      ],
+      "samples": 970560,
+      "duration_s": 60.66,
+      "ref": "DELLA HAD A YOUNG SISTER NAMED MARIA AND A COUSIN WHOSE NAME WAS JANE SHE WAS GONE OUT INTO THE VILLAGE ON SOME ERRAND WHEN AS SHE WAS DESCENDING THE STEEP STREET HER FOOT SLIPPED ON THE ICE AND SHE FELL IT WAS DARK AND NO ONE SAW HER MISCHANCE TILL AFTER A TIME HER GROANS ATTRACTED THE ATTENTION OF A PASSER BY HERE ARE MY ORDERS TO NIGHT AT THE VAUDEVILLE HO YE SAILS THAT SEEM TO WANDER IN DREAM FILLED MEADOWS SAY IS THE SHORE WHERE I STAND THE ONLY FIELD OF STRUGGLE OR ARE YE HIT AND BATTERED OUT THERE BY WAVES AND WIND GUSTS AS YE TACK OVER A CLASHING SEA OF WATERY ECHOES LIFTING THE IRON HAMMER THAT HUNG AT THE PORTAL HESTER PRYNNE GAVE A SUMMONS WHICH WAS ANSWERED BY ONE OF THE GOVERNOR'S BOND SERVANT A FREE BORN ENGLISHMAN BUT NOW A SEVEN YEARS SLAVE IS THERE NOT A MERIDIAN EVERYWHERE",
+      "sha256": "a3f6adec668e397e8d557f2072824ff7fc882a3769a1e0a960a0a92c97a68c6c",
+      "filename": "long_60s.f32",
+      "wav_filename": "long_60s.wav"
+    },
+    {
+      "id": "long_120s",
+      "group": "long",
+      "target_s": 120,
+      "source_ids": [
+        "260-123440-0020",
+        "2094-142345-0015",
+        "2033-164914-0018",
+        "3729-6852-0027",
+        "4077-13754-0015",
+        "3080-5032-0002",
+        "1320-122617-0028",
+        "1188-133604-0021",
+        "2609-156975-0029",
+        "1580-141084-0026"
+      ],
+      "pauses_s": [
+        0.8,
+        0.12,
+        0.9,
+        0.7,
+        0.8,
+        0.1,
+        0.9,
+        0.6,
+        0.7
+      ],
+      "samples": 1932640,
+      "duration_s": 120.79,
+      "ref": "WE WON'T TALK ABOUT HER ANY MORE IF YOU'D RATHER NOT WE INDEED TO ALL APPEARANCE MOLLY HAD GOT THROUGH HER AFTER DINNER WORK IN AN EXEMPLARY MANNER HAD CLEANED HERSELF WITH GREAT DISPATCH AND NOW CAME TO ASK SUBMISSIVELY IF SHE SHOULD SIT DOWN TO HER SPINNING TILL MILKING TIME I SAY WHAT MADE MY IGNOMY WHATE'ER THE BITTER CUP I DRAIN FAR BE FRO ME THAT LAND TO FLEE NOR WILL I BOW TO THOSE WHO BLAME AND FOR SUCH LOVE WOULD DEAL ME SHAME THAT IS TRUE BADAUDERIE THEN THE CHURCH WAS DISINCORPORATED AND ITS PROPERTY BOTH REAL AND PERSONAL CONFISCATED AND ESCHEATED TO THE GOVERNMENT OF THE UNITED STATES AND ALTHOUGH THE PERSONAL PROPERTY WAS SOON RESTORED REAL ESTATE OF GREAT VALUE LONG LAY IN THE HANDS OF THE COURT'S RECEIVER AND THE MORMON CHURCH HAD TO PAY THE NATIONAL GOVERNMENT HIGH RENTAL ON ITS OWN PROPERTY HER CONVERSATION HAS MORE CHARMS THAN CAN BE IN MERE BEAUTY AND HER HUMOUR AND DISPOSITION WOULD MAKE A DEFORMED PERSON APPEAR LOVELY MY PURSUITS ARE PEACEFUL AND MY TEMPER I HUMBLY TRUST IS GREATLY GIVEN TO MERCY AND LOVE RETURNED DAVID A LITTLE NETTLED AT SO DIRECT AN ATTACK ON HIS MANHOOD BUT THERE ARE NONE WHO CAN SAY THAT I HAVE EVER FORGOTTEN MY FAITH IN THE LORD EVEN IN THE GREATEST STRAITS IT WILL BE WHOLLY IMPOSSIBLE FOR YOU TO RETAIN THE TRANQUILLITY OF TEMPER AND FELICITY OF FAITH NECESSARY FOR NOBLE PURIST PAINTING UNLESS YOU ARE ACTIVELY ENGAGED IN PROMOTING THE FELICITY AND PEACE OF PRACTICAL LIFE AFTER THE CAPTURE OF JERICHO CERTAIN OF THEM WENT UP WITH THE SOUTHERN TRIBES TO CONQUER SOUTHERN PALESTINE IF THIS MATTER IS NOT TO BECOME PUBLIC WE MUST GIVE OURSELVES CERTAIN POWERS AND RESOLVE OURSELVES INTO A SMALL PRIVATE COURT MARTIAL",
+      "sha256": "055ec40d4c279ccd3a5fa7d41e900701a164cae7c884ed2752d7acaf19ca4664",
+      "filename": "long_120s.f32",
+      "wav_filename": "long_120s.wav"
+    }
+  ]
+}

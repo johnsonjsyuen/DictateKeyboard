@@ -1,0 +1,103 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="860" height="480" viewBox="0 0 860 480" style="background:#ffffff;font-family:system-ui,-apple-system,sans-serif">
+<text x="430.0" y="26" text-anchor="middle" font-size="16" font-weight="600" fill="#111">OPPO Find N6 (CPH2765) — Cohere Transcribe 2 Q4_K Warm Median Latency vs Audio Duration</text>
+<line x1="76" y1="416.0" x2="830" y2="416.0" stroke="#e5e7eb" stroke-width="1"/>
+<text x="68" y="420.0" text-anchor="end" font-size="11" fill="#4b5563">0</text>
+<line x1="76" y1="354.3" x2="830" y2="354.3" stroke="#e5e7eb" stroke-width="1"/>
+<text x="68" y="358.3" text-anchor="end" font-size="11" fill="#4b5563">2408</text>
+<line x1="76" y1="292.7" x2="830" y2="292.7" stroke="#e5e7eb" stroke-width="1"/>
+<text x="68" y="296.7" text-anchor="end" font-size="11" fill="#4b5563">4815</text>
+<line x1="76" y1="231.0" x2="830" y2="231.0" stroke="#e5e7eb" stroke-width="1"/>
+<text x="68" y="235.0" text-anchor="end" font-size="11" fill="#4b5563">7223</text>
+<line x1="76" y1="169.3" x2="830" y2="169.3" stroke="#e5e7eb" stroke-width="1"/>
+<text x="68" y="173.3" text-anchor="end" font-size="11" fill="#4b5563">9630</text>
+<line x1="76" y1="107.7" x2="830" y2="107.7" stroke="#e5e7eb" stroke-width="1"/>
+<text x="68" y="111.7" text-anchor="end" font-size="11" fill="#4b5563">12038</text>
+<line x1="76" y1="46.0" x2="830" y2="46.0" stroke="#e5e7eb" stroke-width="1"/>
+<text x="68" y="50.0" text-anchor="end" font-size="11" fill="#4b5563">14446</text>
+<line x1="129.9" y1="46" x2="129.9" y2="416" stroke="#f3f4f6" stroke-width="1"/>
+<text x="129.9" y="436" text-anchor="middle" font-size="11" fill="#4b5563">2s</text>
+<line x1="210.6" y1="46" x2="210.6" y2="416" stroke="#f3f4f6" stroke-width="1"/>
+<text x="210.6" y="436" text-anchor="middle" font-size="11" fill="#4b5563">5s</text>
+<line x1="345.3" y1="46" x2="345.3" y2="416" stroke="#f3f4f6" stroke-width="1"/>
+<text x="345.3" y="436" text-anchor="middle" font-size="11" fill="#4b5563">10s</text>
+<line x1="479.9" y1="46" x2="479.9" y2="416" stroke="#f3f4f6" stroke-width="1"/>
+<text x="479.9" y="436" text-anchor="middle" font-size="11" fill="#4b5563">15s</text>
+<line x1="614.6" y1="46" x2="614.6" y2="416" stroke="#f3f4f6" stroke-width="1"/>
+<text x="614.6" y="436" text-anchor="middle" font-size="11" fill="#4b5563">20s</text>
+<line x1="749.2" y1="46" x2="749.2" y2="416" stroke="#f3f4f6" stroke-width="1"/>
+<text x="749.2" y="436" text-anchor="middle" font-size="11" fill="#4b5563">25s</text>
+<line x1="830.0" y1="46" x2="830.0" y2="416" stroke="#f3f4f6" stroke-width="1"/>
+<text x="830.0" y="436" text-anchor="middle" font-size="11" fill="#4b5563">28s</text>
+<line x1="76" y1="46" x2="76" y2="416" stroke="#374151" stroke-width="1.5"/>
+<line x1="76" y1="416" x2="830" y2="416" stroke="#374151" stroke-width="1.5"/>
+<text x="453.0" y="466" text-anchor="middle" font-size="12" fill="#111">Audio segment duration (seconds)</text>
+<text x="18" y="231.0" text-anchor="middle" font-size="12" fill="#111" transform="rotate(-90 18 231.0)">Median warm total latency (ms)</text>
+<path d="M129.9,404.5 L210.6,388.2 L345.3,361.2 L479.9,333.6 L614.6,306.1 L749.2,276.5 L830.0,264.9" fill="none" stroke="#1f77b4" stroke-width="2.5"/>
+<circle cx="129.9" cy="404.5" r="4" fill="#1f77b4" stroke="#fff" stroke-width="1.2"/>
+<text x="129.9" y="396.5" text-anchor="middle" font-size="10" fill="#1f77b4">447</text>
+<circle cx="210.6" cy="388.2" r="4" fill="#1f77b4" stroke="#fff" stroke-width="1.2"/>
+<text x="210.6" y="380.2" text-anchor="middle" font-size="10" fill="#1f77b4">1087</text>
+<circle cx="345.3" cy="361.2" r="4" fill="#1f77b4" stroke="#fff" stroke-width="1.2"/>
+<text x="345.3" y="353.2" text-anchor="middle" font-size="10" fill="#1f77b4">2141</text>
+<circle cx="479.9" cy="333.6" r="4" fill="#1f77b4" stroke="#fff" stroke-width="1.2"/>
+<text x="479.9" y="325.6" text-anchor="middle" font-size="10" fill="#1f77b4">3217</text>
+<circle cx="614.6" cy="306.1" r="4" fill="#1f77b4" stroke="#fff" stroke-width="1.2"/>
+<text x="614.6" y="298.1" text-anchor="middle" font-size="10" fill="#1f77b4">4291</text>
+<circle cx="749.2" cy="276.5" r="4" fill="#1f77b4" stroke="#fff" stroke-width="1.2"/>
+<text x="749.2" y="268.5" text-anchor="middle" font-size="10" fill="#1f77b4">5445</text>
+<circle cx="830.0" cy="264.9" r="4" fill="#1f77b4" stroke="#fff" stroke-width="1.2"/>
+<text x="830.0" y="256.9" text-anchor="middle" font-size="10" fill="#1f77b4">5901</text>
+<path d="M129.9,402.8 L210.6,399.0 L345.3,390.2 L479.9,379.3 L614.6,368.0 L749.2,351.6 L830.0,349.3" fill="none" stroke="#2ca02c" stroke-width="2.5"/>
+<circle cx="129.9" cy="402.8" r="4" fill="#2ca02c" stroke="#fff" stroke-width="1.2"/>
+<text x="129.9" y="394.8" text-anchor="middle" font-size="10" fill="#2ca02c">514</text>
+<circle cx="210.6" cy="399.0" r="4" fill="#2ca02c" stroke="#fff" stroke-width="1.2"/>
+<text x="210.6" y="391.0" text-anchor="middle" font-size="10" fill="#2ca02c">665</text>
+<circle cx="345.3" cy="390.2" r="4" fill="#2ca02c" stroke="#fff" stroke-width="1.2"/>
+<text x="345.3" y="382.2" text-anchor="middle" font-size="10" fill="#2ca02c">1006</text>
+<circle cx="479.9" cy="379.3" r="4" fill="#2ca02c" stroke="#fff" stroke-width="1.2"/>
+<text x="479.9" y="371.3" text-anchor="middle" font-size="10" fill="#2ca02c">1434</text>
+<circle cx="614.6" cy="368.0" r="4" fill="#2ca02c" stroke="#fff" stroke-width="1.2"/>
+<text x="614.6" y="360.0" text-anchor="middle" font-size="10" fill="#2ca02c">1872</text>
+<circle cx="749.2" cy="351.6" r="4" fill="#2ca02c" stroke="#fff" stroke-width="1.2"/>
+<text x="749.2" y="343.6" text-anchor="middle" font-size="10" fill="#2ca02c">2514</text>
+<circle cx="830.0" cy="349.3" r="4" fill="#2ca02c" stroke="#fff" stroke-width="1.2"/>
+<text x="830.0" y="341.3" text-anchor="middle" font-size="10" fill="#2ca02c">2603</text>
+<path d="M129.9,382.6 L210.6,344.6 L345.3,293.6 L479.9,247.5 L614.6,224.3 L749.2,156.8 L830.0,85.6" fill="none" stroke="#666" stroke-width="2.5"/>
+<circle cx="129.9" cy="382.6" r="4" fill="#666" stroke="#fff" stroke-width="1.2"/>
+<text x="129.9" y="374.6" text-anchor="middle" font-size="10" fill="#666">1303</text>
+<circle cx="210.6" cy="344.6" r="4" fill="#666" stroke="#fff" stroke-width="1.2"/>
+<text x="210.6" y="336.6" text-anchor="middle" font-size="10" fill="#666">2786</text>
+<circle cx="345.3" cy="293.6" r="4" fill="#666" stroke="#fff" stroke-width="1.2"/>
+<text x="345.3" y="285.6" text-anchor="middle" font-size="10" fill="#666">4781</text>
+<circle cx="479.9" cy="247.5" r="4" fill="#666" stroke="#fff" stroke-width="1.2"/>
+<text x="479.9" y="239.5" text-anchor="middle" font-size="10" fill="#666">6577</text>
+<circle cx="614.6" cy="224.3" r="4" fill="#666" stroke="#fff" stroke-width="1.2"/>
+<text x="614.6" y="216.3" text-anchor="middle" font-size="10" fill="#666">7484</text>
+<circle cx="749.2" cy="156.8" r="4" fill="#666" stroke="#fff" stroke-width="1.2"/>
+<text x="749.2" y="148.8" text-anchor="middle" font-size="10" fill="#666">10120</text>
+<circle cx="830.0" cy="85.6" r="4" fill="#666" stroke="#fff" stroke-width="1.2"/>
+<text x="830.0" y="77.6" text-anchor="middle" font-size="10" fill="#666">12898</text>
+<path d="M129.9,378.8 L210.6,345.9 L345.3,299.4 L479.9,257.9 L614.6,235.6 L749.2,208.6 L830.0,194.3" fill="none" stroke="#666" stroke-width="2.5"/>
+<circle cx="129.9" cy="378.8" r="4" fill="#666" stroke="#fff" stroke-width="1.2"/>
+<text x="129.9" y="370.8" text-anchor="middle" font-size="10" fill="#666">1452</text>
+<circle cx="210.6" cy="345.9" r="4" fill="#666" stroke="#fff" stroke-width="1.2"/>
+<text x="210.6" y="337.9" text-anchor="middle" font-size="10" fill="#666">2738</text>
+<circle cx="345.3" cy="299.4" r="4" fill="#666" stroke="#fff" stroke-width="1.2"/>
+<text x="345.3" y="291.4" text-anchor="middle" font-size="10" fill="#666">4554</text>
+<circle cx="479.9" cy="257.9" r="4" fill="#666" stroke="#fff" stroke-width="1.2"/>
+<text x="479.9" y="249.9" text-anchor="middle" font-size="10" fill="#666">6171</text>
+<circle cx="614.6" cy="235.6" r="4" fill="#666" stroke="#fff" stroke-width="1.2"/>
+<text x="614.6" y="227.6" text-anchor="middle" font-size="10" fill="#666">7041</text>
+<circle cx="749.2" cy="208.6" r="4" fill="#666" stroke="#fff" stroke-width="1.2"/>
+<text x="749.2" y="200.6" text-anchor="middle" font-size="10" fill="#666">8096</text>
+<circle cx="830.0" cy="194.3" r="4" fill="#666" stroke="#fff" stroke-width="1.2"/>
+<text x="830.0" y="186.3" text-anchor="middle" font-size="10" fill="#666">8657</text>
+<line x1="92" y1="62" x2="112" y2="62" stroke="#1f77b4" stroke-width="3"/>
+<text x="118" y="66" font-size="12" fill="#111">CPU 7 pooled (baseline)</text>
+<line x1="92" y1="82" x2="112" y2="82" stroke="#2ca02c" stroke-width="3"/>
+<text x="118" y="86" font-size="12" fill="#111">OpenCL enc + CPU 7 dec</text>
+<line x1="92" y1="102" x2="112" y2="102" stroke="#666" stroke-width="3"/>
+<text x="118" y="106" font-size="12" fill="#111">vk_full_nommq</text>
+<line x1="92" y1="122" x2="112" y2="122" stroke="#666" stroke-width="3"/>
+<text x="118" y="126" font-size="12" fill="#111">vk_hybrid_nommq</text>
+</svg>

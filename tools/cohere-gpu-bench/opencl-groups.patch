@@ -1,0 +1,57 @@
+--- a/src/ggml-opencl/ggml-opencl.cpp
++++ b/src/ggml-opencl/ggml-opencl.cpp
+@@ -9694,6 +9694,8 @@
+ 
+     size_t local_size[3] = {64, 1, 1};
+     size_t global_size[3] = {(size_t)stride, (size_t)rows, 1};;
++    // Scale transposes can have just five texels per row.
++    if (!backend_ctx->non_uniform_workgroups && global_size[0] % local_size[0]) auto_local = true;
+     CL_CHECK(clEnqueueNDRangeKernel(backend_ctx->queue, kernel, 3, NULL,
+         global_size, auto_local ? NULL : local_size, 0, NULL, NULL));
+ 
+@@ -26422,6 +26424,11 @@
+             local_work_size_t[0]=2;
+             local_work_size_t[1]=8;
+         }
++        // These independent tiles need no subgroup communication.
++        if (!backend_ctx->non_uniform_workgroups && global_work_size_t[1] % local_work_size_t[1]) {
++            local_work_size_t[0] = (global_work_size_t[0] % 64 == 0) ? 64 : 1;
++            local_work_size_t[1] = 1;
++        }
+         backend_ctx->enqueue_ndrange_kernel(kernel, 2, global_work_size_t, local_work_size_t, dst);
+ 
+         // gemm
+@@ -26453,6 +26460,10 @@
+             local_work_size[1] = 64;
+         }
+ 
++        // Only the independent four-row kernel. Keep the shared reduction layouts intact.
++        if (!backend_ctx->non_uniform_workgroups && kernel == backend_ctx->kernel_gemm_noshuffle_q4_0_f32) {
++            while (global_work_size[1] % local_work_size[1]) local_work_size[1] /= 2;
++        }
+         backend_ctx->enqueue_ndrange_kernel(kernel, 3, global_work_size, local_work_size, dst);
+ 
+         CL_CHECK(clReleaseMemObject(b_sub_buf));
+@@ -28905,6 +28916,11 @@
+ 
+         size_t local_work_size_t[2] = { 1, 16 };
+         size_t global_work_size_t[2] = { (size_t)width_B, (size_t)padded_height_B };
++        // These independent tiles need no subgroup communication.
++        if (!backend_ctx->non_uniform_workgroups && global_work_size_t[1] % local_work_size_t[1]) {
++            local_work_size_t[0] = (global_work_size_t[0] % 64 == 0) ? 64 : 1;
++            local_work_size_t[1] = 1;
++        }
+         backend_ctx->enqueue_ndrange_kernel(kernel, 2, global_work_size_t, local_work_size_t, dst);
+ 
+         // dp4a (int8) dense prefill GEMM and weight via texture
+@@ -29100,6 +29116,10 @@
+             local_work_size[2] = 1;
+         }
+ 
++        // Only the independent four-row kernel. Keep the shared reduction layouts intact.
++        if (!backend_ctx->non_uniform_workgroups && kernel == backend_ctx->kernel_gemm_noshuffle_q4_k_f32) {
++            while (global_work_size[1] % local_work_size[1]) local_work_size[1] /= 2;
++        }
+         backend_ctx->enqueue_ndrange_kernel(kernel, 3, global_work_size, local_work_size, dst);
+         if (q_img) CL_CHECK(clReleaseMemObject(q_img));
+         CL_CHECK(clReleaseMemObject(b_sub_buf));
