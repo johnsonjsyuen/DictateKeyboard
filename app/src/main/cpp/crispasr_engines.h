@@ -15,6 +15,13 @@ public:
     static constexpr size_t kMaxSamples = 29 * 16000;
     virtual ~Engine() = default;
     virtual std::string decode(const float* samples, size_t count, const std::string& language) = 0;
+    virtual std::string backend_info() const { return "CPU"; }
+};
+
+/** Optional backend configuration (e.g., OpenCL hybrid encoder + on-disk kernel cache on Find N6). */
+struct EngineOptions {
+    bool prefer_opencl_hybrid = false;
+    std::string opencl_cache_dir;
 };
 
 /** Must match CrispAsrBackend.nativeId on the Kotlin side. */
@@ -29,7 +36,8 @@ enum class Backend : int {
 };
 
 /** Throws std::invalid_argument for bad input and std::runtime_error when loading fails. */
-std::unique_ptr<Engine> load_engine(Backend backend, const std::string& path, int threads);
+std::unique_ptr<Engine> load_engine(Backend backend, const std::string& path, int threads,
+                                    const EngineOptions& options = {});
 
 /** Validates count/finiteness shared by every backend. */
 void check_audio(const float* samples, size_t count);

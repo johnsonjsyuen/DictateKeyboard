@@ -1,0 +1,216 @@
+diff --git a/src/cohere_v2.cpp b/src/cohere_v2.cpp
+index b9bcd45..e8c87e4 100644
+--- a/src/cohere_v2.cpp
++++ b/src/cohere_v2.cpp
+@@ -28,6 +28,12 @@
+ #include "ggml-alloc.h"
+ #include "ggml-backend.h"
+ #include "ggml-cpu.h"
++#ifdef DICTATE_ENABLE_OPENCL
++#include "ggml-opencl.h"
++#include "opencl_dlopen_shim.h"
++extern "C" bool dictate_opencl_backend_had_error(ggml_backend_t backend);
++#endif
++#include <utility>
+ #include "ggml.h"
+ #include "gguf.h"
+ 
+@@ -116,7 +122,11 @@ struct cohere_v2_context {
+     cohere_v2_context_params params;
+     model m;
+     ggml_backend_t backend = nullptr, backend_cpu = nullptr;
++    ggml_backend_t encoder_backend = nullptr;
++    ggml_backend_sched_t encoder_sched = nullptr;
+     ggml_threadpool_t worker_pool = nullptr;
++    bool is_hybrid = false;
++    int cpu_threads = 4;
+     // CPU only, CRISPASR_COHERE_V2_CPU_BLAS=1: the encoder's F16/F32-weight matmuls go to ggml's BLAS backend
+     // (Accelerate / OpenBLAS); everything else stays on the CPU backend.
+     ggml_backend_t backend_blas = nullptr;
+@@ -257,7 +267,7 @@ void fold_batchnorm(model& m) {
+     }
+ }
+ 
+-bool load(model& m, const char* path, ggml_backend_t backend) {
++bool load(model& m, const char* path, ggml_backend_t backend, ggml_backend_t cpu_backend, bool hybrid) {
+     gguf_context* g = core_gguf::open_metadata(path);
+     if (!g)
+         return false;
+@@ -371,10 +381,43 @@ bool load(model& m, const char* path, ggml_backend_t backend) {
+     };
+     core_gguf::WeightLoad wl;
+     int n_repacked = 0;
+-    const bool loaded =
+-        core_cpu_backend::is_cpu(backend)
+-            ? core_gguf::load_weights_repack(path, backend, is_matmul_weight, nullptr, kTag, wl, &n_repacked)
+-            : core_gguf::load_weights(path, backend, kTag, wl);
++    bool loaded = false;
++    if (core_cpu_backend::is_cpu(backend)) {
++        loaded = core_gguf::load_weights_repack(path, backend, is_matmul_weight, nullptr, kTag, wl, &n_repacked);
++    } else if (hybrid) {
++        auto is_enc_gpu = [](const char* name, void*) {
++            return std::strncmp(name, "enc.", 4) == 0 && std::strcmp(name, "enc.bridge.weight") != 0;
++        };
++        const core_gguf::WeightUsagePolicy usage{[](const char* name, void*) {
++            static const char* suffixes[] = {
++                ".ff1.gate.weight", ".ff1.up.weight",   ".ff1.down.weight",    ".ff1.gate_up.weight", ".ff2.gate.weight",
++                ".ff2.up.weight",   ".ff2.down.weight", ".ff2.gate_up.weight", ".attn.q.weight",      ".attn.k.weight",
++                ".attn.v.weight",   ".attn.qkv.weight", ".attn.out.weight",    ".conv.pw1.weight",    ".conv.pw2.weight",
++                ".attn_q.weight",   ".attn_k.weight",   ".attn_v.weight",      ".attn_qkv.weight",    ".attn_o.weight",
++                ".cross_q.weight",  ".cross_k.weight",  ".cross_v.weight",     ".cross_o.weight",     ".ffn_gate.weight",
++                ".ffn_up.weight",   ".ffn_down.weight", ".ffn_gate_up.weight", "enc.bridge.weight",   "enc.pre.out.weight",
++            };
++            const size_t n = std::strlen(name);
++            for (const char* suf : suffixes) {
++                const size_t sl = std::strlen(suf);
++                if (n >= sl && std::strcmp(name + n - sl, suf) == 0)
++                    return core_gguf::WeightUsage::MatmulOnly;
++            }
++            return core_gguf::WeightUsage::General;
++        }, nullptr};
++        loaded = core_gguf::load_weights_split(path, backend, cpu_backend, is_enc_gpu, nullptr, kTag, wl, usage);
++#ifdef DICTATE_ENABLE_OPENCL
++        if (loaded && ggml_backend_is_opencl(backend)) {
++            ggml_backend_synchronize(backend);
++            if (dictate_opencl_backend_had_error(backend)) {
++                core_gguf::free_weights(wl);
++                loaded = false;
++            }
++        }
++#endif
++    } else {
++        loaded = core_gguf::load_weights(path, backend, kTag, wl);
++    }
+     if (!loaded)
+         return false;
+     m.ctx = wl.ctx;
+@@ -822,6 +865,17 @@ bool run_encoder(cohere_v2_context* c, const float* mel, int T_mel, std::vector<
+     graph_ctx r = new_graph(c);
+     ggml_cgraph* gf = build_encoder(c, r.g, T_mel, dump, ctc_logits != nullptr, T_enc);
+     ggml_free(r.g);
++    struct EncoderScope {
++        cohere_v2_context* ctx;
++        void exchange() {
++            if (ctx->is_hybrid) {
++                std::swap(ctx->backend, ctx->encoder_backend);
++                std::swap(ctx->sched, ctx->encoder_sched);
++            }
++        }
++        explicit EncoderScope(cohere_v2_context* ctx_) : ctx(ctx_) { exchange(); }
++        ~EncoderScope() { exchange(); }
++    } scope(c);
+     if (!compute(c, gf, "encoder"))
+         return false;
+     ggml_backend_tensor_set(ggml_graph_get_tensor(gf, "mel"), mel, 0, (size_t)T_mel * hp.n_mels * sizeof(float));
+@@ -831,9 +885,20 @@ bool run_encoder(cohere_v2_context* c, const float* mel, int T_mel, std::vector<
+     ggml_backend_tensor_set(ggml_graph_get_tensor(gf, "pos"), pos.data(), 0, pos.size() * sizeof(int32_t));
+     if (!run(c, gf, "encoder"))
+         return false;
++    if (!ggml_backend_is_cpu(c->backend)) {
++        ggml_backend_synchronize(c->backend);
++#ifdef DICTATE_ENABLE_OPENCL
++        if (ggml_backend_is_opencl(c->backend) && dictate_opencl_backend_had_error(c->backend))
++            return false;
++#endif
++    }
+     const size_t n = (size_t)T_enc * hp.enc_d;
+     enc.resize(n);
+     get(gf, "enc_out", enc.data(), n);
++#ifdef DICTATE_ENABLE_OPENCL
++    if (!ggml_backend_is_cpu(c->backend) && ggml_backend_is_opencl(c->backend) && dictate_opencl_backend_had_error(c->backend))
++        return false;
++#endif
+     if (ctc_logits) {
+         ctc_logits->resize((size_t)T_enc * c->m.ctc_w->ne[1]);
+         get(gf, "ctc_logits", ctc_logits->data(), ctc_logits->size());
+@@ -2307,8 +2372,26 @@ extern "C" struct cohere_v2_context* cohere_v2_init_from_file(const char* path,
+     c->params = params;
+     c->backend_cpu = core_cpu_backend::init();
+     const int threads = params.n_threads > 0 ? params.n_threads : 4;
++    c->cpu_threads = threads;
+     core_cpu_backend::set_n_threads(c->backend_cpu, threads);
+-    c->backend = params.use_gpu ? crispasr_init_gpu_backend() : nullptr;
++    c->backend = nullptr;
++#ifdef DICTATE_ENABLE_OPENCL
++    if (params.use_gpu && dictate_opencl_available()) {
++        auto reg = ggml_backend_opencl_reg();
++        if (reg && ggml_backend_reg_dev_count(reg) > 0) {
++            c->backend = ggml_backend_dev_init(ggml_backend_reg_dev_get(reg, 0), nullptr);
++            if (c->backend && ggml_backend_is_opencl(c->backend)) {
++                c->is_hybrid = true;
++            } else {
++                if (c->backend) ggml_backend_free(c->backend);
++                c->backend = nullptr;
++            }
++        }
++    }
++#else
++    if (params.use_gpu)
++        c->backend = crispasr_init_gpu_backend();
++#endif
+     if (!c->backend)
+         c->backend = c->backend_cpu;
+     c->compute_meta.resize(ggml_tensor_overhead() * kGraphNodes + ggml_graph_overhead_custom(kGraphNodes, false));
+@@ -2365,12 +2448,19 @@ extern "C" struct cohere_v2_context* cohere_v2_init_from_file(const char* path,
+         c->step_cache.width = std::max(1, std::atoi(v));
+     if (const char* v = std::getenv("CRISPASR_COHERE_V2_BATCH"); v && *v)
+         c->batch = std::max(1, std::atoi(v));
+-    if (!load(c->m, path, c->backend)) {
++    if (!load(c->m, path, c->backend, c->backend_cpu, c->is_hybrid)) {
+         fprintf(stderr, "%s: failed to load '%s'\n", kTag, path);
+         cohere_v2_free(c);
+         return nullptr;
+     }
+-    if (threads == 7 && c->backend_cpu && c->backend == c->backend_cpu) {
++    if (c->is_hybrid) {
++        c->encoder_backend = c->backend;
++        c->backend = c->backend_cpu;
++        // Hybrid CPU decoder runs faster and without 7-thread spin-barrier wakeup stalls on 4 threads.
++        c->cpu_threads = std::min(threads, 4);
++        core_cpu_backend::set_n_threads(c->backend_cpu, c->cpu_threads);
++    }
++    if (!c->is_hybrid && threads == 7 && c->backend_cpu && c->backend == c->backend_cpu) {
+         // Keep one ggml worker pool across graphs and transcriptions for the 7-thread Cohere 2 profile.
+         c->worker_pool = core_cpu_backend::threadpool_new(threads);
+         if (!c->worker_pool) {
+@@ -2414,12 +2504,16 @@ extern "C" void cohere_v2_free(struct cohere_v2_context* c) {
+         ggml_free(c->kv_ctx);
+     if (c->sched)
+         ggml_backend_sched_free(c->sched);
++    if (c->encoder_sched)
++        ggml_backend_sched_free(c->encoder_sched);
+     if (c->m.buf)
+         core_gguf::release_weight_buffer(c->m.buf);
+     if (c->m.buf_cpu)
+         core_gguf::release_weight_buffer(c->m.buf_cpu);
+     if (c->m.ctx)
+         ggml_free(c->m.ctx);
++    if (c->encoder_backend)
++        ggml_backend_free(c->encoder_backend);
+     if (c->backend_blas)
+         ggml_backend_free(c->backend_blas);
+     if (c->worker_pool) {
+@@ -2434,6 +2528,23 @@ extern "C" void cohere_v2_free(struct cohere_v2_context* c) {
+     delete c;
+ }
+ 
++extern "C" void cohere_v2_describe_backend(const struct cohere_v2_context* c, char* out, size_t cap) {
++    if (!out || cap == 0) return;
++    if (!c) { out[0] = '\0'; return; }
++    ggml_backend_t enc_be = c->encoder_backend ? c->encoder_backend : c->backend;
++    const char* enc_name = enc_be ? ggml_backend_name(enc_be) : "unknown";
++    const char* dec_name = c->backend ? ggml_backend_name(c->backend) : "unknown";
++    const char* dev_desc = "";
++    if (enc_be && !ggml_backend_is_cpu(enc_be)) {
++        auto* dev = ggml_backend_get_device(enc_be);
++        if (dev && ggml_backend_dev_description(dev)) dev_desc = ggml_backend_dev_description(dev);
++    }
++    if (*dev_desc)
++        std::snprintf(out, cap, "enc=%s(%s) dec=%s(%dt)", enc_name, dev_desc, dec_name, c->cpu_threads);
++    else
++        std::snprintf(out, cap, "enc=%s(%dt) dec=%s(%dt)", enc_name, c->cpu_threads, dec_name, c->cpu_threads);
++}
++
+ extern "C" void cohere_v2_set_beam_size(struct cohere_v2_context* c, int beam_size) {
+     c->params.beam_size = beam_size > 1 ? beam_size : 1;
+ }

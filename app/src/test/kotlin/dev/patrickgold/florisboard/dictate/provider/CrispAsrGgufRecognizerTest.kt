@@ -34,6 +34,72 @@ class CrispAsrGgufRecognizerTest {
     }
 
     @Test
+    fun `OpenCL hybrid is gated strictly to full Cohere 2 on OPPO Find N6`() {
+        val full = LocalModelCatalog.COHERE_TRANSCRIBE_2.id
+        for (device in listOf("CPH2765", "PLP110", "OPPO Find N6", "cph2765")) {
+            assertTrue(LocalTranscriptionProvider.shouldUseOpenClHybrid(full, "OPPO", device))
+            assertTrue(LocalTranscriptionProvider.shouldUseOpenClHybrid(full, "oppo", device))
+        }
+        assertFalse(LocalTranscriptionProvider.shouldUseOpenClHybrid(full, "OPPO", "CPH2671"))
+        assertFalse(LocalTranscriptionProvider.shouldUseOpenClHybrid(full, "Another", "CPH2765"))
+        assertFalse(LocalTranscriptionProvider.shouldUseOpenClHybrid(full, null, null))
+        assertFalse(LocalTranscriptionProvider.shouldUseOpenClHybrid(LocalModelCatalog.COHERE_TRANSCRIBE_2_NANO.id, "OPPO", "CPH2765"))
+        assertFalse(LocalTranscriptionProvider.shouldUseOpenClHybrid("cohere-transcribe-03-2026", "OPPO", "CPH2765"))
+    }
+
+    @Test
+    fun `OpenCL cache dir resolves under provided cache root or sibling app cache`() {
+        val modelDir = File("/data/user/0/net.devemperor.dictate.debug/files/dictate-models/cohere-transcribe-2.0")
+        assertEquals(
+            File("/tmp/app-cache/cohere-opencl-cache"),
+            LocalTranscriptionProvider.resolveOpenClCacheDir(modelDir, File("/tmp/app-cache")),
+        )
+        assertEquals(
+            File("/data/user/0/net.devemperor.dictate.debug/cache/cohere-opencl-cache"),
+            LocalTranscriptionProvider.resolveOpenClCacheDir(modelDir, null),
+        )
+    }
+
+    @Test
+    fun `OpenCL hybrid options and backendInfo forward cleanly to engine`() {
+        var sawHybrid = false
+        var sawCacheDir: String? = null
+        val engine = object : CrispAsrEngine {
+            override fun load(path: String, backend: Int, threads: Int): Long = error("unexpected cpu-only load")
+            override fun load(
+                path: String,
+                backend: Int,
+                threads: Int,
+                preferOpenClHybrid: Boolean,
+                openClCacheDir: String?,
+            ): Long {
+                sawHybrid = preferOpenClHybrid
+                sawCacheDir = openClCacheDir
+                return 9L
+            }
+            override fun decode(handle: Long, samples: FloatArray, language: String): ByteArray =
+                "ok".toByteArray(Charsets.UTF_8)
+            override fun backendInfo(handle: Long): String = "enc=OpenCL(Adreno) dec=CPU(4t)"
+            override fun free(handle: Long) {}
+        }
+        val rec = CrispAsrGgufRecognizer(
+            File("model.gguf"),
+            CrispAsrBackend.COHERE_V2,
+            7,
+            engine,
+            preferOpenClHybrid = true,
+            openClCacheDir = File("/tmp/ocl-cache"),
+        )
+        try {
+            assertTrue(sawHybrid)
+            assertEquals("/tmp/ocl-cache", sawCacheDir)
+            assertEquals("enc=OpenCL(Adreno) dec=CPU(4t)", rec.backendInfo())
+        } finally {
+            rec.release()
+        }
+    }
+
+    @Test
     fun `other handsets and model variants keep the existing thread count`() {
         val full = LocalModelCatalog.COHERE_TRANSCRIBE_2.id
         fun threads(id: String, make: String?, model: String?) =

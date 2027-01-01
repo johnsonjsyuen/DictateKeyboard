@@ -20,15 +20,23 @@ enum class CrispAsrBackend(val nativeId: Int, val label: String) {
 /** Native boundary kept injectable so handle ownership and UTF-8 can be tested without Android. */
 internal interface CrispAsrEngine {
     fun load(path: String, backend: Int, threads: Int): Long
+    fun load(
+        path: String,
+        backend: Int,
+        threads: Int,
+        preferOpenClHybrid: Boolean,
+        openClCacheDir: String?,
+    ): Long = load(path, backend, threads)
     fun decode(handle: Long, samples: FloatArray, language: String): ByteArray
+    fun backendInfo(handle: Long): String = "CPU"
     fun free(handle: Long)
 }
 
 internal object CrispAsrNative {
     /**
      * Two builds of the same runtime ship in the APK (tools/build-qwen-native.sh): one for any arm64
-     * CPU, and one compiled for ARMv8.2 dot-product + fp16, which runs ggml's quantised matmuls
-     * several times faster but would crash with SIGILL on older cores. The kernel's own feature list
+     * CPU, and one compiled for ARMv8.2 dot-product + fp16 (which also includes the lazy dlopen
+     * Adreno OpenCL hybrid encoder with zero DT_NEEDED libOpenCL.so). The kernel's own feature list
      * decides which is loaded, before either is touched.
      */
     val library: String = run {
@@ -45,7 +53,17 @@ internal object CrispAsrNative {
     }
 
     @JvmStatic external fun load(path: String, backend: Int, threads: Int): Long
+    @JvmStatic external fun loadWithOptions(
+        path: String,
+        backend: Int,
+        threads: Int,
+        preferOpenClHybrid: Boolean,
+        openClCacheDir: String?,
+    ): Long
     @JvmStatic external fun decode(handle: Long, samples: FloatArray, language: String): ByteArray
+    @JvmStatic external fun backendInfo(handle: Long): String
+    @JvmStatic external fun openClDlopenAttempts(): Int
+    @JvmStatic external fun setOpenClFaultStage(stage: String?)
     @JvmStatic external fun free(handle: Long)
 }
 
@@ -70,8 +88,16 @@ internal object CpuFeatures {
 
 private object JniCrispAsrEngine : CrispAsrEngine {
     override fun load(path: String, backend: Int, threads: Int) = CrispAsrNative.load(path, backend, threads)
+    override fun load(
+        path: String,
+        backend: Int,
+        threads: Int,
+        preferOpenClHybrid: Boolean,
+        openClCacheDir: String?,
+    ) = CrispAsrNative.loadWithOptions(path, backend, threads, preferOpenClHybrid, openClCacheDir)
     override fun decode(handle: Long, samples: FloatArray, language: String) =
         CrispAsrNative.decode(handle, samples, language)
+    override fun backendInfo(handle: Long) = CrispAsrNative.backendInfo(handle)
     override fun free(handle: Long) = CrispAsrNative.free(handle)
 }
 
@@ -86,12 +112,27 @@ internal class CrispAsrGgufRecognizer(
     val backend: CrispAsrBackend,
     threads: Int,
     private val engine: CrispAsrEngine = JniCrispAsrEngine,
+    preferOpenClHybrid: Boolean = false,
+    openClCacheDir: File? = null,
 ) : LocalBatchRecognizer {
     @Volatile
     var language: String = ""
 
-    private var handle = engine.load(modelFile.absolutePath, backend.nativeId, threads.coerceIn(1, 8)).also {
-        check(it != 0L) { "Could not load ${backend.label} model" }
+    private var handle = run {
+        val clamped = threads.coerceIn(1, 8)
+        val loaded = if (preferOpenClHybrid) {
+            engine.load(modelFile.absolutePath, backend.nativeId, clamped, true, openClCacheDir?.absolutePath)
+        } else {
+            engine.load(modelFile.absolutePath, backend.nativeId, clamped)
+        }
+        check(loaded != 0L) { "Could not load ${backend.label} model" }
+        loaded
+    }
+
+    @Synchronized
+    fun backendInfo(): String {
+        check(handle != 0L) { "${backend.label} model has been released" }
+        return engine.backendInfo(handle)
     }
 
     @Synchronized
