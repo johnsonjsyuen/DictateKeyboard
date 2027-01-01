@@ -14,15 +14,13 @@ import kotlinx.coroutines.runBlocking
 
 class CrispAsrGgufRecognizerTest {
     @Test
-    fun `Find N6 uses seven threads for full Cohere 2 and reuses one model across dictations`() {
-        val spec = LocalModelCatalog.COHERE_TRANSCRIBE_2
-        for (device in listOf("CPH2765", "PLP110", "OPPO Find N6")) {
-            val threads = LocalTranscriptionProvider.defaultThreads(spec.id, "OPPO", device)
+    fun `the selected CPU count reaches full and Nano Cohere and reuses a loaded model`() {
+        for (threads in listOf(1, 2, 4, 6, 7, 8)) {
             val engine = Engine()
             val recognizer = CrispAsrGgufRecognizer(File("model.gguf"), CrispAsrBackend.COHERE_V2, threads, engine)
             try {
                 repeat(2) { recognizer.decode(floatArrayOf(0.1f)) }
-                assertEquals(7, engine.threads)
+                assertEquals(threads, engine.threads)
                 assertEquals(CrispAsrBackend.COHERE_V2.nativeId, engine.backend)
                 assertEquals(1, engine.loaded)
                 assertEquals(2, engine.decoded)
@@ -31,33 +29,6 @@ class CrispAsrGgufRecognizerTest {
             }
             assertEquals(1, engine.freed)
         }
-    }
-
-    @Test
-    fun `OpenCL hybrid is gated strictly to full Cohere 2 on OPPO Find N6`() {
-        val full = LocalModelCatalog.COHERE_TRANSCRIBE_2.id
-        for (device in listOf("CPH2765", "PLP110", "OPPO Find N6", "cph2765")) {
-            assertTrue(LocalTranscriptionProvider.shouldUseOpenClHybrid(full, "OPPO", device))
-            assertTrue(LocalTranscriptionProvider.shouldUseOpenClHybrid(full, "oppo", device))
-        }
-        assertFalse(LocalTranscriptionProvider.shouldUseOpenClHybrid(full, "OPPO", "CPH2671"))
-        assertFalse(LocalTranscriptionProvider.shouldUseOpenClHybrid(full, "Another", "CPH2765"))
-        assertFalse(LocalTranscriptionProvider.shouldUseOpenClHybrid(full, null, null))
-        assertFalse(LocalTranscriptionProvider.shouldUseOpenClHybrid(LocalModelCatalog.COHERE_TRANSCRIBE_2_NANO.id, "OPPO", "CPH2765"))
-        assertFalse(LocalTranscriptionProvider.shouldUseOpenClHybrid("cohere-transcribe-03-2026", "OPPO", "CPH2765"))
-    }
-
-    @Test
-    fun `OpenCL cache dir resolves under provided cache root or sibling app cache`() {
-        val modelDir = File("/data/user/0/net.devemperor.dictate.debug/files/dictate-models/cohere-transcribe-2.0")
-        assertEquals(
-            File("/tmp/app-cache/cohere-opencl-cache"),
-            LocalTranscriptionProvider.resolveOpenClCacheDir(modelDir, File("/tmp/app-cache")),
-        )
-        assertEquals(
-            File("/data/user/0/net.devemperor.dictate.debug/cache/cohere-opencl-cache"),
-            LocalTranscriptionProvider.resolveOpenClCacheDir(modelDir, null),
-        )
     }
 
     @Test
@@ -97,20 +68,6 @@ class CrispAsrGgufRecognizerTest {
         } finally {
             rec.release()
         }
-    }
-
-    @Test
-    fun `other handsets and model variants keep the existing thread count`() {
-        val full = LocalModelCatalog.COHERE_TRANSCRIBE_2.id
-        fun threads(id: String, make: String?, model: String?) =
-            LocalTranscriptionProvider.defaultThreads(id, make, model)
-        assertEquals(7, threads(full, "oppo", "cph2765"))
-        assertEquals(2, threads(full, "OPPO", "CPH2671"))
-        assertEquals(2, threads(full, "Another", "CPH2765"))
-        assertEquals(2, threads(full, null, null))
-        assertEquals(2, threads(LocalModelCatalog.COHERE_TRANSCRIBE_2_NANO.id, "OPPO", "CPH2765"))
-        assertEquals(2, threads("cohere-transcribe-03-2026", "OPPO", "CPH2765"))
-        assertEquals(2, threads("other", "OPPO", "CPH2765"))
     }
 
     private class Engine : CrispAsrEngine {

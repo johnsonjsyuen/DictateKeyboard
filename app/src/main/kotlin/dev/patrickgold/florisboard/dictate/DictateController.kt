@@ -65,6 +65,7 @@ import dev.patrickgold.florisboard.dictate.provider.LocalModelCatalog
 import dev.patrickgold.florisboard.dictate.provider.LocalModelManager
 import dev.patrickgold.florisboard.dictate.provider.LocalRealtimeSession
 import dev.patrickgold.florisboard.dictate.provider.LocalTranscriptionProvider
+import dev.patrickgold.florisboard.dictate.provider.OfflineOptimization
 import dev.patrickgold.florisboard.dictate.provider.OpenAiCompatibleClient
 import dev.patrickgold.florisboard.dictate.provider.RealtimeApi
 import dev.patrickgold.florisboard.dictate.provider.RealtimeCallbacks
@@ -502,9 +503,8 @@ object DictateController {
      */
     private var outputTarget = OutputTarget.IME
 
-    // Haptic feedback (#166) fires on dictation state transitions. Started lazily on the first dictation
-    // (so we have an application context for the vibrator), then it observes for the whole process life.
-    private var hapticObserverStarted = false
+    // Observe state for haptics (#166) and offline optimization from the first dictation onward.
+    private var stateObserverStarted = false
 
     /**
      * Whether the tap that drove this transition has already produced a buzz of its own — the floating
@@ -517,9 +517,16 @@ object DictateController {
         OutputTarget.RECOGNITION_SERVICE -> false
     }
 
-    private fun ensureHapticObserver(context: Context) {
-        if (hapticObserverStarted) return
-        hapticObserverStarted = true
+    internal fun blocksCalibration(state: UiState, starting: Boolean): Boolean =
+        starting || state is UiState.Recording || state is UiState.Transcribing || state is UiState.Rewording
+
+    private fun refreshCalibrationGate() {
+        OfflineOptimization.setRecording(blocksCalibration(_state.value, startJob?.isCompleted == false))
+    }
+
+    private fun ensureStateObserver(context: Context) {
+        if (stateObserverStarted) return
+        stateObserverStarted = true
         val appContext = context.applicationContext
         // Capture the current state synchronously (the caller is about to change it): the launched
         // collector otherwise reads _state.value only after the change and would miss the first transition.
@@ -527,6 +534,7 @@ object DictateController {
         scope.launch {
             var prev: UiState = initial
             _state.collect { new ->
+                refreshCalibrationGate()
                 when {
                     // Record started/stopped — but only when the press that did it did not already
                     // buzz. The floating button buzzes on its own tap; on the keyboard the mic is an
@@ -1518,7 +1526,7 @@ object DictateController {
         val appContext = context.applicationContext
         // Before the credential check, not after: a missing key on the very first dictation is an error
         // a screen reader has to speak (#159), and the observer only hears what happens once it runs.
-        ensureHapticObserver(appContext)
+        ensureStateObserver(appContext)
         if (refuseIfNoCredential(context)) return
         // Measured from here to the recorder running and to its first frame (#447): whatever is said
         // before that frame is not in the recording at all.
@@ -1535,6 +1543,8 @@ object DictateController {
         // will follow.
         warmUp(transcriptionAccount())
         if (rewordingWillFollow()) warmUpRewordingServer()
+        // Audio focus and Bluetooth setup can suspend before the UI changes to Recording.
+        OfflineOptimization.setRecording(true)
         startJob = scope.launch {
             try {
                 // Correct any stale active language (e.g. leftover "detect" after auto-detect was
@@ -1623,6 +1633,8 @@ object DictateController {
                 endRecognitionWithout("recordingFailed")
             }
         }
+        // A cancelled start may never enter the launch body or emit any state change.
+        startJob?.invokeOnCompletion { refreshCalibrationGate() }
     }
 
     /**
@@ -1917,7 +1929,7 @@ object DictateController {
             return
         }
 
-        ensureHapticObserver(appContext)
+        ensureStateObserver(appContext)
         val localEngine = preset.transcriptionApi == TranscriptionApi.LOCAL_ONDEVICE
         setTranscribing(onDevice = localEngine)
         // What a held button can still rescue (#270): the recording this request is carrying, for as long
