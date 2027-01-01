@@ -55,3 +55,26 @@
          backend_ctx->enqueue_ndrange_kernel(kernel, 3, global_work_size, local_work_size, dst);
          if (q_img) CL_CHECK(clReleaseMemObject(q_img));
          CL_CHECK(clReleaseMemObject(b_sub_buf));
+@@ -30317,6 +30337,11 @@
+ 
+         size_t local_work_size_t[2]  = {1, 16};
+         size_t global_work_size_t[2] = {(size_t)width_B, (size_t)padded_height_B};
++        // These independent tiles need no subgroup communication.
++        if (!backend_ctx->non_uniform_workgroups && global_work_size_t[1] % local_work_size_t[1]) {
++            local_work_size_t[0] = (global_work_size_t[0] % 64 == 0) ? 64 : 1;
++            local_work_size_t[1] = 1;
++        }
+         backend_ctx->enqueue_ndrange_kernel(kernel, 2, global_work_size_t, local_work_size_t, dst);
+ 
+         // dp4a (int8) dense q5_K prefill GEMM
+@@ -30401,6 +30426,10 @@
+         size_t global_work_size[3] = {(size_t)CEIL_DIV(ne1, 8), (size_t)CEIL_DIV(ne01, 4), 1};
+         size_t local_work_size[3]  = {1, 128, 1};
+ 
++        // Only the independent four-row kernel. Keep the shared reduction layouts intact.
++        if (!backend_ctx->non_uniform_workgroups && kernel == backend_ctx->kernel_gemm_noshuffle_q5_k_f32) {
++            while (global_work_size[1] % local_work_size[1]) local_work_size[1] /= 2;
++        }
+         backend_ctx->enqueue_ndrange_kernel(kernel, 3, global_work_size, local_work_size, dst);
+ 
+         CL_CHECK(clReleaseMemObject(b_sub_buf));

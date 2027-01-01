@@ -59,7 +59,7 @@ installation. After that, transcription runs without a network connection.
 | Model | Download | Languages | Notes |
 |---|---|---|---|
 | Cohere Transcribe 2 Nano (Q4_K) | ~284 MB | 14 incl. en | Verbatim text with automatic or manual language selection. ARM64. |
-| Cohere Transcribe 2 (Q4_K) | ~1.25 GB | 14 incl. en | Full-size alternative to Nano. ARM64. |
+| Cohere Transcribe 2 (Q5_K) | ~1.52 GB | 14 incl. en | Full-size alternative to Nano. ARM64. |
 | Granite Speech 4.1 2B (IBM) | ~2.27 GB | en, fr, de, es, pt, ja | Punctuated output. ARM64. |
 | Granite Speech 5.0 2B (IBM, Q4_K) | ~4.08 GB | en, fr, de, es, pt, ja | Punctuated output. ARM64; substantial RAM and storage needed. |
 | Cohere Transcribe | ~1.51 GB | 14 | Open ASR avg 5.42. Cannot detect the language: set your input language, or it assumes English. ARM64. |

@@ -4,7 +4,7 @@
 Never modifies the pinned CrispASR/ggml checkout. Copies ggml into the build directory,
 removes automatic OpenCL registration from ggml-backend-reg.cpp (so CPU-only model loads
 never touch dlopen/libOpenCL.so), applies the three Adreno mobile patches, and trims/hardens
-ggml-opencl for Cohere Transcribe 2 Q4_K.
+ggml-opencl for Cohere Transcribe 2 Q5_K.
 """
 import os
 import shutil

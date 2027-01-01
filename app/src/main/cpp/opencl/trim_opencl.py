@@ -1,9 +1,9 @@
 #!/usr/bin/env python3
-"""Trim & harden ggml-opencl in a generated build directory for Cohere Transcribe 2 Q4_K.
+"""Trim & harden ggml-opencl in a generated build directory for Cohere Transcribe 2 Q5_K.
 
 Leaves the pinned CrispASR/ggml checkout untouched.
-1. Trims CMakeLists.txt, cvt.cl, and load_cl_kernels() to the 30 Cohere Q4_K + safety-net programs.
-2. Pipelines Q4_K weight uploads on the in-order command queue (per-context accounting, zero global static state).
+1. Trims CMakeLists.txt, cvt.cl, and load_cl_kernels() to the 30 Cohere Q5_K + safety-net programs.
+2. Pipelines Q5_K weight uploads on the in-order command queue (per-context accounting, zero global static state).
 3. Removes 377 MiB of unused upfront Adreno scratch preallocations, allocates on demand, releases all
    scratch buffers when ref_count reaches 0, and frees the ggml_backend wrapper on unload.
 4. Converts fatal CL_CHECK / exit(1) / GGML_ABORT OpenCL errors into recoverable C++ exceptions caught
@@ -14,12 +14,12 @@ import sys
 from pathlib import Path
 
 KEEP_KERNELS = {
-    # Directly traced during Cohere Transcribe 2 Q4_K weight load + 0.9s..28s encoder execution:
+    # Directly traced during Cohere Transcribe 2 Q5_K weight load + 0.9s..28s encoder execution:
     "add",
     "conv2_dw",
     "cvt",
     "cpy",
-    "gemm_noshuffle_q4_k_f32",
+    "gemm_noshuffle_q5_k_f32",
     "im2col_f32",
     "mul",
     "mul_mv_f32_f32",
@@ -34,10 +34,10 @@ KEEP_KERNELS = {
     "transpose",
     # Safety-net kernels for edge lengths (e.g., T_enc=1 GEMV), non-Adreno fallback, and other
     # ops referenced in cohere_v2.cpp encoder:
-    "gemv_noshuffle_q4_k_f32",
-    "mul_mv_q4_k_f32",
-    "mul_mv_q4_k_f32_flat",
-    "mul_mm_q4_k_f32_l4_lm",
+    "gemv_noshuffle_q5_k_f32",
+    "mul_mv_q5_k_f32",
+    "mul_mv_q5_k_f32_flat",
+    "mul_mm_q5_k_f32_l4_lm",
     "gelu",
     "glu",
     "norm",
@@ -73,7 +73,7 @@ def trim_cmake(cmake_path: Path) -> None:
 
 
 def trim_cvt_cl(cvt_path: Path) -> None:
-    """Keep only Q4_K (and Q8_0) block conversion/restore kernels in cvt.cl."""
+    """Keep only Q5_K (and Q8_0) block conversion/restore kernels in cvt.cl."""
     s = cvt_path.read_text()
     first_k = re.search(r"^kernel void kernel_", s, re.M)
     if not first_k:
@@ -86,10 +86,10 @@ def trim_cvt_cl(cvt_path: Path) -> None:
     starts = [m.start() for m in re.finditer(r"^kernel void kernel_[A-Za-z0-9_]+\s*\(", rest, re.M)]
     starts.append(len(rest))
     keep_cvt_names = {
-        "kernel_convert_block_q4_K",
-        "kernel_restore_block_q4_K",
-        "kernel_convert_block_q4_K_noshuffle",
-        "kernel_restore_block_q4_K_noshuffle",
+        "kernel_convert_block_q5_K",
+        "kernel_restore_block_q5_K",
+        "kernel_convert_block_q5_K_noshuffle",
+        "kernel_restore_block_q5_K_noshuffle",
         "kernel_convert_block_q8_0",
         "kernel_restore_block_q8_0",
     }
@@ -168,7 +168,10 @@ def trim_ggml_opencl_cpp(ocl_path: Path, profile_compile: bool = False) -> None:
     if end is None:
         raise RuntimeError("Could not find end of load_cl_kernels()")
 
-    adreno_only_kernels = {"gemm_noshuffle_q4_k_f32", "gemv_noshuffle_q4_k_f32"}
+    adreno_only_kernels = {
+        "gemm_noshuffle_q5_k_f32",
+        "gemv_noshuffle_q5_k_f32",
+    }
     header_lines = []
     kept_blocks = []
     depth = 1
@@ -194,10 +197,10 @@ def trim_ggml_opencl_cpp(ocl_path: Path, profile_compile: bool = False) -> None:
             if incs and any(inc in KEEP_KERNELS for inc in incs):
                 if "cvt" in incs:
                     keep_cvt_names = (
-                        '"kernel_convert_block_q4_K"',
-                        '"kernel_restore_block_q4_K"',
-                        '"kernel_convert_block_q4_K_noshuffle"',
-                        '"kernel_restore_block_q4_K_noshuffle"',
+                        '"kernel_convert_block_q5_K"',
+                        '"kernel_restore_block_q5_K"',
+                        '"kernel_convert_block_q5_K_noshuffle"',
+                        '"kernel_restore_block_q5_K_noshuffle"',
                         '"kernel_convert_block_q8_0"',
                         '"kernel_restore_block_q8_0"',
                     )
@@ -367,7 +370,7 @@ def trim_ggml_opencl_cpp(ocl_path: Path, profile_compile: bool = False) -> None:
     ggml_cl_buffer prealloc_scales_trans;
     ggml_cl_buffer prealloc_act_trans;
     ggml_cl_buffer transpose_scratch;
-    size_t q4k_queued_bytes = 0;
+    size_t quant_queued_bytes = 0;
     bool had_error = false;""",
         "ctx_extra_fields",
     )
@@ -399,7 +402,7 @@ def trim_ggml_opencl_cpp(ocl_path: Path, profile_compile: bool = False) -> None:
         if (queue) {
             clFinish(queue);
         }
-        q4k_queued_bytes = 0;
+        quant_queued_bytes = 0;
 
         if (ref_count > 0) {
             ref_count--;
@@ -492,39 +495,79 @@ static void ggml_backend_opencl_free(ggml_backend_t backend) {
         "free_delete_backend",
     )
 
-    # 10. Pipeline Q4_K weight uploads using per-context accounting + RAII temp buffer + recoverable allocation check
+    # 10. Pipeline Q5_K weight uploads using per-context accounting + RAII temp buffer + recoverable allocation check
     text = replace_once(
         text,
         '        cl_mem data_device = ggml_cl_create_temp_upload_buffer(context, queue, ggml_nbytes(tensor), data, tensor->name);\n'
-        '        GGML_ASSERT(data_device != NULL && "q4_K set_tensor: temp upload buffer alloc failed");',
+        '        GGML_ASSERT(data_device != NULL && "q5_K set_tensor: temp upload buffer alloc failed");',
         '        cl_mem data_device = ggml_cl_create_temp_upload_buffer(context, queue, ggml_nbytes(tensor), data, tensor->name);\n'
         '        if (data_device == NULL) {\n'
-        '            throw ggml_cl_error("q4_K set_tensor: temp upload buffer alloc failed", CL_MEM_OBJECT_ALLOCATION_FAILURE);\n'
+        '            throw ggml_cl_error("q5_K set_tensor: temp upload buffer alloc failed", CL_MEM_OBJECT_ALLOCATION_FAILURE);\n'
         '        }\n'
         '        struct ScopedClMem { cl_mem m = nullptr; ~ScopedClMem() { if (m) CL_RELEASE_NOEXCEPT(clReleaseMemObject(m)); } } data_device_guard{data_device};',
-        "q4k_temp_buf_throw",
+        "q5k_temp_buf_throw",
     )
 
-    q4k_upload_anchor = """        cl_event evt;
+    q5k_moe_anchor = """            cl_kernel kernel = backend_ctx->kernel_convert_block_q5_k_trans4_ns;
+
+            int ne00 = tensor->ne[0];
+            int ne01 = tensor->ne[1];
+            int ne02 = tensor->ne[2];
+
+            cl_uchar mask_0F = 0x0F;
+            cl_uchar mask_F0 = 0xF0;
+            CL_CHECK(clSetKernelArg(kernel, 0, sizeof(cl_mem), &data_device));
+            CL_CHECK(clSetKernelArg(kernel, 1, sizeof(cl_mem), &extra->q));
+            CL_CHECK(clSetKernelArg(kernel, 2, sizeof(cl_mem), &extra->qh));
+            CL_CHECK(clSetKernelArg(kernel, 3, sizeof(cl_mem), &extra->d));
+            CL_CHECK(clSetKernelArg(kernel, 4, sizeof(cl_mem), &extra->dm));
+            CL_CHECK(clSetKernelArg(kernel, 5, sizeof(cl_mem), &extra->s));
+            CL_CHECK(clSetKernelArg(kernel, 6, sizeof(int), &ne00));
+            CL_CHECK(clSetKernelArg(kernel, 7, sizeof(int), &ne01));
+            CL_CHECK(clSetKernelArg(kernel, 8, sizeof(cl_uchar), &mask_0F));
+            CL_CHECK(clSetKernelArg(kernel, 9, sizeof(cl_uchar), &mask_F0));
+
+            size_t global_work_size[] = {static_cast<size_t>(((ne01 + 63) / 64) * 64), static_cast<size_t>(ne00 / 256), static_cast<size_t>(ne02)};
+            size_t local_work_size[] = {64, 1, 1};
+
+            cl_event evt;
+            CL_CHECK(clEnqueueNDRangeKernel(queue, kernel, 3, NULL, global_work_size, local_work_size, 0, NULL, &evt));
+            CL_CHECK(clWaitForEvents(1, &evt));
+            CL_CHECK(clReleaseMemObject(data_device));"""
+    q5k_moe_new = q5k_moe_anchor.replace(
+        "            CL_CHECK(clReleaseMemObject(data_device));",
+        "            CL_RELEASE_NOEXCEPT(clReleaseMemObject(data_device));\n"
+        "            data_device_guard.m = nullptr;",
+    )
+    text = replace_once(text, q5k_moe_anchor, q5k_moe_new, "q5k_moe_release_guard")
+
+    q5k_upload_anchor = """        cl_event evt;
         CL_CHECK(clEnqueueNDRangeKernel(queue, kernel, 3, NULL, global_work_size, local_work_size, 0, NULL, &evt));
         CL_CHECK(clWaitForEvents(1, &evt));
         CL_CHECK(clReleaseMemObject(data_device));
 
-        tensor->extra  = extra;
+        extra->size_q  = size_q;
+        extra->size_qh = size_qh;
+        extra->size_s  = size_s;
+        extra->size_d  = size_d;
+        extra->size_dm = size_dm;
+
+        tensor->extra = extra;
 #ifdef GGML_OPENCL_USE_ADRENO_KERNELS
-        if (use_adreno_kernels(backend_ctx, tensor) && !use_flat_gemv_for_large_m_q4_K(backend_ctx, tensor)) {
+        if (enable_adreno_trans_weight_q5_K(backend_ctx, tensor)) {
 
             int M = tensor->ne[1];
             int K = tensor->ne[0];
 
             GGML_ASSERT(K % 32 == 0);
 
-            if (use_q4_k_bin_kernels(backend_ctx, tensor)) {
+            if (use_q5_k_bin_kernels(backend_ctx, tensor)) {
                 cl_int err;
                 cl_image_format wimg_fmt;
                 cl_image_desc   wimg_desc;
 
-                // transpose quants as 32-bit words (M-first)
+                // transpose q as 32-bit words (M-first); qh/d/dm stay in their existing layout
+                // (both new ILA kernels read qh via the existing [K/8][M] uchar plane directly).
                 GGML_ASSERT(M % 64 == 0);
                 transpose_2d_as_32b(backend_ctx, extra->q, extra->q, size_q, K/8, M);
 
@@ -534,36 +577,44 @@ static void ggml_backend_opencl_free(ggml_backend_t backend) {
                 wimg_desc.image_width = (size_t)M * K / 8;
                 wimg_desc.buffer      = extra->q;
                 CL_CHECK((extra->q_img = clCreateImage(context, CL_MEM_READ_ONLY, &wimg_fmt, &wimg_desc, NULL, &err), err));
+
+                // Transpose s as uchar
+                transpose_2d_as_8b(backend_ctx, extra->s, extra->s, size_s, K/256*12, M, true, true);
             } else {
                 // Transpose q as ushort
                 transpose_2d_as_16b(backend_ctx, extra->q, extra->q, size_q, K/4, M);
             }
-            transpose_2d_as_16b(backend_ctx, extra->d, extra->d, size_d, K/256, M);
+            transpose_2d_as_8b (backend_ctx, extra->qh, extra->qh, size_qh, K/8,   M);
+            transpose_2d_as_16b(backend_ctx, extra->d,  extra->d,  size_d,  K/256, M);
             transpose_2d_as_16b(backend_ctx, extra->dm, extra->dm, size_dm, K/256, M);
-
-            // Transpose s as uchar
-            transpose_2d_as_8b(backend_ctx, extra->s, extra->s, size_s, K/256*12, M, true, true);
         }
 #endif // GGML_OPENCL_USE_ADRENO_KERNELS"""
-    q4k_upload_new = """        CL_CHECK(clEnqueueNDRangeKernel(queue, kernel, 3, NULL, global_work_size, local_work_size, 0, NULL, NULL));
+    q5k_upload_new = """        CL_CHECK(clEnqueueNDRangeKernel(queue, kernel, 3, NULL, global_work_size, local_work_size, 0, NULL, NULL));
         CL_RELEASE_NOEXCEPT(clReleaseMemObject(data_device));
         data_device_guard.m = nullptr;
 
-        tensor->extra  = extra;
+        extra->size_q  = size_q;
+        extra->size_qh = size_qh;
+        extra->size_s  = size_s;
+        extra->size_d  = size_d;
+        extra->size_dm = size_dm;
+
+        tensor->extra = extra;
 #ifdef GGML_OPENCL_USE_ADRENO_KERNELS
-        if (use_adreno_kernels(backend_ctx, tensor) && !use_flat_gemv_for_large_m_q4_K(backend_ctx, tensor)) {
+        if (enable_adreno_trans_weight_q5_K(backend_ctx, tensor)) {
 
             int M = tensor->ne[1];
             int K = tensor->ne[0];
 
             GGML_ASSERT(K % 32 == 0);
 
-            if (use_q4_k_bin_kernels(backend_ctx, tensor)) {
+            if (use_q5_k_bin_kernels(backend_ctx, tensor)) {
                 cl_int err;
                 cl_image_format wimg_fmt;
                 cl_image_desc   wimg_desc;
 
-                // transpose quants as 32-bit words (M-first)
+                // transpose q as 32-bit words (M-first); qh/d/dm stay in their existing layout
+                // (both new ILA kernels read qh via the existing [K/8][M] uchar plane directly).
                 GGML_ASSERT(M % 64 == 0);
                 transpose_2d_as_32b(backend_ctx, extra->q, extra->q, size_q, K/8, M, false);
 
@@ -573,23 +624,24 @@ static void ggml_backend_opencl_free(ggml_backend_t backend) {
                 wimg_desc.image_width = (size_t)M * K / 8;
                 wimg_desc.buffer      = extra->q;
                 CL_CHECK((extra->q_img = clCreateImage(context, CL_MEM_READ_ONLY, &wimg_fmt, &wimg_desc, NULL, &err), err));
+
+                // Transpose s as uchar
+                transpose_2d_as_8b(backend_ctx, extra->s, extra->s, size_s, K/256*12, M, false, true);
             } else {
                 // Transpose q as ushort
                 transpose_2d_as_16b(backend_ctx, extra->q, extra->q, size_q, K/4, M, false);
             }
-            transpose_2d_as_16b(backend_ctx, extra->d, extra->d, size_d, K/256, M, false);
+            transpose_2d_as_8b (backend_ctx, extra->qh, extra->qh, size_qh, K/8,   M, false);
+            transpose_2d_as_16b(backend_ctx, extra->d,  extra->d,  size_d,  K/256, M, false);
             transpose_2d_as_16b(backend_ctx, extra->dm, extra->dm, size_dm, K/256, M, false);
-
-            // Transpose s as uchar
-            transpose_2d_as_8b(backend_ctx, extra->s, extra->s, size_s, K/256*12, M, false, true);
         }
 #endif // GGML_OPENCL_USE_ADRENO_KERNELS
-        backend_ctx->q4k_queued_bytes += ggml_nbytes(tensor);
-        if (backend_ctx->q4k_queued_bytes >= 32u * 1024u * 1024u) {
+        backend_ctx->quant_queued_bytes += ggml_nbytes(tensor);
+        if (backend_ctx->quant_queued_bytes >= 32u * 1024u * 1024u) {
             CL_CHECK(clFinish(queue));
-            backend_ctx->q4k_queued_bytes = 0;
+            backend_ctx->quant_queued_bytes = 0;
         }"""
-    text = replace_once(text, q4k_upload_anchor, q4k_upload_new, "q4k_upload_pipeline")
+    text = replace_once(text, q5k_upload_anchor, q5k_upload_new, "q5k_upload_pipeline")
 
     text = replace_once(
         text,
@@ -683,7 +735,7 @@ static void ggml_backend_opencl_free(ggml_backend_t backend) {
     text = replace_once(
         text,
         "    // Getting a new reference to the backend, increase ref_count\n    backend_ctx->ref_count++;",
-        "    backend_ctx->had_error = false;\n    backend_ctx->q4k_queued_bytes = 0;\n    // Getting a new reference to the backend, increase ref_count\n    backend_ctx->ref_count++;",
+        "    backend_ctx->had_error = false;\n    backend_ctx->quant_queued_bytes = 0;\n    // Getting a new reference to the backend, increase ref_count\n    backend_ctx->ref_count++;",
         "reset_had_error_on_init",
     )
     text = wrap_function_body(
