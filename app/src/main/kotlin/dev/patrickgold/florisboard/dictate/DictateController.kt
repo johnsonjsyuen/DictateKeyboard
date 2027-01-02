@@ -374,6 +374,8 @@ object DictateController {
     private var stashJob: Job? = null
     private val stashDestLock = Any()
     private var stashDestOwnerGen: Int? = null
+    @Volatile
+    private var stashPublishingGen: Int? = null
     private var segmentStashingGeneration: Int? = null
     private val segmentFailedIndices = HashSet<Int>()
     private val segmentMutex = Mutex()        // orders index assignment + rotate + the commit drain
@@ -4047,6 +4049,7 @@ object DictateController {
                 val mergedTemp = File(appContext.cacheDir, "dictate_stash_${stamp}.wav")
                 val stagedDest = File(appContext.cacheDir, "dictate_stash_staged_${stamp}.wav")
                 var published = false
+                stashPublishingGen = stashGen
                 try {
                     val kept = withContext(NonCancellable + Dispatchers.IO) {
                         val staged = LongformRecovery.stashOrderedParts(
@@ -4079,15 +4082,17 @@ object DictateController {
                         clearInterruptedAudioPref()
                     } else {
                         published = publishInterruptedAudio(stashGen, keptSeconds, wasLive)
-                        // If the keyboard reopened while the merge was still running, surface the offer now.
-                        if (published && !prefs.dictate.instantRecording.get()) {
-                            maybeOfferInterruptedRecording(appContext)
-                        }
                     }
                 } finally {
                     if (!published) {
                         cleanupUnpublishedStash(dest, stashGen)
                     }
+                    if (stashPublishingGen == stashGen) stashPublishingGen = null
+                }
+                // If the keyboard reopened while the merge or pref write was running, surface the offer now
+                // that persistence succeeded and the publishing gate is open.
+                if (published && stashGen == segmentGeneration && !prefs.dictate.instantRecording.get()) {
+                    maybeOfferInterruptedRecording(appContext)
                 }
             }
             return
@@ -4139,12 +4144,17 @@ object DictateController {
         stashJob?.cancel()
         stashJob = scope.launch(start = CoroutineStart.UNDISPATCHED) {
             var published = false
+            stashPublishingGen = plainStashGen
             try {
                 published = publishInterruptedAudio(plainStashGen, keptSeconds, wasLive)
             } finally {
                 if (!published) {
                     cleanupUnpublishedStash(dest, plainStashGen)
                 }
+                if (stashPublishingGen == plainStashGen) stashPublishingGen = null
+            }
+            if (published && plainStashGen == segmentGeneration && !prefs.dictate.instantRecording.get()) {
+                maybeOfferInterruptedRecording(appContext)
             }
         }
     }
@@ -4152,27 +4162,36 @@ object DictateController {
     /**
      * Publishes interrupted-audio metadata and pending flag, re-checking generation and JetPref
      * [Result] at every step so cancellation or a persistence failure never orphans [dest] or
-     * publishes stale metadata over a newer recording.
+     * publishes stale metadata over a newer recording. Any unsuccessful final write (failure,
+     * cancellation, or exception) rolls back `interruptedAudioPending` under [NonCancellable] while
+     * this generation still owns [dest].
      */
     private suspend fun publishInterruptedAudio(
         stashGen: Int,
         keptSeconds: Long,
         wasLive: Boolean,
     ): Boolean {
-        if (!currentCoroutineContext().isActive || stashGen != segmentGeneration) return false
-        if (prefs.dictate.interruptedAudioSeconds.set(keptSeconds).isFailure) return false
-        if (!currentCoroutineContext().isActive || stashGen != segmentGeneration) return false
-        if (prefs.dictate.interruptedAudioLive.set(wasLive).isFailure) return false
-        if (!currentCoroutineContext().isActive || stashGen != segmentGeneration) return false
-        if (prefs.dictate.interruptedAudioPending.set(true).isFailure) return false
-        if (!currentCoroutineContext().isActive || stashGen != segmentGeneration) {
-            withContext(NonCancellable) {
-                val stillOurs = synchronized(stashDestLock) { stashDestOwnerGen == stashGen }
-                if (stillOurs) clearInterruptedAudioPref()
+        var pendingTouched = false
+        var succeeded = false
+        try {
+            if (!currentCoroutineContext().isActive || stashGen != segmentGeneration) return false
+            if (prefs.dictate.interruptedAudioSeconds.set(keptSeconds).isFailure) return false
+            if (!currentCoroutineContext().isActive || stashGen != segmentGeneration) return false
+            if (prefs.dictate.interruptedAudioLive.set(wasLive).isFailure) return false
+            if (!currentCoroutineContext().isActive || stashGen != segmentGeneration) return false
+            pendingTouched = true
+            if (prefs.dictate.interruptedAudioPending.set(true).isFailure) return false
+            if (!currentCoroutineContext().isActive || stashGen != segmentGeneration) return false
+            succeeded = true
+            return true
+        } finally {
+            if (pendingTouched && !succeeded) {
+                withContext(NonCancellable) {
+                    val stillOurs = synchronized(stashDestLock) { stashDestOwnerGen == stashGen }
+                    if (stillOurs) clearInterruptedAudioPref()
+                }
             }
-            return false
         }
-        return true
     }
 
     private suspend fun cleanupUnpublishedStash(dest: File, stashGen: Int) {
@@ -4193,6 +4212,7 @@ object DictateController {
      */
     fun maybeOfferInterruptedRecording(context: Context): Boolean {
         if (_state.value !is UiState.Idle) return false
+        if (stashPublishingGen != null) return false
         if (!prefs.dictate.interruptedAudioPending.get()) return false
         val file = interruptedAudioFile(context)
         if (!file.exists() || file.length() == 0L) {
