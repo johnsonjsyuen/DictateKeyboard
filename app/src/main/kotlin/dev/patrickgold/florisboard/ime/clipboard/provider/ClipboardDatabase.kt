@@ -108,6 +108,19 @@ data class ClipboardItem @OptIn(ExperimentalSerializationApi::class) constructor
 
         const val FLORIS_CLIP_LABEL = "florisboard/clipboard_item"
 
+        /**
+         * Shared sensitivity extra key across all supported Android versions (API 26+): matches
+         * [ClipDescription.EXTRA_IS_SENSITIVE] on API 33+ and Android's documented compatibility key
+         * on API 26-32 so sensitive clips imported on older Android versions keep their flag intact.
+         */
+        internal const val SENSITIVE_EXTRA_KEY = "android.content.extra.IS_SENSITIVE"
+
+        internal fun sensitiveExtraKey(isAtLeastApi33: Boolean = AndroidVersion.ATLEAST_API33_T): String =
+            if (isAtLeastApi33) EXTRA_IS_SENSITIVE else SENSITIVE_EXTRA_KEY
+
+        internal fun isSensitiveFlagSet(extraLookup: (String) -> Boolean): Boolean =
+            extraLookup(sensitiveExtraKey()) || extraLookup(SENSITIVE_EXTRA_KEY)
+
         fun text(text: String): ClipboardItem {
             return ClipboardItem(
                 type = ItemType.TEXT,
@@ -133,11 +146,8 @@ data class ClipboardItem @OptIn(ExperimentalSerializationApi::class) constructor
                 else -> ItemType.TEXT
             }
 
-            val isSensitive = if (AndroidVersion.ATLEAST_API33_T) {
-                data.description?.extras?.getBoolean(EXTRA_IS_SENSITIVE) ?: false
-            } else {
-                false
-            }
+            val extras = data.description?.extras
+            val isSensitive = extras != null && isSensitiveFlagSet { key -> extras.getBoolean(key, false) }
 
             val isRemoteDevice = if (AndroidVersion.ATLEAST_API34_U) {
                 data.description?.extras?.getBoolean(EXTRA_IS_REMOTE_DEVICE) ?: false
@@ -221,11 +231,7 @@ data class ClipboardItem @OptIn(ExperimentalSerializationApi::class) constructor
             }
         }
         if (isSensitive) {
-            val key = if (AndroidVersion.ATLEAST_API33_T) {
-                EXTRA_IS_SENSITIVE
-            } else {
-                "android.content.extra.IS_SENSITIVE"
-            }
+            val key = sensitiveExtraKey()
             clip.description.extras = (clip.description.extras ?: PersistableBundle()).apply {
                 putBoolean(key, true)
             }

@@ -128,20 +128,22 @@ class ClipboardManager(
         }
 
         /**
-         * Updates internal primary-clip state around a system clipboard write and rolls back to
-         * [previousItem] if publishing to the system clipboard fails.
+         * Updates internal primary-clip state around a system clipboard write and conditionally rolls
+         * back to [previousItem] if publishing fails — using [compareAndSetInternal] so an intervening
+         * concurrent clipboard update (e.g. from `onPrimaryClipChanged`) is never overwritten.
          */
         internal inline fun <T> commitPrimaryClipUpdate(
             previousItem: T,
             newItem: T,
             setInternal: (T) -> Unit,
+            compareAndSetInternal: (expected: T, update: T) -> Boolean,
             publishToSystem: () -> Unit,
         ) {
             setInternal(newItem)
             try {
                 publishToSystem()
             } catch (t: Throwable) {
-                setInternal(previousItem)
+                compareAndSetInternal(newItem, previousItem)
                 throw t
             }
         }
@@ -236,10 +238,12 @@ class ClipboardManager(
         val useInternal = prefs.clipboard.useInternalClipboard.get()
         val syncBehavior = prefs.clipboard.syncToSystem.get()
         val clipData = item?.toClipData(appContext)
+        val flow = primaryClipFlow as MutableStateFlow<ClipboardItem?>
         commitPrimaryClipUpdate(
-            previousItem = primaryClip,
+            previousItem = flow.value,
             newItem = item,
-            setInternal = { primaryClip = it },
+            setInternal = { flow.value = it },
+            compareAndSetInternal = { expected, update -> flow.compareAndSet(expected, update) },
             publishToSystem = {
                 if (useInternal) {
                     if (clipData != null && syncBehavior.shouldSyncSet) {

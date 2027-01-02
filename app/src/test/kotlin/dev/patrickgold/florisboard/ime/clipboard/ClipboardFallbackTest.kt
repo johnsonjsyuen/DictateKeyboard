@@ -85,29 +85,67 @@ class ClipboardFallbackTest : FunSpec({
         }
     }
 
+    test("incoming compatibility sensitive extra on Android 8-12L blocks automatic fallback") {
+        val compatKey = dev.patrickgold.florisboard.ime.clipboard.provider.ClipboardItem.sensitiveExtraKey(isAtLeastApi33 = false)
+        compatKey shouldBe "android.content.extra.IS_SENSITIVE"
+        val incomingExtras = mapOf(compatKey to true)
+        val detectedSensitive = dev.patrickgold.florisboard.ime.clipboard.provider.ClipboardItem.isSensitiveFlagSet {
+            incomingExtras[it] == true
+        }
+        detectedSensitive shouldBe true
+        ClipboardManager.canFallbackCopyToSystemClipboard(
+            itemType = ItemType.IMAGE,
+            useInternalClipboard = false,
+            syncToSystem = ClipboardSyncBehavior.ALL_EVENTS,
+            isSensitive = detectedSensitive,
+        ) shouldBe false
+    }
+
     test("commitPrimaryClipUpdate rolls back internal primaryClip when system clipboard write throws") {
-        var current: String? = "previous"
+        val state = kotlinx.coroutines.flow.MutableStateFlow<String?>("previous")
         val thrown = runCatching {
             ClipboardManager.commitPrimaryClipUpdate(
-                previousItem = current,
+                previousItem = state.value,
                 newItem = "incoming",
-                setInternal = { current = it },
+                setInternal = { state.value = it },
+                compareAndSetInternal = { expected, update -> state.compareAndSet(expected, update) },
                 publishToSystem = { error("system clipboard rejected URI") },
             )
         }.exceptionOrNull()
 
         (thrown != null) shouldBe true
-        current shouldBe "previous"
+        state.value shouldBe "previous"
+    }
+
+    test("commitPrimaryClipUpdate preserves a concurrent newer clip if system clipboard write throws") {
+        val state = kotlinx.coroutines.flow.MutableStateFlow<String?>("previous")
+        val thrown = runCatching {
+            ClipboardManager.commitPrimaryClipUpdate(
+                previousItem = state.value,
+                newItem = "incoming",
+                setInternal = { state.value = it },
+                compareAndSetInternal = { expected, update -> state.compareAndSet(expected, update) },
+                publishToSystem = {
+                    // Simulate onPrimaryClipChanged publishing a newer clip before setPrimaryClip throws.
+                    state.value = "newer-from-system"
+                    error("system clipboard rejected URI")
+                },
+            )
+        }.exceptionOrNull()
+
+        (thrown != null) shouldBe true
+        state.value shouldBe "newer-from-system"
     }
 
     test("commitPrimaryClipUpdate retains new primaryClip when system clipboard write succeeds") {
-        var current: String? = "previous"
+        val state = kotlinx.coroutines.flow.MutableStateFlow<String?>("previous")
         ClipboardManager.commitPrimaryClipUpdate(
-            previousItem = current,
+            previousItem = state.value,
             newItem = "incoming",
-            setInternal = { current = it },
+            setInternal = { state.value = it },
+            compareAndSetInternal = { expected, update -> state.compareAndSet(expected, update) },
             publishToSystem = { },
         )
-        current shouldBe "incoming"
+        state.value shouldBe "incoming"
     }
 })
