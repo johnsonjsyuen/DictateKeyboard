@@ -131,3 +131,12 @@ GigaAM Multilingual v2, published by AI Sage, MIT License, Copyright (c) 2026 Gi
 https://huggingface.co/ai-sage/GigaAM-Multilingual-v2
 Formatted ONNX/INT8 encoder export by mercxry:
 https://huggingface.co/mercxry/sherpa-onnx-gigaam-multilingual-v2-e2e-int8
+
+Bundled calibration speech (LibriSpeech)
+-----------------------------------------
+LibriSpeech ASR corpus, Vassil Panayotov, Guoguo Chen, Daniel Povey and
+Sanjeev Khudanpur, from LibriVox audiobook recordings. OpenSLR 12,
+https://www.openslr.org/12/ under Creative Commons Attribution 4.0
+International (CC BY 4.0), https://creativecommons.org/licenses/by/4.0/.
+The test-clean utterances 8463-294828-0025 and 8224-274381-0007 were
+decoded from FLAC to 16 kHz mono signed 16-bit PCM without edits.

@@ -13,6 +13,13 @@
 #
 # Usage:  tools/fetch-sherpa-onnx.sh [--force]
 #
+# ORT_VERSION ideally matches the exact ONNX Runtime that sherpa-onnx ships, patch level included: the
+# runtime versions its symbols (e.g. OrtGetApiBase@@VERS_1.24.3), and a bridge built for another release
+# fails to load, which Smart Turn handles by logging in SmartTurnModel and falling back to silence VAD.
+# This fork intentionally pins sherpa-onnx 1.13.8 (which ships ORT 1.28.2, for which Maven publishes no
+# Android bridge) alongside onnxruntime-android 1.24.3 for NeMo/Qwen3/Moonshine/Cohere/Canary fixes.
+# The check at the end warns on that known fork pair and refuses any other runtime/bridge mismatch.
+#
 set -euo pipefail
 
 VERSION="1.13.8"
@@ -48,6 +55,42 @@ else
   exit 1
 fi
 
+verify_ort_bridge() {
+  local target_jni_root="$1"
+  echo "· Checking that the runtime and the bridge are the same ONNX Runtime release …"
+  "$PYTHON_BIN" - "$target_jni_root" "$VERSION" "$ORT_VERSION" "${ABIS[@]}" <<'PY'
+import re, sys
+jni_root, sherpa_ver, ort_ver, *abis = sys.argv[1:]
+def versions(path):
+    return set(re.findall(rb"VERS_\d+\.\d+\.\d+", open(path, "rb").read()))
+# Known fork-pinned mismatch: sherpa-onnx 1.13.8 bundles ORT 1.28.2 (no Maven Android bridge published),
+# paired intentionally with onnxruntime-android 1.24.3; SmartTurnModel logs and falls back to silence VAD.
+known_fork_pair = (sherpa_ver == "1.13.8" and ort_ver == "1.24.3")
+bad = []
+warned = []
+for abi in abis:
+    runtime = versions(f"{jni_root}/{abi}/libonnxruntime.so")
+    bridge = versions(f"{jni_root}/{abi}/libonnxruntime4j_jni.so")
+    if not bridge or not bridge <= runtime:
+        detail = f"{abi}: runtime {sorted(v.decode() for v in runtime)}, bridge needs {sorted(v.decode() for v in bridge)}"
+        if known_fork_pair and runtime == {b"VERS_1.28.2"} and bridge == {b"VERS_1.24.3"}:
+            warned.append(detail)
+        else:
+            bad.append(detail)
+if bad:
+    print("✗ The ONNX Runtime bridge would not load against sherpa-onnx's runtime, and Smart Turn would quietly")
+    print("  switch itself off. Set ORT_VERSION to the release sherpa-onnx ships:")
+    print("\n".join("    " + b for b in bad))
+    sys.exit(1)
+if warned:
+    print("⚠ Known fork ORT/JNI version mismatch (sherpa-onnx 1.13.8 ships ORT 1.28.2; no Maven Android bridge):")
+    print("\n".join("    " + w for w in warned))
+    print("  SmartTurnModel will log this and fall back to silence-based auto-split.")
+else:
+    print("  same release on every ABI")
+PY
+}
+
 FORCE="${1:-}"
 if [[ "$FORCE" != "--force" ]]; then
   have_all=true
@@ -58,6 +101,7 @@ if [[ "$FORCE" != "--force" ]]; then
     [[ -f "$JNI_ROOT/$abi/libonnxruntime4j_jni.so" ]] || have_all=false
   done
   if $have_all; then
+    verify_ort_bridge "$JNI_ROOT"
     echo "✓ sherpa-onnx $VERSION already present (use --force to re-fetch)."
     exit 0
   fi
@@ -76,10 +120,13 @@ echo "↓ Downloading ONNX Runtime Android $ORT_VERSION AAR …"
 curl -fSL --retry 3 -o "$TMP/onnxruntime.aar" "$ORT_URL"
 echo "$ORT_AAR_SHA256  $TMP/onnxruntime.aar" | sha256sum -c -
 
+STAGING_LIBS="$TMP/staging/libs"
+STAGING_JNI="$TMP/staging/jniLibs"
+mkdir -p "$STAGING_LIBS"
+for abi in "${ABIS[@]}"; do mkdir -p "$STAGING_JNI/$abi"; done
+
 echo "· Extracting jar + native libs (${ABIS[*]}) …"
-mkdir -p "$REPO_ROOT/app/libs"
-for abi in "${ABIS[@]}"; do mkdir -p "$JNI_ROOT/$abi"; done
-"$PYTHON_BIN" - "$TMP/sherpa.aar" "$JAR_DST" "$JNI_ROOT" "${#ABIS[@]}" "${ABIS[@]}" "${SO_FILES[@]}" <<'PY'
+"$PYTHON_BIN" - "$TMP/sherpa.aar" "$STAGING_LIBS/$(basename "$JAR_DST")" "$STAGING_JNI" "${#ABIS[@]}" "${ABIS[@]}" "${SO_FILES[@]}" <<'PY'
 import sys, zipfile, shutil
 aar, jar_dst, jni_root, n_abis = sys.argv[1:5]
 n_abis = int(n_abis)
@@ -96,7 +143,7 @@ print("  extracted: classes.jar +", ", ".join(f"{a}/{s}" for a in abis for s in 
 PY
 
 echo "· Extracting ONNX Runtime Java API + JNI bridge (${ABIS[*]}) …"
-"$PYTHON_BIN" - "$TMP/onnxruntime.aar" "$ORT_JAR_DST" "$JNI_ROOT" "${ABIS[@]}" <<'PY'
+"$PYTHON_BIN" - "$TMP/onnxruntime.aar" "$STAGING_LIBS/$(basename "$ORT_JAR_DST")" "$STAGING_JNI" "${ABIS[@]}" <<'PY'
 import sys, zipfile, shutil
 aar, jar_dst, jni_root, *abis = sys.argv[1:]
 z = zipfile.ZipFile(aar)
@@ -108,6 +155,17 @@ for abi in abis:
         shutil.copyfileobj(f, o)
 print("  extracted: classes.jar +", ", ".join(f"{a}/libonnxruntime4j_jni.so" for a in abis))
 PY
+
+verify_ort_bridge "$STAGING_JNI"
+
+mkdir -p "$REPO_ROOT/app/libs"
+cp -f "$STAGING_LIBS/$(basename "$JAR_DST")" "$JAR_DST"
+cp -f "$STAGING_LIBS/$(basename "$ORT_JAR_DST")" "$ORT_JAR_DST"
+for abi in "${ABIS[@]}"; do
+  mkdir -p "$JNI_ROOT/$abi"
+  for so in "${SO_FILES[@]}"; do cp -f "$STAGING_JNI/$abi/$so" "$JNI_ROOT/$abi/$so"; done
+  cp -f "$STAGING_JNI/$abi/libonnxruntime4j_jni.so" "$JNI_ROOT/$abi/libonnxruntime4j_jni.so"
+done
 
 echo "✓ sherpa-onnx $VERSION ready:"
 echo "    $JAR_DST"

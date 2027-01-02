@@ -123,16 +123,16 @@ index b9bcd45..e8c87e4 100644
      if (ctc_logits) {
          ctc_logits->resize((size_t)T_enc * c->m.ctc_w->ne[1]);
          get(gf, "ctc_logits", ctc_logits->data(), ctc_logits->size());
-@@ -2307,8 +2372,26 @@ extern "C" struct cohere_v2_context* cohere_v2_init_from_file(const char* path,
-     c->params = params;
-     c->backend_cpu = core_cpu_backend::init();
+@@ -2330,8 +2395,26 @@ extern "C" struct cohere_v2_context* cohere_v2_init_from_file(const char* path,
+         return nullptr;
+     }
      const int threads = params.n_threads > 0 ? params.n_threads : 4;
 +    c->cpu_threads = threads;
      core_cpu_backend::set_n_threads(c->backend_cpu, threads);
 -    c->backend = params.use_gpu ? crispasr_init_gpu_backend() : nullptr;
 +    c->backend = nullptr;
 +#ifdef DICTATE_ENABLE_OPENCL
-+    if (params.use_gpu && dictate_opencl_available()) {
++    if (params.use_gpu && dictate_opencl_device()) {
 +        auto reg = ggml_backend_opencl_reg();
 +        if (reg && ggml_backend_reg_dev_count(reg) > 0) {
 +            c->backend = ggml_backend_dev_init(ggml_backend_reg_dev_get(reg, 0), nullptr);
@@ -151,7 +151,7 @@ index b9bcd45..e8c87e4 100644
      if (!c->backend)
          c->backend = c->backend_cpu;
      c->compute_meta.resize(ggml_tensor_overhead() * kGraphNodes + ggml_graph_overhead_custom(kGraphNodes, false));
-@@ -2365,12 +2448,19 @@ extern "C" struct cohere_v2_context* cohere_v2_init_from_file(const char* path,
+@@ -2388,12 +2471,18 @@ extern "C" struct cohere_v2_context* cohere_v2_init_from_file(const char* path,
          c->step_cache.width = std::max(1, std::atoi(v));
      if (const char* v = std::getenv("CRISPASR_COHERE_V2_BATCH"); v && *v)
          c->batch = std::max(1, std::atoi(v));
@@ -161,19 +161,18 @@ index b9bcd45..e8c87e4 100644
          cohere_v2_free(c);
          return nullptr;
      }
--    if (threads == 7 && c->backend_cpu && c->backend == c->backend_cpu) {
+-    if (c->backend == c->backend_cpu && !configure_cpu_workers(c, threads)) {
 +    if (c->is_hybrid) {
 +        c->encoder_backend = c->backend;
 +        c->backend = c->backend_cpu;
 +        // Hybrid CPU decoder runs faster and without 7-thread spin-barrier wakeup stalls on 4 threads.
 +        c->cpu_threads = std::min(threads, 4);
 +        core_cpu_backend::set_n_threads(c->backend_cpu, c->cpu_threads);
-+    }
-+    if (!c->is_hybrid && threads == 7 && c->backend_cpu && c->backend == c->backend_cpu) {
-         // Keep one ggml worker pool across graphs and transcriptions for the 7-thread Cohere 2 profile.
-         c->worker_pool = core_cpu_backend::threadpool_new(threads);
-         if (!c->worker_pool) {
-@@ -2414,12 +2504,16 @@ extern "C" void cohere_v2_free(struct cohere_v2_context* c) {
++    } else if (c->backend == c->backend_cpu && !configure_cpu_workers(c, threads)) {
+         cohere_v2_free(c);
+         return nullptr;
+     }
+@@ -2431,12 +2520,16 @@ extern "C" void cohere_v2_free(struct cohere_v2_context* c) {
          ggml_free(c->kv_ctx);
      if (c->sched)
          ggml_backend_sched_free(c->sched);
@@ -190,10 +189,21 @@ index b9bcd45..e8c87e4 100644
      if (c->backend_blas)
          ggml_backend_free(c->backend_blas);
      if (c->worker_pool) {
-@@ -2434,6 +2528,23 @@ extern "C" void cohere_v2_free(struct cohere_v2_context* c) {
+@@ -2451,6 +2544,34 @@ extern "C" void cohere_v2_free(struct cohere_v2_context* c) {
      delete c;
  }
  
++extern "C" bool cohere_v2_set_cpu_threads(struct cohere_v2_context* c, int threads) {
++    if (!c || c->is_hybrid || c->backend != c->backend_cpu || threads < 1 || threads > 8)
++        return false;
++    if (threads == c->cpu_threads)
++        return true;
++    if (!configure_cpu_workers(c, threads))
++        return false;
++    c->cpu_threads = threads;
++    return true;
++}
++
 +extern "C" void cohere_v2_describe_backend(const struct cohere_v2_context* c, char* out, size_t cap) {
 +    if (!out || cap == 0) return;
 +    if (!c) { out[0] = '\0'; return; }

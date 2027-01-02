@@ -9,6 +9,9 @@
 #include <stdexcept>
 #include <vector>
 
+// Provided by the build copy of Qwen's runtime. Its public API hides the CPU backends.
+void dictate_qwen_pause_workers(qwen3_asr_context* ctx);
+
 namespace dictate {
 namespace {
 template<class T> using Buffer = std::unique_ptr<T, decltype(&std::free)>;
@@ -53,6 +56,10 @@ std::string Qwen::decode(const float* samples, size_t count) {
         throw std::invalid_argument("Audio must contain 1..464000 mono 16 kHz samples");
     for (size_t i = 0; i < count; ++i)
         if (!std::isfinite(samples[i])) throw std::invalid_argument("Audio contains nonfinite samples");
+    struct PauseOnExit {
+        qwen3_asr_context* ctx;
+        ~PauseOnExit() { dictate_qwen_pause_workers(ctx); }
+    } pause{context_};
     int n_mels = 0, frames = 0, audio_count = 0, dimension = 0;
     auto mel = checked(qwen3_asr_compute_mel(context_, samples, static_cast<int>(count), &n_mels, &frames), "Mel computation failed");
     auto audio = checked(qwen3_asr_run_encoder(context_, mel.get(), n_mels, frames, &audio_count, &dimension), "Audio encoder failed");

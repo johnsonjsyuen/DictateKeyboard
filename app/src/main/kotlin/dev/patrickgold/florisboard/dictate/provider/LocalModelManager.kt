@@ -54,6 +54,7 @@ object LocalModelManager {
 
     /** Removes an installed model. Returns true if the directory is gone afterwards. */
     fun delete(context: Context, modelId: String): Boolean {
+        OfflineOptimization.deleted(modelId)
         val dir = LocalTranscriptionProvider.modelDir(context, modelId)
         if (!dir.exists()) return true
         return dir.deleteRecursively()

@@ -1287,6 +1287,8 @@
     <string name="dictate__interrupted_recording">Прервано ({time})</string>
     <string name="dictate__transcription_stopped">Остановлено, запись сохранена</string>
     <string name="dictate__transcription_stopped_in_history">Остановлено, запись в Истории</string>
+    <string name="dictate__longform_incomplete">Часть не распознана</string>
+    <string name="dictate__longform_incomplete_in_history">Текст неполный, запись в Истории</string>
     <string name="dictate__providers_summary_both">Расшифровка: {transcription} · Переформулирование: {rewording}</string>
     <string name="dictate__remember_last_dictation_summary">Сохраняет последнюю диктовку, чтобы плавающая кнопка могла её отменить, а классическая раскладка — вставить снова.</string>
     <string name="dictate__remember_last_dictation_title">Запоминать последнюю диктовку</string>
@@ -1725,8 +1727,6 @@
     <string name="dictate__local_model_none_selected">Модель ещё не скачана</string>
     <string name="dictate__local_model_delete_confirm">Удалить «{model}»? Позже можно скачать снова.</string>
     <string name="dictate__local_model_not_installed_error">Локальная модель не скачана</string>
-    <string name="dictate__local_model_family_installed">Установлено {count} из {total}</string>
-    <string name="dictate__local_model_family_open">Показать варианты</string>
     <plurals name="dictate__local_model_languages">
         <item quantity="one">{count} язык</item>
         <item quantity="few">{count} языка</item>

@@ -67,6 +67,16 @@ if [[ "$mode" == android ]]; then
     cp "$root/build/qwen-native/android/libdictate-crispasr.so" \
        "$root/build/qwen-native/android-dotprod/libdictate-crispasr-dotprod.so" \
        "$root/app/src/main/jniLibs/arm64-v8a/"
+
+    # Independent of a particular recognizer. Avoid loading the GGUF engine to reclaim
+    # a sherpa-onnx heap, and cover every ABI the app ships. Loaded on Android 9+ only.
+    for pair in arm64-v8a:aarch64-linux-android armeabi-v7a:armv7a-linux-androideabi x86_64:x86_64-linux-android; do
+        out="$root/app/src/main/jniLibs/${pair%:*}"
+        mkdir -p "$out"
+        "$ndk"/toolchains/llvm/prebuilt/*/bin/clang --target="${pair#*:}28" \
+            -Oz -shared -fPIC -Wl,-z,max-page-size=16384 -Wl,-soname,libdictate-heap.so \
+            "$root/app/src/main/cpp/model_heap.c" -o "$out/libdictate-heap.so"
+    done
 else
     build_one "$root/build/qwen-native/host" -DDICTATE_ENABLE_OPENCL=OFF
     ctest --test-dir "$root/build/qwen-native/host" --output-on-failure

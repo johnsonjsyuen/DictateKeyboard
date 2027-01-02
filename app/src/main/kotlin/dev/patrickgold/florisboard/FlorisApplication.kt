@@ -29,6 +29,8 @@ import dev.patrickgold.florisboard.app.FlorisPreferenceModel
 import dev.patrickgold.florisboard.app.FlorisPreferenceStore
 import dev.patrickgold.florisboard.app.PreferenceRecovery
 import dev.patrickgold.florisboard.dictate.data.prefs.DictateLegacyMigrator
+import dev.patrickgold.florisboard.dictate.provider.LocalTranscriptionProvider
+import dev.patrickgold.florisboard.dictate.provider.OfflineOptimization
 import dev.patrickgold.florisboard.dictate.wear.DictateWearPublisher
 import dev.patrickgold.florisboard.ime.clipboard.ClipboardManager
 import dev.patrickgold.florisboard.ime.core.SubtypeManager
@@ -79,10 +81,9 @@ class FlorisApplication : Application() {
     override fun onCreate() {
         super.onCreate()
         FlorisApplicationReference = WeakReference(this)
-        // The translation engine's process (issue #424) runs one service and touches none of this: the
-        // preference store, the dictionaries, the Wear publisher would all be a second copy of the
-        // keyboard in memory, in the process that exists precisely to keep memory out of the keyboard.
-        if (isTranslationEngineProcess()) return
+        // Engine processes run a single service. Avoid a second keyboard, preference store and
+        // Wear publisher there, and leave the main process's cache directory alone.
+        if (isEngineProcess()) return
         try {
             Flog.install(
                 context = this,
@@ -108,28 +109,28 @@ class FlorisApplication : Application() {
         }
     }
 
-    private fun isTranslationEngineProcess(): Boolean {
+    private fun isEngineProcess(): Boolean {
         val name = if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.P) {
             Application.getProcessName()
         } else {
-            runCatching { java.io.File("/proc/self/cmdline").readText().trimEnd('\u0000') }.getOrNull()
+            runCatching { java.io.File("/proc/self/cmdline").readText().substringBefore('\u0000') }.getOrNull()
         }
-        return name?.endsWith(":translate") == true
+        return name?.endsWith(":translate") == true || name?.endsWith(":inference") == true
     }
 
     override fun onTrimMemory(level: Int) {
         super.onTrimMemory(level)
-        // Under memory pressure, free the on-device STT model from RAM (it can be ~100 MB up to ~4 GB).
-        // Dispatch off the main thread so a speculative preload holding the cache monitor cannot ANR the UI;
-        // still safe mid-transcription (deferred until active users finish).
-        if (level >= android.content.ComponentCallbacks2.TRIM_MEMORY_RUNNING_LOW) {
-            scope.launch {
-                dev.patrickgold.florisboard.dictate.provider.LocalTranscriptionProvider.unloadCachedModel()
-            }
+        if (level >= android.content.ComponentCallbacks2.TRIM_MEMORY_RUNNING_LOW && !isEngineProcess()) {
+            // Closing settings also sends UI_HIDDEN. Release idle models as usual, but let a
+            // download-triggered calibration keep going unless the system needs memory.
+            if (level != android.content.ComponentCallbacks2.TRIM_MEMORY_UI_HIDDEN) OfflineOptimization.interrupt()
+            // Native destruction and reclaiming the allocator's free pages can take time.
+            scope.launch { LocalTranscriptionProvider.unloadCachedModel() }
         }
     }
 
     fun init() {
+        OfflineOptimization.initialize(this)
         cacheDir?.deleteContentsRecursively()
         scope.launch {
             // A settings file that cannot be read is kept rather than written over (#383): the migrators

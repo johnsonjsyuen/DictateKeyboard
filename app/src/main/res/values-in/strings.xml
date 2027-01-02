@@ -1236,6 +1236,8 @@ Klik di sini untuk menyelesaikan masalah ini.</string>
     <string name="dictate__interrupted_recording">Terputus ({time})</string>
     <string name="dictate__transcription_stopped">Dihentikan, rekaman disimpan</string>
     <string name="dictate__transcription_stopped_in_history">Dihentikan, rekaman ada di Riwayat</string>
+    <string name="dictate__longform_incomplete">Sebagian tidak ditranskripsi</string>
+    <string name="dictate__longform_incomplete_in_history">Teks tidak lengkap, rekaman ada di Riwayat</string>
     <string name="dictate__providers_summary_both">Transkripsi: {transcription} · Penyusunan ulang: {rewording}</string>
     <string name="dictate__remember_last_dictation_summary">Menyimpan dikte terakhir Anda agar tombol mengambang dapat membatalkannya dan tata letak klasik dapat menyisipkannya kembali.</string>
     <string name="dictate__remember_last_dictation_title">Ingat dikte terakhir</string>
@@ -1674,8 +1676,6 @@ Klik di sini untuk menyelesaikan masalah ini.</string>
     <string name="dictate__local_model_none_selected">Belum ada model yang diunduh</string>
     <string name="dictate__local_model_delete_confirm">Hapus “{model}”? Anda dapat mengunduhnya lagi nanti.</string>
     <string name="dictate__local_model_not_installed_error">Tidak ada model lokal yang diunduh</string>
-    <string name="dictate__local_model_family_installed">{count} dari {total} terpasang</string>
-    <string name="dictate__local_model_family_open">Tampilkan varian</string>
     <plurals name="dictate__local_model_languages">
         <item quantity="other">{count} bahasa</item>
     </plurals>

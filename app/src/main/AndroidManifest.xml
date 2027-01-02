@@ -143,6 +143,12 @@
             android:foregroundServiceType="dataSync"
             android:exported="false"/>
 
+        <!-- Calibration and accelerated inference share a disposable process. No external clients. -->
+        <service
+            android:name=".dictate.provider.InferenceService"
+            android:exported="false"
+            android:process=":inference"/>
+
         <!-- On-device translation (issue #424). Its own process, bound only while the translate bar is
              open: the engine's 75–150 MB and any native crash stay out of the keyboard's process, and
              the process ends when the bar closes. FlorisApplication skips its init there. -->

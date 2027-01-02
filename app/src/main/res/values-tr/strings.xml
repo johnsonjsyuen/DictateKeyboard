@@ -1260,6 +1260,8 @@
     <string name="dictate__interrupted_recording">Kesildi ({time})</string>
     <string name="dictate__transcription_stopped">Durduruldu, kayıt saklandı</string>
     <string name="dictate__transcription_stopped_in_history">Durduruldu, kayıt Geçmiş’te</string>
+    <string name="dictate__longform_incomplete">Bir kısmı yazıya dökülmedi</string>
+    <string name="dictate__longform_incomplete_in_history">Metin eksik, kayıt Geçmiş’te</string>
     <string name="dictate__providers_summary_both">Yazıya dökme: {transcription} · Yeniden ifade: {rewording}</string>
     <string name="dictate__remember_last_dictation_summary">Son diktenizi saklar; böylece yüzen düğme geri alabilir, klasik düzen yeniden ekleyebilir.</string>
     <string name="dictate__remember_last_dictation_title">Son dikteyi hatırla</string>
@@ -1698,8 +1700,6 @@
     <string name="dictate__local_model_none_selected">Henüz model indirilmedi</string>
     <string name="dictate__local_model_delete_confirm">“{model}” silinsin mi? Daha sonra tekrar indirebilirsiniz.</string>
     <string name="dictate__local_model_not_installed_error">İndirilen yerel model yok</string>
-    <string name="dictate__local_model_family_installed">{total} modelden {count} tanesi yüklü</string>
-    <string name="dictate__local_model_family_open">Varyantları göster</string>
     <plurals name="dictate__local_model_languages">
         <item quantity="one">{count} dil</item>
         <item quantity="other">{count} dil</item>

@@ -1281,6 +1281,8 @@
     <string name="dictate__interrupted_recording">Прекъснато ({time})</string>
     <string name="dictate__transcription_stopped">Спряно, записът е запазен</string>
     <string name="dictate__transcription_stopped_in_history">Спряно, записът е в История</string>
+    <string name="dictate__longform_incomplete">Част не беше транскрибирана</string>
+    <string name="dictate__longform_incomplete_in_history">Текстът е непълен, записът е в История</string>
     <string name="dictate__providers_summary_both">Транскрипция: {transcription} · Преформулиране: {rewording}</string>
     <string name="dictate__remember_last_dictation_summary">Запазва последната диктовка, за да може плаващият бутон да я отмени, а класическата подредба да я вмъкне отново.</string>
     <string name="dictate__remember_last_dictation_title">Запомни последното диктуване</string>
@@ -1719,8 +1721,6 @@
     <string name="dictate__local_model_none_selected">Все още няма изтеглен модел</string>
     <string name="dictate__local_model_delete_confirm">Да се изтрие ли „{model}“? Можете да го изтеглите отново по-късно.</string>
     <string name="dictate__local_model_not_installed_error">Няма изтеглен локален модел</string>
-    <string name="dictate__local_model_family_installed">{count} от {total} инсталирани</string>
-    <string name="dictate__local_model_family_open">Показване на вариантите</string>
     <plurals name="dictate__local_model_languages">
         <item quantity="one">{count} език</item>
         <item quantity="other">{count} езика</item>

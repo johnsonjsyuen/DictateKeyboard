@@ -11,7 +11,6 @@
 package dev.patrickgold.florisboard.dictate.provider
 
 import android.content.Context
-import android.os.Build
 import com.k2fsa.sherpa.onnx.FeatureConfig
 import com.k2fsa.sherpa.onnx.OfflineCanaryModelConfig
 import com.k2fsa.sherpa.onnx.OfflineDolphinModelConfig
@@ -65,7 +64,7 @@ import java.util.concurrent.TimeUnit
  */
 class LocalTranscriptionProvider(
     private val modelDir: File,
-    private val numThreads: Int = defaultThreads(modelDir.name, Build.MANUFACTURER, Build.MODEL),
+    private val numThreads: Int? = null,
     /**
      * How long the whole decode may take before it counts as failed, in milliseconds; 0 means no limit
      * (issue #354). Fed from the same "Request timeout" setting the cloud providers use, so the user has
@@ -130,9 +129,8 @@ class LocalTranscriptionProvider(
         get() = (maxSegmentSeconds + 1) * AudioDecode.TARGET_SAMPLE_RATE
 
     /**
-     * Throws once the budget is spent. Called between decode passes — never inside one, because a native
-     * pass cannot be interrupted — so the effective granularity is a single piece of at most
-     * [maxSegmentSamples], which is the unit this engine works in regardless.
+     * Check between passes, while waiting on the remote GPU, and before a fallback. A local native
+     * pass cannot be interrupted, so its granularity remains one piece of [maxSegmentSamples].
      *
      * Compares elapsed time rather than a precomputed deadline: `nanoTime`'s origin is arbitrary, so
      * adding to it is the one form of this that can overflow.
@@ -157,11 +155,16 @@ class LocalTranscriptionProvider(
     override suspend fun transcribe(request: TranscriptionRequest): TranscriptionResult =
         withContext(Dispatchers.Default) {
             val requestStartedNanos = System.nanoTime()
-            LocalBatchExecution.runWithAcquireTimeout(
-                timeoutMillis = timeoutMillis,
-                onTimeout = ::throwTimeout,
-            ) {
-                transcribeLocked(request, currentCoroutineContext(), requestStartedNanos)
+            OfflineOptimization.beginUse()
+            try {
+                LocalBatchExecution.runWithAcquireTimeout(
+                    timeoutMillis = timeoutMillis,
+                    onTimeout = ::throwTimeout,
+                ) {
+                    transcribeLocked(request, currentCoroutineContext(), requestStartedNanos)
+                }
+            } finally {
+                OfflineOptimization.endUse()
             }
         }
 
@@ -233,7 +236,8 @@ class LocalTranscriptionProvider(
         language: String,
         remainingPieceMaxGain: Float,
     ): String = try {
-        val recognizer = RecognizerCache.acquire(modelDir, numThreads, language)
+        OnlineRecognizerCache.unload()
+        val recognizer = RecognizerCache.acquire(modelDir, selection(), language)
         // Return the recognizer to the cache when done so a memory-pressure / idle unload can free
         // it safely (never mid-decode) — see [RecognizerCache].
         try {
@@ -263,37 +267,38 @@ class LocalTranscriptionProvider(
         )
     }
 
-    /**
-     * Loads this model into the recognizer cache and hands it straight back, so the next [transcribe] finds
-     * it in memory (#449). Meant for the moment a recording starts: the idle unload frees the model after a
-     * few minutes, and the first dictation after a pause used to pay the whole load after the stop —
-     * seconds for a 670 MB Parakeet or 1.5 GB Cohere model, spent watching a spinner. [language] must be
-     * what the transcription will be asked for, since it is part of the cache key for the models that take
-     * one; a [transcribe] that arrives while this is still loading waits on [LocalBatchExecution] for the
-     * rest of it instead of loading a second copy. Never throws (except cooperative cancellation): a model
-     * that cannot be loaded here is loaded, and reported, by the transcription as before.
-     */
+    private fun selection() = numThreads?.let {
+        CalibrationResult(InferenceConfig(it.coerceIn(1, 8)), "explicit")
+    } ?: OfflineOptimization.selection(modelDir)
+
+    /** Load the saved configuration while the user speaks. Never start calibration or decode audio here. */
     suspend fun preload(language: String?) = withContext(Dispatchers.Default) {
         if (requiredFiles(modelDir.name).any { !File(modelDir, it).exists() }) return@withContext
-        LocalBatchExecution.run {
-            try {
+        OfflineOptimization.beginUse()
+        try {
+            LocalBatchExecution.run {
+                val context = currentCoroutineContext()
+                context.ensureActive()
                 if (LocalModelCatalog.isStreaming(modelDir.name)) {
-                    OnlineRecognizerCache.acquire(modelDir, numThreads)
+                    RecognizerCache.unload()
+                    OnlineRecognizerCache.acquire(modelDir, numThreads ?: 2)
                     OnlineRecognizerCache.endUse()
                 } else {
-                    RecognizerCache.acquire(
-                        modelDir,
-                        numThreads,
-                        recognizerLanguage(language),
-                        updateLanguage = false,
-                    )
-                    RecognizerCache.endUse()
+                    OnlineRecognizerCache.unload()
+                    val rec = RecognizerCache.acquire(modelDir, selection(), language, updateLanguage = false)
+                    try {
+                        rec.preload { context.ensureActive() }
+                    } finally {
+                        RecognizerCache.endUse()
+                    }
                 }
-            } catch (e: CancellationException) {
-                throw e
-            } catch (_: Throwable) {
-                // Intentionally ignored: transcribe() will retry and surface any load failure.
             }
+        } catch (e: CancellationException) {
+            throw e
+        } catch (_: Throwable) {
+            // Speculative loads are optional. Transcription retries and reports any failure.
+        } finally {
+            OfflineOptimization.endUse()
         }
     }
 
@@ -317,7 +322,8 @@ class LocalTranscriptionProvider(
      * consumes audio incrementally by construction.
      */
     private fun transcribeStreaming(input: Input): String {
-        val recognizer = OnlineRecognizerCache.acquire(modelDir, numThreads)
+        RecognizerCache.unload()
+        val recognizer = OnlineRecognizerCache.acquire(modelDir, numThreads ?: 2)
         try {
             val stream = recognizer.createStream()
             val parts = StringBuilder()
@@ -369,7 +375,8 @@ class LocalTranscriptionProvider(
         } else {
             samples
         }
-        val text = recognizer.decode(input)
+        val text = if (recognizer is ResidentRecognizer) recognizer.decode(input, ::checkDeadline)
+            else recognizer.decode(input)
         checkDeadline()
         return text
     }
@@ -480,49 +487,11 @@ class LocalTranscriptionProvider(
     }
 
     companion object {
-        // Find N6 test build. The full and Nano models use the same native backend,
-        // so select by the exact catalog ID before the count becomes part of the cache key.
-        internal fun defaultThreads(modelId: String, manufacturer: String?, device: String?): Int {
-            return if (isFindN6FullCohere2(modelId, manufacturer, device)) 7 else 2
-        }
+        internal fun unloadBatchModel() = RecognizerCache.unload()
 
-        /**
-         * True when the trimmed Adreno OpenCL hybrid encoder (OpenCL GPU encoder + 4-thread CPU
-         * decoder, with automatic fallback to pooled 7-thread CPU) should be preferred. Gated
-         * strictly to the full Cohere Transcribe 2 model on OPPO Find N6; Nano and all other
-         * devices keep the CPU-only path.
-         */
-        internal fun shouldUseOpenClHybrid(modelId: String, manufacturer: String?, device: String?): Boolean =
-            isFindN6FullCohere2(modelId, manufacturer, device)
-
-        private fun isFindN6FullCohere2(modelId: String, manufacturer: String?, device: String?): Boolean {
-            if (modelId != LocalModelCatalog.COHERE_TRANSCRIBE_2.id || !manufacturer.equals("OPPO", ignoreCase = true)) {
-                return false
-            }
-            return when (device?.uppercase()) {
-                "CPH2765", "PLP110", "OPPO FIND N6" -> true
-                else -> false
-            }
-        }
-
-        @Volatile
-        private var appCacheDir: File? = null
-
-        internal const val OPENCL_CACHE_SUBDIR = "cohere-opencl-cache"
-
-        internal fun resolveOpenClCacheDir(modelDir: File, cacheRoot: File? = appCacheDir): File {
-            cacheRoot?.let { return File(it, OPENCL_CACHE_SUBDIR) }
-            val appDataRoot = modelDir.parentFile?.parentFile?.parentFile
-                ?: modelDir.parentFile
-                ?: modelDir
-            return File(File(appDataRoot, "cache"), OPENCL_CACHE_SUBDIR)
-        }
-
-        /** Audio longer than this (~28 s at 16 kHz) is VAD-segmented; shorter takes the single pass. */
         /** Whisper's ceiling, and the fallback for an id the catalog no longer knows. */
         private const val DEFAULT_MAX_SEGMENT_SECONDS = 28
         private const val VAD_WINDOW = 512
-
 
         /** Feed size for the streaming batch path (~100 ms), matching what the live session sees. */
         private const val STREAM_CHUNK = AudioDecode.TARGET_SAMPLE_RATE / 10
@@ -555,7 +524,6 @@ class LocalTranscriptionProvider(
 
         /** Root directory that holds all installed on-device models. */
         fun modelsRoot(context: Context): File {
-            appCacheDir = context.cacheDir
             return File(context.filesDir, MODELS_SUBDIR)
         }
 
@@ -592,7 +560,7 @@ class LocalTranscriptionProvider(
             language?.substringBefore('-')?.takeIf { it.isNotBlank() }.orEmpty()
 
         /**
-         * Frees the cached on-device recognizer from RAM now (model weights range from ~100 MB to ~1.5 GB, so
+         * Frees the cached on-device recognizer from RAM now (model weights can occupy several GB, so
          * keeping one loaded while the user isn't dictating is wasteful). Called on Android memory-pressure
          * signals (`onTrimMemory`). Safe anytime: if a transcription is in flight it frees right after it
          * finishes, never mid-decode. The next on-device transcription rebuilds the recognizer (~1 s).
@@ -633,9 +601,7 @@ class LocalTranscriptionProvider(
  */
 internal object RecognizerCache {
     private var key: String? = null
-    private var recognizer: LocalBatchRecognizer? = null
-    /** The id of the model [recognizer] was built from, as reported in [LocalTranscriptionProvider.residentModels]. */
-    private var modelId: String? = null
+    private var recognizer: ResidentRecognizer? = null
 
     // A borrowed recognizer must never be freed mid-decode: [acquire]/[endUse] track active users, and an
     // [unload] request while in use is deferred until the last user returns.
@@ -650,122 +616,43 @@ internal object RecognizerCache {
     }
     private var idleFuture: ScheduledFuture<*>? = null
 
-    internal fun cacheKey(
-        modelDir: File,
-        numThreads: Int,
-        language: String?,
-        preferOpenClHybrid: Boolean = LocalTranscriptionProvider.shouldUseOpenClHybrid(
-            modelDir.name,
-            Build.MANUFACTURER,
-            Build.MODEL,
-        ),
-        openClCacheDir: File? = if (preferOpenClHybrid) {
-            LocalTranscriptionProvider.resolveOpenClCacheDir(modelDir)
-        } else {
-            null
-        },
-    ): String {
+    internal fun cacheKey(modelDir: File, selection: CalibrationResult, language: String?): String {
         val kind = LocalModelCatalog.kindOf(modelDir.name)
-        // Language is baked into the Whisper, Canary, and SenseVoice configs at build time, so it is part
-        // of the cache key (switching the input language rebuilds the recognizer; ~1s). A transducer
-        // decodes the audio as-is and ignores the language, Dolphin's config has no language field at all,
-        // and the GGUF runtime takes the language on every decode, so it stays out of the key for those —
-        // otherwise switching languages would throw a model of up to 1.5 GB away for nothing. Thread count,
-        // OpenCL hybrid mode, and shader cache dir are part of the key so preload() and transcribe() always
-        // resolve the exact same entry.
+        // Transducers ignore language. GGUF sets it at decode time, without rebuilding the model.
         val languageless = kind == LocalModelKind.NEMO_TRANSDUCER || kind == LocalModelKind.DOLPHIN ||
             kind.crispAsrBackend != null
-        val langPart = if (languageless) "" else LocalTranscriptionProvider.recognizerLanguage(language)
-        val cacheDirPart = if (preferOpenClHybrid) openClCacheDir?.absolutePath.orEmpty() else ""
-        return "${modelDir.absolutePath}|$langPart|$numThreads|$preferOpenClHybrid|$cacheDirPart"
+        val lang = if (languageless) "" else LocalTranscriptionProvider.recognizerLanguage(language)
+        return listOf(modelDir.absolutePath, lang, selection.config, selection.driver).joinToString("|")
     }
 
+    /** Only reserve the wrapper here. Loading or waiting for Binder under this monitor can block the UI. */
     @Synchronized
     fun acquire(
         modelDir: File,
-        numThreads: Int,
-        language: String,
+        selection: CalibrationResult,
+        language: String?,
         updateLanguage: Boolean = true,
-    ): LocalBatchRecognizer = acquireWith(
-        modelDir = modelDir,
-        numThreads = numThreads,
-        language = language,
-        updateLanguage = updateLanguage,
-        builder = ::buildRecognizer,
-    )
-
-    @Synchronized
-    internal fun acquireWith(
-        modelDir: File,
-        numThreads: Int,
-        language: String,
-        updateLanguage: Boolean = true,
-        preferOpenClHybrid: Boolean = LocalTranscriptionProvider.shouldUseOpenClHybrid(
-            modelDir.name,
-            Build.MANUFACTURER,
-            Build.MODEL,
-        ),
-        openClCacheDir: File? = if (preferOpenClHybrid) {
-            LocalTranscriptionProvider.resolveOpenClCacheDir(modelDir)
-        } else {
-            null
+        createCpu: (InferenceConfig, String) -> LocalBatchRecognizer = { config, lang ->
+            BatchRecognizerFactory.create(modelDir, config, lang)
         },
-        builder: (
-            encoder: File,
-            decoder: File,
-            tokens: File,
-            joiner: File,
-            model: File,
-            kind: LocalModelKind,
-            numThreads: Int,
-            language: String,
-            preferOpenClHybrid: Boolean,
-            openClCacheDir: File?,
-        ) -> LocalBatchRecognizer,
-    ): LocalBatchRecognizer {
-        // In use again → cancel any pending idle unload.
-        idleFuture?.cancel(false)
-        idleFuture = null
-
-        val encoder = File(modelDir, LocalTranscriptionProvider.ENCODER)
-        val decoder = File(modelDir, LocalTranscriptionProvider.DECODER)
-        val tokens = File(modelDir, LocalTranscriptionProvider.TOKENS)
-        val joiner = File(modelDir, LocalTranscriptionProvider.JOINER)
-        val model = File(modelDir, LocalTranscriptionProvider.MODEL)
-        // The model says which recognizer it needs (#255). A joiner used to be the tell, but Canary has
-        // Whisper's file shape and neither config; the directory name is the model id.
-        val kind = LocalModelCatalog.kindOf(modelDir.name)
-        val normalizedLanguage = LocalTranscriptionProvider.recognizerLanguage(language)
-        val cacheKey = cacheKey(modelDir, numThreads, normalizedLanguage, preferOpenClHybrid, openClCacheDir)
+    ): ResidentRecognizer {
+        val cacheKey = cacheKey(modelDir, selection, language)
         val existing = recognizer
-        val rec = if (existing != null && cacheKey == key) {
+        val rec = if (existing != null && cacheKey == key && existing.activeConfig == selection.config) {
             existing
         } else {
-            check(activeUsers == 0) {
-                "Cannot replace active local recognizer '$modelId' while $activeUsers user(s) are decoding"
-            }
+            check(activeUsers == 0) { "Cannot replace an active local recognizer" }
             freeNow()
-            builder(
-                encoder,
-                decoder,
-                tokens,
-                joiner,
-                model,
-                kind,
-                numThreads,
-                normalizedLanguage,
-                preferOpenClHybrid,
-                openClCacheDir,
-            ).also {
+            ResidentRecognizer(modelDir, selection, createCpu, onResidencyChanged = { loaded ->
+                LocalTranscriptionProvider.markResident(modelDir.name, loaded)
+            }).also {
                 recognizer = it
                 key = cacheKey
-                modelId = modelDir.name
-                LocalTranscriptionProvider.markResident(modelDir.name, loaded = true)
             }
         }
-        if (updateLanguage) {
-            (rec as? CrispAsrGgufRecognizer)?.language = normalizedLanguage
-        }
+        if (updateLanguage || rec !== existing) rec.language = LocalTranscriptionProvider.recognizerLanguage(language)
+        idleFuture?.cancel(false)
+        idleFuture = null
         // A fresh use cancels any pending unload for the now-current model and marks it in use.
         releasePending = false
         activeUsers++
@@ -798,8 +685,6 @@ internal object RecognizerCache {
         recognizer?.release()
         recognizer = null
         key = null
-        modelId?.let { LocalTranscriptionProvider.markResident(it, loaded = false) }
-        modelId = null
         releasePending = false
     }
 
@@ -812,18 +697,23 @@ internal object RecognizerCache {
         }
     }
 
-    private fun buildRecognizer(
-        encoder: File,
-        decoder: File,
-        tokens: File,
-        joiner: File,
-        model: File,
-        kind: LocalModelKind,
-        numThreads: Int,
+}
+
+/** One model builder for the ordinary CPU path, the calibration process and the hybrid runtime. */
+internal object BatchRecognizerFactory {
+    fun create(
+        modelDir: File,
+        config: InferenceConfig,
         language: String,
-        preferOpenClHybrid: Boolean,
-        openClCacheDir: File?,
+        openClCacheDir: File? = null,
     ): LocalBatchRecognizer {
+        val kind = LocalModelCatalog.kindOf(modelDir.name)
+        val numThreads = config.threads
+        val encoder = File(modelDir, LocalTranscriptionProvider.ENCODER)
+        val decoder = File(modelDir, LocalTranscriptionProvider.DECODER)
+        val tokens = File(modelDir, LocalTranscriptionProvider.TOKENS)
+        val joiner = File(modelDir, LocalTranscriptionProvider.JOINER)
+        val model = File(modelDir, LocalTranscriptionProvider.MODEL)
         kind.crispAsrBackend?.let { backend ->
             check(LocalModelRuntime.supportsCrispAsr) {
                 "${backend.label} requires an ARM64 device"
@@ -832,7 +722,7 @@ internal object RecognizerCache {
                 File(encoder.parentFile, LocalTranscriptionProvider.GGUF),
                 backend,
                 numThreads,
-                preferOpenClHybrid = preferOpenClHybrid,
+                preferOpenClHybrid = config.gpu,
                 openClCacheDir = openClCacheDir,
             )
         }

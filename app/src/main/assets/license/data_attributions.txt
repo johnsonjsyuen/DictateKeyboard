@@ -2,8 +2,8 @@ DICTATE — THIRD-PARTY DATA & MODEL ATTRIBUTIONS
 ==============================================
 
 Dictate bundles and/or downloads language data and neural models from the following
-freely licensed sources. Of the language corpora, only aggregate frequency data (word
-and word-pair counts) is redistributed — never the underlying source texts. Every model
+freely licensed sources. The dictionaries redistribute aggregate frequency data only.
+Two short speech samples are bundled for offline performance tests. Every model
 listed here runs on your device; none of them send audio or text anywhere.
 
 
@@ -229,4 +229,14 @@ from English only, so a pair of two other languages is translated through Englis
     tools/bergamot/patches in the Dictate repository). https://github.com/google/sentencepiece
   - ruy, © Google, Apache License 2.0; cpuinfo, BSD 2-Clause; simd_utils, BSD 2-Clause;
     PCRE2, BSD 3-Clause; yaml-cpp and pathie-cpp, MIT / BSD 2-Clause; ssplit-cpp, Apache License 2.0.
+
+
+11. Bundled calibration speech (LibriSpeech)
+-----------------------------------------
+LibriSpeech ASR corpus, Vassil Panayotov, Guoguo Chen, Daniel Povey and
+Sanjeev Khudanpur, from LibriVox audiobook recordings. OpenSLR 12,
+https://www.openslr.org/12/ under Creative Commons Attribution 4.0
+International (CC BY 4.0), https://creativecommons.org/licenses/by/4.0/.
+The test-clean utterances 8463-294828-0025 and 8224-274381-0007 were
+decoded from FLAC to 16 kHz mono signed 16-bit PCM without edits.
 

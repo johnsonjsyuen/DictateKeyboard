@@ -11,7 +11,7 @@
 struct qwen3_asr_context {};
 namespace {
 bool endless = false;
-int step = 0, resets = 0;
+int step = 0, resets = 0, pauses = 0;
 const char* pieces[] = {"language Chinese", "<asr_text>", "<non_speech>", "<think>", "</think>", "[PAD123]", "<|audio_end|>", "ä½", "ł", "<", "literal", ">", "<", "|literal", "|>"};
 constexpr int piece_count = sizeof(pieces) / sizeof(pieces[0]);
 constexpr int eos = 31;
@@ -20,6 +20,7 @@ float* floats(size_t count) { return static_cast<float*>(std::calloc(count, size
 void require(bool value, const char* message) { if (!value) throw std::runtime_error(message); }
 template<class F> void rejects(F fn) { bool caught = false; try { fn(); } catch (const std::exception&) { caught = true; } require(caught, "Expected rejection"); }
 }
+void dictate_qwen_pause_workers(qwen3_asr_context*) { ++pauses; }
 extern "C" {
 qwen3_asr_context_params qwen3_asr_context_default_params() { return {}; }
 qwen3_asr_context* qwen3_asr_init_from_file(const char*, qwen3_asr_context_params p) { require(!p.use_gpu, "GPU must be disabled"); return new qwen3_asr_context; }
@@ -55,6 +56,7 @@ int main() {
         float pcm[2] = {0.1f, 0.2f};
         require(model.decode(pcm, 2) == "你<literal><|literal|>", "Split Unicode token reconstruction failed");
         require(model.decode(pcm, 2) == "你<literal><|literal|>", "Repeated decode failed");
+        require(pauses == 2, "Workers not paused after decode");
         rejects([&] { model.decode(pcm, 0); });
         rejects([&] { model.decode(pcm, 29 * 16000 + 1); });
         pcm[0] = std::numeric_limits<float>::quiet_NaN();
@@ -63,6 +65,7 @@ int main() {
         endless = true;
         rejects([&] { model.decode(pcm, 2); });
         require(resets == 6, "KV cache was not reset after token-limit error");
+        require(pauses == 3, "Workers not paused after token-limit error");
         std::remove(path.c_str());
         std::cout << "Adapter shape, UTF8, repeated decode, input limits and EOS-limit tests passed\n";
         return 0;

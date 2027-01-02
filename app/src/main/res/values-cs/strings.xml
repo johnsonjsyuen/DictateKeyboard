@@ -1297,6 +1297,8 @@
     <string name="dictate__interrupted_recording">Přerušeno ({time})</string>
     <string name="dictate__transcription_stopped">Zastaveno, nahrávka zachována</string>
     <string name="dictate__transcription_stopped_in_history">Zastaveno, nahrávka je v Historii</string>
+    <string name="dictate__longform_incomplete">Část nebyla přepsána</string>
+    <string name="dictate__longform_incomplete_in_history">Text je neúplný, nahrávka je v Historii</string>
     <string name="dictate__providers_summary_both">Přepis: {transcription} · Přeformulování: {rewording}</string>
     <string name="dictate__remember_last_dictation_summary">Uchová poslední diktát, aby jej plovoucí tlačítko mohlo vrátit zpět a klasické rozvržení znovu vložit.</string>
     <string name="dictate__remember_last_dictation_title">Zapamatovat poslední diktování</string>
@@ -1735,8 +1737,6 @@
     <string name="dictate__local_model_none_selected">Zatím nestažen žádný model</string>
     <string name="dictate__local_model_delete_confirm">Smazat „{model}“? Později jej můžete stáhnout znovu.</string>
     <string name="dictate__local_model_not_installed_error">Není stažen žádný místní model</string>
-    <string name="dictate__local_model_family_installed">{count} z {total} nainstalováno</string>
-    <string name="dictate__local_model_family_open">Zobrazit varianty</string>
     <plurals name="dictate__local_model_languages">
         <item quantity="one">{count} jazyk</item>
         <item quantity="few">{count} jazyky</item>

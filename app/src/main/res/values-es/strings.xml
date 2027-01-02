@@ -1263,6 +1263,8 @@
     <string name="dictate__interrupted_recording">Interrumpido ({time})</string>
     <string name="dictate__transcription_stopped">Detenido, grabación guardada</string>
     <string name="dictate__transcription_stopped_in_history">Detenido, grabación en el Historial</string>
+    <string name="dictate__longform_incomplete">Una parte no se transcribió</string>
+    <string name="dictate__longform_incomplete_in_history">Texto incompleto, grabación en el Historial</string>
     <string name="dictate__providers_summary_both">Transcripción: {transcription} · Reformulación: {rewording}</string>
     <string name="dictate__remember_last_dictation_summary">Conserva tu último dictado para que el botón flotante pueda deshacerlo y el diseño clásico pueda volver a insertarlo.</string>
     <string name="dictate__remember_last_dictation_title">Recordar último dictado</string>
@@ -1701,8 +1703,6 @@
     <string name="dictate__local_model_none_selected">Aún no se ha descargado ningún modelo</string>
     <string name="dictate__local_model_delete_confirm">¿Eliminar «{model}»? Puedes descargarlo de nuevo más tarde.</string>
     <string name="dictate__local_model_not_installed_error">No hay ningún modelo local descargado</string>
-    <string name="dictate__local_model_family_installed">{count} de {total} instalados</string>
-    <string name="dictate__local_model_family_open">Mostrar variantes</string>
     <plurals name="dictate__local_model_languages">
         <item quantity="one">{count} idioma</item>
         <item quantity="other">{count} idiomas</item>

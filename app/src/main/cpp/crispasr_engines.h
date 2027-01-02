@@ -16,9 +16,11 @@ public:
     virtual ~Engine() = default;
     virtual std::string decode(const float* samples, size_t count, const std::string& language) = 0;
     virtual std::string backend_info() const { return "CPU"; }
+    /** Called between transcriptions. False means the caller needs to reload for a different count. */
+    virtual bool set_cpu_threads(int) { return false; }
 };
 
-/** Optional backend configuration (e.g., OpenCL hybrid encoder + on-disk kernel cache on Find N6). */
+/** Optional backend configuration (e.g., OpenCL hybrid encoder + on-disk kernel cache). */
 struct EngineOptions {
     bool prefer_opencl_hybrid = false;
     std::string opencl_cache_dir;

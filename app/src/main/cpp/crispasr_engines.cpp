@@ -28,6 +28,7 @@
 #define ENGINE_LOGW(...) do { std::fprintf(stderr, "DictateCrispASR WARN: " __VA_ARGS__); std::fprintf(stderr, "\n"); } while (0)
 #endif
 
+extern "C" bool cohere_v2_set_cpu_threads(struct cohere_v2_context* c, int threads);
 extern "C" void cohere_v2_describe_backend(const struct cohere_v2_context* c, char* out, size_t cap);
 
 namespace dictate {
@@ -233,6 +234,13 @@ public:
 
     std::string backend_info() const override { return backend_info_; }
 
+    bool set_cpu_threads(int threads) override {
+        if (!cohere_v2_set_cpu_threads(ctx_, threads)) return false;
+        threads_ = threads;
+        refresh_backend_info();
+        return true;
+    }
+
 private:
     static void configure_opencl_cache_dir(const std::string& dir) {
         static std::mutex cache_mu;
@@ -335,6 +343,9 @@ public:
     }
     std::string backend_info() const override {
         return inner_->backend_info();
+    }
+    bool set_cpu_threads(int threads) override {
+        return inner_->set_cpu_threads(threads);
     }
 private:
     std::unique_ptr<Engine> inner_;
