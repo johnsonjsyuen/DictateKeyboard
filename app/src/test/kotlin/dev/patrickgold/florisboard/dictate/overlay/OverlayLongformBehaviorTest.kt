@@ -280,4 +280,57 @@ class OverlayLongformBehaviorTest {
             ),
         )
     }
+
+    @Test
+    fun `sensitivity latching during finalization or rewording overrides stale initial classification`() {
+        // Initial classification happened in an ordinary field (initialSensitive = false),
+        // then focus moved to a password field and back before insertion failed or rewording threw.
+        val tracker = DictateController.OverlaySensitivityTracker()
+        val initialSensitive = false
+        assertFalse(
+            DictateController.isSessionSensitiveNow(
+                initialSensitive = initialSensitive,
+                target = OutputTarget.OVERLAY,
+                overlayLatched = tracker.sensitive,
+            ),
+        )
+
+        // Focus enters password field mid-finalization / mid-rewording, then leaves back to ordinary field.
+        tracker.onFocusChanged(isPassword = true) {}
+        tracker.onFocusChanged(isPassword = false) {}
+
+        val sensitiveNow = DictateController.isSessionSensitiveNow(
+            initialSensitive = initialSensitive,
+            target = OutputTarget.OVERLAY,
+            overlayLatched = tracker.sensitive,
+        )
+        assertTrue(sensitiveNow)
+
+        // Clipboard copy on insert failure and paste fallback during retry loop must both be blocked.
+        assertFalse(
+            DictateController.shouldCopyOverlayBeforeCommit(
+                target = OutputTarget.OVERLAY,
+                text = "secret-text",
+                copyEnabled = true,
+                sensitive = sensitiveNow,
+            ),
+        )
+        assertFalse(
+            DictateController.shouldAllowOverlayClipboardPaste(
+                capturedSensitive = sensitiveNow,
+                nodeIsPassword = false,
+            ),
+        )
+        // Segmented recovery retention (both failed-history and Resend) must be suppressed once latched.
+        assertFalse(
+            DictateController.shouldKeepAudioForSegmentedEnd(
+                keepAudio = true,
+                incomplete = true,
+                spokenCommandWillReword = true,
+                sensitive = sensitiveNow,
+                resendEnabled = true,
+                historyEnabled = true,
+            ),
+        )
+    }
 }

@@ -187,8 +187,8 @@ class DictateAccessibilityService : AccessibilityService() {
             AccessibilityEvent.TYPE_VIEW_FOCUSED,
             AccessibilityEvent.TYPE_VIEW_CLICKED,
             -> {
-                if ((event.isPassword || event.source?.isPassword == true) &&
-                    DictateController.isOverlaySessionActive()
+                if (DictateController.isOverlaySessionActive() &&
+                    (event.isPassword || (!isForegroundAppBlocked() && event.source?.isPassword == true))
                 ) {
                     DictateController.noteOverlayFieldSensitive(true)
                 }
@@ -208,7 +208,7 @@ class DictateAccessibilityService : AccessibilityService() {
             // This is the only subscribed event which can arrive for every keystroke. Keep it coalesced
             // so caret moves and text selection do not cause a focused-node IPC round trip per character.
             AccessibilityEvent.TYPE_VIEW_TEXT_SELECTION_CHANGED -> {
-                if (event.isPassword && DictateController.isOverlaySessionActive()) {
+                if (DictateController.isOverlaySessionActive() && event.isPassword) {
                     DictateController.noteOverlayFieldSensitive(true)
                 }
                 scheduleFocusUpdate()
@@ -354,6 +354,12 @@ class DictateAccessibilityService : AccessibilityService() {
         }
     }
 
+    private fun isForegroundAppBlocked(): Boolean = !BubbleApps.allows(
+        scope = prefs.dictate.floatingButtonAppScope.get(),
+        selected = prefs.dictate.floatingButtonApps.get().toSet(),
+        pkg = _foregroundPackage.value,
+    )
+
     private fun updateEditableFocus() {
         // Re-read the screen here too, not only from the broadcast: every path that can make the bubble
         // appear runs through this method, so a missed ACTION_SCREEN_ON heals on the next event instead of
@@ -369,11 +375,7 @@ class DictateAccessibilityService : AccessibilityService() {
             _foregroundPackage.value = pkg
             flogDebug { "foreground app = $pkg" }
         }
-        val blocked = !BubbleApps.allows(
-            scope = prefs.dictate.floatingButtonAppScope.get(),
-            selected = prefs.dictate.floatingButtonApps.get().toSet(),
-            pkg = _foregroundPackage.value,
-        )
+        val blocked = isForegroundAppBlocked()
         // Show the bubble whenever there is somewhere to dictate: either an editable field holds focus, or a
         // soft keyboard is physically out (covers apps whose fields don't report an accessible editable focus).
         // The keyboard is asked first because it is already known and settles the question without IPC. When
@@ -398,8 +400,8 @@ class DictateAccessibilityService : AccessibilityService() {
         }
         // During an active overlay dictation, detect mid-session focus changes into a password field
         // immediately so password sensitivity latches and any live caption hides without waiting for
-        // finalization (even if focus later moves back to an ordinary field).
-        if (DictateController.isOverlaySessionActive() && focusedFieldIsPasswordNow()) {
+        // finalization (even if focus later moves back to an ordinary field). Skip node IPC in blocked apps.
+        if (!blocked && DictateController.isOverlaySessionActive() && focusedFieldIsPasswordNow()) {
             DictateController.noteOverlayFieldSensitive(true)
         }
     }
@@ -568,7 +570,7 @@ class DictateAccessibilityService : AccessibilityService() {
             val pasteWriteAt = SystemClock.uptimeMillis()
             if (target != null &&
                 DictateController.shouldAllowOverlayClipboardPaste(
-                    capturedSensitive = !allowClipboardFallback,
+                    capturedSensitive = !allowClipboardFallback || DictateController.isOverlayFieldSensitive(),
                     nodeIsPassword = target.isPassword,
                 ) &&
                 pasteIntoFocused(target, text)

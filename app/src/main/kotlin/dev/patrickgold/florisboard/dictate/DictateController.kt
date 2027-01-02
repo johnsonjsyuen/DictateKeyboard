@@ -348,6 +348,17 @@ object DictateController {
 
     internal fun isOverlayFieldSensitive(): Boolean = overlaySensitivity.sensitive
 
+    /**
+     * Combines an earlier [initialSensitive] classification with the live overlay password-field latch
+     * so focus transitions into a password field during insertion, verification, or rewording immediately
+     * disable clipboard copies, clipboard paste fallback, and recovery audio retention.
+     */
+    internal fun isSessionSensitiveNow(
+        initialSensitive: Boolean,
+        target: OutputTarget = outputTarget,
+        overlayLatched: Boolean = overlaySensitivity.sensitive,
+    ): Boolean = initialSensitive || (target == OutputTarget.OVERLAY && overlayLatched)
+
     internal fun shouldAllowOverlayClipboardPaste(
         capturedSensitive: Boolean,
         nodeIsPassword: Boolean,
@@ -2782,7 +2793,8 @@ object DictateController {
             // realtime and long-form dictations from the floating button are inserted here, and this
             // branch used to skip the setting that promises "every dictation". Never copies password fields.
             if (shouldCopyOverlayBeforeCommit(
-                    outputTarget, outputText, prefs.dictate.floatingButtonCopyToClipboard.get(), sensitive,
+                    outputTarget, outputText, prefs.dictate.floatingButtonCopyToClipboard.get(),
+                    isSessionSensitiveNow(sensitive),
                 )
             ) {
                 copyToSystemClipboard(appContext, outputText)
@@ -2814,7 +2826,8 @@ object DictateController {
             // the current clipboard as "previous" and restores it 400 ms later, so with our text already on
             // the clipboard that restore becomes a no-op instead of wiping the copy. Never copies password fields.
             if (shouldCopyOverlayBeforeCommit(
-                    outputTarget, outputText, prefs.dictate.floatingButtonCopyToClipboard.get(), sensitive,
+                    outputTarget, outputText, prefs.dictate.floatingButtonCopyToClipboard.get(),
+                    isSessionSensitiveNow(sensitive),
                 )
             ) {
                 copyToSystemClipboard(appContext, outputText)
@@ -2846,12 +2859,13 @@ object DictateController {
         if (!shouldCommit()) return
         val resolvedNotice = endNoticeAfterHistory?.invoke(audioKeptInHistory) ?: endNotice
         if (overlayInsertFailed) {
-            if (!sensitive) {
+            val sensitiveNow = isSessionSensitiveNow(sensitive)
+            if (!sensitiveNow) {
                 copyToSystemClipboard(appContext, outputText)
             }
             val insertError = UiState.Error(
                 message = appContext.getString(
-                    if (sensitive) R.string.dictate__error_unknown else R.string.dictate__error_overlay_insert_clipboard,
+                    if (sensitiveNow) R.string.dictate__error_unknown else R.string.dictate__error_overlay_insert_clipboard,
                 ),
             )
             _state.value = resolveOverlayInsertFailureNotice(resolvedNotice, insertError)
@@ -3790,8 +3804,9 @@ object DictateController {
                     shouldCommit = { finalizeGen == segmentGeneration },
                     onAfterHistoryRecorded = if (incomplete) { audioKeptInHistory ->
                         if (finalizeGen != segmentGeneration) return@finalizeAndCommit
+                        val sensitiveNow = isSessionSensitiveNow(sensitive)
                         val canRetain = (!audioKeptInHistory || !audioIsComplete) &&
-                            recoveryWav != null && !sensitive && prefs.dictate.resendButton.get()
+                            recoveryWav != null && !sensitiveNow && prefs.dictate.resendButton.get()
                         if (LongformRecovery.resolveIncompleteNotice(audioKeptInHistory, audioIsComplete, canRetain) ==
                             LongformRecovery.IncompleteNotice.RESEND_CHIP
                         ) {
@@ -3800,8 +3815,9 @@ object DictateController {
                     } else null,
                     endNoticeAfterHistory = if (incomplete) { audioKeptInHistory ->
                         if (finalizeGen != segmentGeneration) return@finalizeAndCommit null
+                        val sensitiveNow = isSessionSensitiveNow(sensitive)
                         val canRetain = (!audioKeptInHistory || !audioIsComplete) &&
-                            recoveryWav != null && !sensitive && prefs.dictate.resendButton.get()
+                            recoveryWav != null && !sensitiveNow && prefs.dictate.resendButton.get()
                         when (LongformRecovery.resolveIncompleteNotice(audioKeptInHistory, audioIsComplete, canRetain)) {
                             LongformRecovery.IncompleteNotice.IN_HISTORY -> UiState.Error(
                                 message = appContext.getString(R.string.dictate__longform_incomplete_in_history),
@@ -3825,13 +3841,14 @@ object DictateController {
                 // A spoken command trigger detected inside finalizeAndCommit can throw from requestReword().
                 // Catch it here so the segmented finalizer never crashes uncaught or deletes recoverable audio.
                 Log.w(LATENCY_LOG_TAG, "segmented finalization failed: ${e.message}", e)
-                val historyId = if (recoveryWav != null) {
+                val sensitiveNow = isSessionSensitiveNow(sensitive)
+                val historyId = if (!sensitiveNow && recoveryWav != null) {
                     recordFailedHistoryWithStatus(
                         appContext, recoveryWav, account.providerId, providerName, model, language,
-                        recordedSeconds, source, sensitive,
+                        recordedSeconds, source, sensitiveNow,
                     )?.id
                 } else null
-                if (!sensitive && recoveryWav != null && prefs.dictate.resendButton.get()) {
+                if (!sensitiveNow && recoveryWav != null && prefs.dictate.resendButton.get()) {
                     retainedForResend = retainFailedAudio(recoveryWav, wasLive = false, recordedSeconds, historyId = historyId)
                 }
                 if (finalizeGen == segmentGeneration) {
@@ -4986,12 +5003,17 @@ object DictateController {
         // Off the main thread like every other accessibility round trip (see [writeToSink]).
         // Combine the live check with the sensitivity captured at recording start / service teardown so
         // focus changes, screen-off, or service disconnect can never drop password-field protection.
-        OutputTarget.OVERLAY -> resolveOverlayFieldSensitivity(
-            capturedSensitive = overlaySensitivity.sensitive,
-            liveSensitive = withContext(Dispatchers.IO) {
+        OutputTarget.OVERLAY -> {
+            val liveSensitive = withContext(Dispatchers.IO) {
                 runCatching { DictateAccessibilityService.focusedFieldIsPassword() }.getOrDefault(false)
-            },
-        )
+            }
+            // Read the session latch AFTER the suspending live-field check so any focus transition into
+            // a password field while awaiting IO is guaranteed to be observed.
+            resolveOverlayFieldSensitivity(
+                capturedSensitive = overlaySensitivity.sensitive,
+                liveSensitive = liveSensitive,
+            )
+        }
         OutputTarget.RECOGNITION_SERVICE -> recognitionFieldSensitive
     }
 
