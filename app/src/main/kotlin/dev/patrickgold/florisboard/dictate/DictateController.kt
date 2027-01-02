@@ -1427,6 +1427,7 @@ object DictateController {
 
     /** Cancels the transcription job and forgets what it was carrying. Leaves the state to the caller. */
     private fun abandonTranscribeJob() {
+        realtimeCancelled = true
         transcribeJob?.cancel()
         unwindingTranscribeJob = transcribeJob
         transcribeJob = null
@@ -2757,6 +2758,37 @@ object DictateController {
      * when the hard cap ran out. The transcript is then known to be missing its end, and the caller has a
      * complete recording to transcribe instead.
      */
+    /**
+     * Finishes a realtime session, waits for its tail, and drains any final callback already queued on
+     * the main thread before invalidating further callbacks. Guarantees [onCancelSession] always runs,
+     * and guarantees [onRejectCallbacks] runs whether the wait aborts, the drain aborts, or completion
+     * succeeds normally.
+     */
+    internal suspend fun finishAndDrainRealtimeTail(
+        onFinish: () -> Unit,
+        awaitTail: suspend () -> Boolean,
+        onCancelSession: () -> Unit,
+        onRejectCallbacks: () -> Unit,
+        drain: suspend () -> Unit = { yield() },
+    ): Boolean {
+        var tailCompletedNormally = false
+        val tailComplete = try {
+            runCatching { onFinish() }
+            awaitTail().also { tailCompletedNormally = true }
+        } finally {
+            runCatching { onCancelSession() }
+            if (!tailCompletedNormally) onRejectCallbacks()
+        }
+        // Let any final callback already queued on the main thread land before rejecting later frames
+        // (#172), while still ensuring callbacks are invalidated if cancellation hits during the drain.
+        try {
+            drain()
+        } finally {
+            onRejectCallbacks()
+        }
+        return tailComplete
+    }
+
     internal suspend fun awaitRealtimeTail(
         closed: CompletableDeferred<Unit>?,
         requireClosed: Boolean = false,
@@ -2818,38 +2850,23 @@ object DictateController {
         val appContext = context.applicationContext
         transcribeJob = scope.launch {
             try {
-                var tailCompletedNormally = false
-                val tailComplete = try {
-                    runCatching { session?.finish() }
-                    // Wait for the provider to flush the last words, then force-close the socket — several
-                    // providers keep it open after finish, which otherwise stalls us until the timeout and
-                    // later trips a ping/pong failure.
-                    //
-                    // The wait ends the moment the session closes itself, which is the normal case and takes a
-                    // fraction of a second. What it must not do is end while the tail is still arriving: the
-                    // last word or two of a dictation only reach us in the closing segment, so a fixed budget
-                    // committed a sentence one word short whenever the stream was running behind (#372). So
-                    // the clock is restarted by every piece of text and only silence ends it early.
-                    awaitRealtimeTail(closed, requireClosed = session is LocalRealtimeSession).also {
-                        tailCompletedNormally = true
-                    }
-                } finally {
-                    // Always stop the session even when transcribeJob is cancelled mid-tail-wait. Only set
-                    // realtimeCancelled early on abnormal exit/cancellation: on normal completion, the yield()
-                    // below must first let any final callback already queued on Main land in showLive().
-                    runCatching { session?.cancel() }
-                    if (!tailCompletedNormally) realtimeCancelled = true
-                }
-                // From here the transcript is read, and nothing that arrives later may touch the field.
-                // `close(1000)` keeps frames coming until the server's own close, and a final that lands
-                // after the commit used to go through showLive with an empty realtimeShown, typing the
-                // whole dictation in a second time: on a slow connection the provider's ordinary last
-                // message is enough, once it misses the silence window (#172). The yield first lets
-                // whatever is already queued on the main thread land: a session that closed before the
-                // wait began left `closed.await()` with nothing to suspend for, and its last segment can
-                // still be waiting behind this coroutine.
-                yield()
-                realtimeCancelled = true
+                val tailComplete = finishAndDrainRealtimeTail(
+                    onFinish = { session?.finish() },
+                    awaitTail = {
+                        // Wait for the provider to flush the last words, then force-close the socket — several
+                        // providers keep it open after finish, which otherwise stalls us until the timeout and
+                        // later trips a ping/pong failure.
+                        //
+                        // The wait ends the moment the session closes itself, which is the normal case and takes a
+                        // fraction of a second. What it must not do is end while the tail is still arriving: the
+                        // last word or two of a dictation only reach us in the closing segment, so a fixed budget
+                        // committed a sentence one word short whenever the stream was running behind (#372). So
+                        // the clock is restarted by every piece of text and only silence ends it early.
+                        awaitRealtimeTail(closed, requireClosed = session is LocalRealtimeSession)
+                    },
+                    onCancelSession = { session?.cancel() },
+                    onRejectCallbacks = { realtimeCancelled = true },
+                )
                 // The transcript is everything the stream produced (finals + last partial), which with a
                 // hidden preview (#345) is the only place it exists; fall back to the finalized-segments
                 // buffer only if the stream produced nothing at all.
