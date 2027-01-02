@@ -56,13 +56,30 @@ object RecognitionBridge {
         sessionGeneration
     }
 
-    internal fun unregisterReceiver(session: OutcomeReceiver) {
+    /**
+     * Atomically registers [session] only when no other recognition session is currently registered.
+     * Returns the new session generation id, or null if another session already owns the bridge.
+     */
+    internal fun registerReceiverIfIdle(session: OutcomeReceiver): Long? = synchronized(lock) {
+        if (receiver != null) return null
+        receiver = session
+        sessionGeneration++
+        _active.value = true
+        sessionGeneration
+    }
+
+    internal fun unregisterReceiver(session: OutcomeReceiver, expectedSessionId: Long? = null) {
         synchronized(lock) {
-            if (receiver === session) {
+            if (receiver === session && (expectedSessionId == null || sessionGeneration == expectedSessionId)) {
                 receiver = null
                 _active.value = false
             }
         }
+    }
+
+    /** True iff [sessionId] matches the currently registered recognition session. */
+    fun isCurrentSession(sessionId: Long): Boolean = synchronized(lock) {
+        sessionId != 0L && receiver != null && sessionGeneration == sessionId
     }
 
     /** Generation id of the currently registered recognition session, or 0 if none is active. */

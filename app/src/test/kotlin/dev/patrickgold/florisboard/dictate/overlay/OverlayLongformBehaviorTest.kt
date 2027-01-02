@@ -59,5 +59,41 @@ class OverlayLongformBehaviorTest {
                 copyEnabled = true,
             ),
         )
+        // Password-field overlay dictation must never copy text to the system clipboard.
+        assertFalse(
+            DictateController.shouldCopyOverlayBeforeCommit(
+                OutputTarget.OVERLAY,
+                "secret-pass",
+                copyEnabled = true,
+                sensitive = true,
+            ),
+        )
+    }
+
+    @Test
+    fun `captured password sensitivity survives accessibility service teardown`() {
+        assertTrue(DictateController.resolveOverlayFieldSensitivity(capturedSensitive = true, liveSensitive = false))
+        assertTrue(DictateController.resolveOverlayFieldSensitivity(capturedSensitive = false, liveSensitive = true))
+        assertFalse(DictateController.resolveOverlayFieldSensitivity(capturedSensitive = false, liveSensitive = false))
+    }
+
+    @Test
+    fun `failed overlay insertion preserves long-form resend notice when recovery depends on it`() {
+        val resendNotice = DictateController.UiState.Error(
+            message = "Incomplete recording",
+            action = DictateController.ErrorAction.RESEND,
+        )
+        val insertError = DictateController.UiState.Error(
+            message = "Copied to clipboard",
+            action = DictateController.ErrorAction.NONE,
+        )
+        val nonResendNotice = DictateController.UiState.Error(
+            message = "Saved in history",
+            action = DictateController.ErrorAction.NONE,
+        )
+
+        assertTrue(DictateController.resolveOverlayInsertFailureNotice(resendNotice, insertError) === resendNotice)
+        assertTrue(DictateController.resolveOverlayInsertFailureNotice(nonResendNotice, insertError) === insertError)
+        assertTrue(DictateController.resolveOverlayInsertFailureNotice(null, insertError) === insertError)
     }
 }

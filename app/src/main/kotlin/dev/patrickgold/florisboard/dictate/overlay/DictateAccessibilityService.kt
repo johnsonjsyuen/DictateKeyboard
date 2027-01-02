@@ -1249,6 +1249,11 @@ class DictateAccessibilityService : AccessibilityService() {
 
     private fun clearInstance() {
         if (instance === this) {
+            // Capture password-field sensitivity BEFORE clearing [instance], because finalizing or
+            // stashing an overlay dictation runs after the service disconnects and must never lose
+            // the target field's privacy classification.
+            val wasPasswordField = runCatching { focusedFieldIsPassword() }.getOrDefault(false)
+            DictateController.noteOverlayFieldSensitive(wasPasswordField)
             instance = null
             _running.value = false
             // A bubble dictation belongs to this service, and nothing else ends it now that the keyboard

@@ -686,7 +686,7 @@ class DictateBubbleController(private val service: DictateAccessibilityService) 
         v.text = shown
         measurePreview(v)
         while (v.lineCount > PREVIEW_MAX_LINES) {
-            shown = BubbleLivePreview.dropFirstWord(shown) ?: break
+            shown = BubbleLivePreview.dropLeadingChunk(shown) ?: break
             v.text = shown
             measurePreview(v)
         }

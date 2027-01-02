@@ -30,7 +30,9 @@ internal object BubbleLivePreview {
     fun tail(text: String, maxChars: Int = MAX_CHARS): String {
         val trimmed = text.trim().replace(Regex("\\s+"), " ")
         if (trimmed.length <= maxChars) return trimmed
-        val cut = trimmed.substring(trimmed.length - (maxChars - 1))
+        var startIdx = trimmed.length - (maxChars - 1)
+        if (startIdx in 1 until trimmed.length && Character.isLowSurrogate(trimmed[startIdx])) startIdx++
+        val cut = trimmed.substring(startIdx)
         val wordStart = cut.indexOf(' ')
         val fromWord = if (wordStart in 0 until cut.length - 1) cut.substring(wordStart + 1) else cut
         return "…$fromWord"
@@ -46,5 +48,21 @@ internal object BubbleLivePreview {
         val space = rest.indexOf(' ')
         if (space < 0 || space == rest.length - 1) return null
         return "…" + rest.substring(space + 1)
+    }
+
+    /**
+     * Shrinks [shown] from the front so the newest text stays visible: drops one leading word when
+     * spaces exist, or falls back to trimming leading Unicode code points (never splitting surrogate
+     * pairs) for uninterrupted text such as CJK transcripts or long URLs. Returns null once a single
+     * code point remains.
+     */
+    fun dropLeadingChunk(shown: String): String? {
+        dropFirstWord(shown)?.let { return it }
+        val rest = shown.removePrefix("…")
+        val codePoints = rest.codePointCount(0, rest.length)
+        if (codePoints <= 1) return null
+        val dropCount = (codePoints / 8).coerceAtLeast(1).coerceAtMost(codePoints - 1)
+        val cutIndex = rest.offsetByCodePoints(0, dropCount)
+        return "…" + rest.substring(cutIndex)
     }
 }

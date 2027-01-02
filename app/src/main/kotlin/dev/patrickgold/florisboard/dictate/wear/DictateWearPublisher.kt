@@ -17,11 +17,15 @@ import com.google.android.gms.wearable.Wearable
 import dev.patrickgold.florisboard.app.FlorisPreferenceStore
 import dev.patrickgold.florisboard.dictate.data.prompts.PromptsDatabaseHelper
 import dev.patrickgold.florisboard.dictate.sync.DictateWearProtocol
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.flow.debounce
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.merge
+import kotlinx.coroutines.suspendCancellableCoroutine
 import org.florisboard.lib.kotlin.collectIn
+import kotlin.coroutines.resume
+import kotlin.coroutines.resumeWithException
 
 /**
  * Publishes the phone's Dictate settings to the Wearable Data Layer (#106).
@@ -37,7 +41,7 @@ object DictateWearPublisher {
 
     private val prefs by FlorisPreferenceStore
 
-    /** Serialize the current settings and put them on the Data Layer for the watch. */
+    /** Serialize the current settings and put them on the Data Layer for the watch, awaiting task completion. */
     suspend fun publish(context: Context) {
         val settings = PhoneWearSettingsResolver.resolve(context, prefs)
         val request = PutDataMapRequest.create(DictateWearProtocol.PATH_SETTINGS).run {
@@ -47,7 +51,16 @@ object DictateWearPublisher {
             dataMap.putLong("published_at", System.currentTimeMillis())
             asPutDataRequest().setUrgent()
         }
-        Wearable.getDataClient(context).putDataItem(request)
+        val task = Wearable.getDataClient(context).putDataItem(request)
+        suspendCancellableCoroutine<Unit> { cont ->
+            task.addOnSuccessListener {
+                if (cont.isActive) cont.resume(Unit)
+            }.addOnFailureListener { error ->
+                if (cont.isActive) cont.resumeWithException(error)
+            }.addOnCanceledListener {
+                if (cont.isActive) cont.resumeWithException(CancellationException("putDataItem cancelled"))
+            }
+        }
     }
 
     /**

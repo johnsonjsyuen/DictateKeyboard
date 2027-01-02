@@ -1317,7 +1317,11 @@ object DictateController {
      * Returns what became of the request, because only a [RecognitionStart.STARTED] one will ever produce an
      * outcome, and the session has to end the others itself.
      */
-    fun startRecognition(context: Context, sensitiveField: Boolean = false): RecognitionStart {
+    fun startRecognition(
+        context: Context,
+        sensitiveField: Boolean = false,
+        sessionId: Long = dev.patrickgold.florisboard.dictate.recognition.RecognitionBridge.currentSessionId(),
+    ): RecognitionStart {
         // Another dictation owns the controller. This used to return without a word, and the session waited
         // for an outcome that never came. It stayed registered for as long as the calling app kept its
         // recognizer, and that hid the floating button in every app until the process died: switching the
@@ -1326,8 +1330,10 @@ object DictateController {
         if (isBusyForRecognition()) return RecognitionStart.BUSY
         val previousTarget = outputTarget
         val previousSensitive = recognitionFieldSensitive
+        val previousSessionId = activeRecognitionSessionId
         outputTarget = OutputTarget.RECOGNITION_SERVICE
         recognitionFieldSensitive = sensitiveField
+        activeRecognitionSessionId = sessionId
         pttStopPending = false
         val jobBefore = startJob
         startRecording(context)
@@ -1336,6 +1342,7 @@ object DictateController {
         // answer the caller, so nothing of the request may stay latched either.
         outputTarget = previousTarget
         recognitionFieldSensitive = previousSensitive
+        activeRecognitionSessionId = previousSessionId
         return RecognitionStart.REFUSED
     }
 
@@ -1362,20 +1369,50 @@ object DictateController {
     @Volatile
     private var recognitionFieldSensitive = false
 
+    /** Session generation id owning the controller while [outputTarget] is [OutputTarget.RECOGNITION_SERVICE]. */
+    @Volatile
+    private var activeRecognitionSessionId: Long = 0L
+
+    /**
+     * Whether the current overlay dictation targeted a password field, captured while the accessibility
+     * service and target field are live so screen-off, focus changes, or service teardown can never drop
+     * password-field privacy protection during finalization, history, recovery, or clipboard handling.
+     */
+    @Volatile
+    private var overlayFieldSensitive = false
+
+    /** Records that the currently active overlay target is a password field before service teardown. */
+    internal fun noteOverlayFieldSensitive(sensitive: Boolean) {
+        if (sensitive) overlayFieldSensitive = true
+    }
+
+    internal fun resolveOverlayFieldSensitivity(capturedSensitive: Boolean, liveSensitive: Boolean): Boolean =
+        capturedSensitive || liveSensitive
+
     /**
      * Stops the recognition recording and transcribes it; the result flows to the recognition callback.
      *
      * Returns whether an outcome will still follow. False means nothing of the request is left, and the
      * session has to end itself rather than wait.
      */
-    fun stopRecognition(context: Context): Boolean {
-        // Only the request's own dictation. Another target means a keyboard or floating-button dictation owns
-        // the controller, and a voice-input request must never stop it.
+    fun stopRecognition(
+        context: Context,
+        sessionId: Long = dev.patrickgold.florisboard.dictate.recognition.RecognitionBridge.currentSessionId(),
+    ): Boolean {
+        // Only the request's own dictation. Another target or a different session id means another surface
+        // or a newer recognition request owns the controller, and a stale session must never stop it.
         if (outputTarget != OutputTarget.RECOGNITION_SERVICE) return false
+        if (sessionId != 0L && activeRecognitionSessionId != 0L && sessionId != activeRecognitionSessionId) {
+            return false
+        }
         return when {
             _state.value is UiState.Recording -> {
                 stopAndTranscribe(context)
-                true
+                // If stopAndTranscribe hit a preflight error (missing key, missing local model, no audio),
+                // it already delivered a terminal outcome via RecognitionBridge.completeOutcome and
+                // unregistered the session. Only report an outcome pending when work is actually running.
+                _state.value is UiState.Transcribing || _state.value is UiState.Rewording ||
+                    (sessionId != 0L && dev.patrickgold.florisboard.dictate.recognition.RecognitionBridge.isCurrentSession(sessionId))
             }
             startJob?.isActive == true -> {
                 // Still starting (audio focus, Bluetooth): end it the moment the recorder exists, as a released
@@ -1391,9 +1428,13 @@ object DictateController {
     }
 
     /** Aborts a recognition recording without transcribing (the caller cancelled). */
-    fun cancelRecognition() {
-        // Never another surface's dictation, for the reason in [stopRecognition].
+    fun cancelRecognition(
+        sessionId: Long = dev.patrickgold.florisboard.dictate.recognition.RecognitionBridge.currentSessionId(),
+    ) {
+        // Never another surface's or another recognition session's dictation, for the reason in [stopRecognition].
         if (outputTarget != OutputTarget.RECOGNITION_SERVICE) return
+        if (sessionId != 0L && activeRecognitionSessionId != 0L && sessionId != activeRecognitionSessionId) return
+        activeRecognitionSessionId = 0L
         // A resend (#409) has no recording left to stop — what is in flight is the request itself, and
         // leaving the voice-input view has to take it with it rather than pay for an answer nobody is
         // registered to receive any more (issue #192's rule). Both calls no-op outside their own state.
@@ -1403,14 +1444,21 @@ object DictateController {
 
     /**
      * Re-sends the audio kept from a failed voice-input dictation (issue #409), so the minimal voice-input
-     * view can offer the same one-tap retry the keyboard's error chip has. The output latch is re-claimed
-     * first: the failure left it on [OutputTarget.RECOGNITION_SERVICE], but a keyboard action in between
-     * may have moved it, and the retried transcript has to reach the caller through the bridge like the
-     * first attempt did. Returns whether a resend was started.
+     * view can offer the same one-tap retry the keyboard's error chip has. Enforces the same concurrency
+     * guard and session ownership as [startRecognition] and returns whether a transcription actually started.
      */
-    fun resendRecognition(context: Context): Boolean {
-        if (!hasRetainedAudio()) return false
-        sendRetainedAudio(context, OutputTarget.RECOGNITION_SERVICE)
+    fun resendRecognition(
+        context: Context,
+        sessionId: Long = dev.patrickgold.florisboard.dictate.recognition.RecognitionBridge.currentSessionId(),
+    ): Boolean {
+        if (isBusyForRecognition() || !hasRetainedAudio()) return false
+        val previousSessionId = activeRecognitionSessionId
+        activeRecognitionSessionId = sessionId
+        val started = sendRetainedAudio(context, OutputTarget.RECOGNITION_SERVICE)
+        if (!started) {
+            activeRecognitionSessionId = previousSessionId
+            return false
+        }
         return true
     }
 
@@ -1661,6 +1709,7 @@ object DictateController {
         }
         // Invalidate any older long-form finalizer or in-flight stash so neither can race this recording.
         segmentGeneration++
+        overlayFieldSensitive = false
         deferredOfferRequested = false
         stashJob?.cancel()
         stashJob = null
@@ -1673,6 +1722,15 @@ object DictateController {
         OfflineOptimization.setRecording(true)
         startJob = scope.launch {
             try {
+                // Capture password-field sensitivity while the overlay target field is focused and the
+                // accessibility service is live so later focus changes, screen-off, or service teardown
+                // never strip privacy protection during finalization, history, recovery, or clipboard writes.
+                if (outputTarget == OutputTarget.OVERLAY) {
+                    val targetIsPassword = withContext(Dispatchers.IO) {
+                        runCatching { DictateAccessibilityService.focusedFieldIsPassword() }.getOrDefault(false)
+                    }
+                    if (targetIsPassword) overlayFieldSensitive = true
+                }
                 // Correct any stale active language (e.g. leftover "detect" after auto-detect was
                 // disabled) before preloading or starting the realtime session so both use the same tag.
                 reconcileActiveLanguage()
@@ -1789,9 +1847,11 @@ object DictateController {
      * the caller hears (#489). Without it a request whose microphone failed, or that was stopped before a
      * single sample, left the calling keyboard waiting for a result that never came.
      */
-    private fun endRecognitionWithout(outcome: String) {
+    private fun endRecognitionWithout(outcome: String, expectedSessionId: Long? = null) {
         if (outputTarget == OutputTarget.RECOGNITION_SERVICE) {
-            dev.patrickgold.florisboard.dictate.recognition.RecognitionBridge.completeOutcome(outcome)
+            val sid = expectedSessionId ?: activeRecognitionSessionId.takeIf { it != 0L }
+            if (sid != null && sid == activeRecognitionSessionId) activeRecognitionSessionId = 0L
+            dev.patrickgold.florisboard.dictate.recognition.RecognitionBridge.completeOutcome(outcome, sid)
         }
     }
 
@@ -2027,8 +2087,13 @@ object DictateController {
         latencyTrace: BatchLatencyTrace = BatchLatencyTrace(),
         // A realtime dictation falling back to batch: what the user took over of its preview (#421).
         handedOver: String = "",
-    ) {
+    ): Boolean {
         logLatency(latencyTrace, "transcribeEntered")
+        val recognitionSessionId = if (outputTarget == OutputTarget.RECOGNITION_SERVICE) {
+            dev.patrickgold.florisboard.dictate.recognition.RecognitionBridge.currentSessionId()
+        } else {
+            0L
+        }
         val account = if (forceLocal) localTranscriptionAccount() else transcriptionAccount()
         val apiKey = account.apiKey
         val preset = presetFor(account)
@@ -2060,7 +2125,8 @@ object DictateController {
         if (apiKey.isBlank() && requiresKey(account)) {
             _state.value = missingCredentialError(context)
             logFailureAndDrop()
-            return
+            endRecognitionWithout("apiError", recognitionSessionId.takeIf { it != 0L })
+            return false
         }
 
         // On-device (#104): guide the user to download a model instead of failing mid-transcription.
@@ -2073,7 +2139,8 @@ object DictateController {
                 action = ErrorAction.OPEN_SETTINGS,
             )
             logFailureAndDrop()
-            return
+            endRecognitionWithout("clientError", recognitionSessionId.takeIf { it != 0L })
+            return false
         }
 
         ensureStateObserver(appContext)
@@ -2094,11 +2161,6 @@ object DictateController {
         livePromptArmed = false
         val unwinding = unwindingTranscribeJob
         unwindingTranscribeJob = null
-        val recognitionSessionId = if (outputTarget == OutputTarget.RECOGNITION_SERVICE) {
-            dev.patrickgold.florisboard.dictate.recognition.RecognitionBridge.currentSessionId()
-        } else {
-            0L
-        }
         val coroutineScheduledNanos = SystemClock.elapsedRealtimeNanos()
         transcribeJob = launchAsyncWithImmediateCleanup(scope) launch@{ awaitFirstDispatch ->
             var keepAudio = false
@@ -2472,6 +2534,7 @@ object DictateController {
                 logLatency(latencyTrace, "terminal:$outcome")
             }
         }
+        return true
     }
 
     /**
@@ -2592,7 +2655,9 @@ object DictateController {
         }
         // The space in front of it, if the field needs one (#443). Kept out of [outputText] on purpose:
         // the history, the re-insert cache and the clipboard copies hold the dictation, not the seam.
+        val sensitive = isSensitiveDictationField(appContext)
         val lead: String
+        var overlayInsertFailed = false
         if (finalizeViaComposing) {
             // Realtime (#128): replace the live-streamed preview with the finished (reworded) result via the
             // minimal diff, then honor auto-enter — instead of committing on top of the preview.
@@ -2612,9 +2677,9 @@ object DictateController {
             }
             // The always-copy safety net (#214) before the commit, for the reason the batch branch gives:
             // realtime and long-form dictations from the floating button are inserted here, and this
-            // branch used to skip the setting that promises "every dictation".
+            // branch used to skip the setting that promises "every dictation". Never copies password fields.
             if (shouldCopyOverlayBeforeCommit(
-                    outputTarget, outputText, prefs.dictate.floatingButtonCopyToClipboard.get(),
+                    outputTarget, outputText, prefs.dictate.floatingButtonCopyToClipboard.get(), sensitive,
                 )
             ) {
                 copyToSystemClipboard(appContext, outputText)
@@ -2630,25 +2695,24 @@ object DictateController {
             }
             realtimeShown.setLength(0)
             realtimeTranscript.setLength(0)
-            // This branch never went through commitOutput, so it never saw the insert-failure check
-            // either (issue #277) — a swallowed write finished as Idle, i.e. a green check.
-            if (reportOverlayInsertFailure(appContext, landed, outputText)) {
-                rememberLastDictation(appContext, outputText)
-                recordHistory(appContext, outputText, originalForHistory, recordedSeconds, capture, reworded = isLive)
-                discardRetainedAudio()
-                return
+            // Route failed overlay commits through the shared history & recovery path below so an
+            // incomplete long-form recording still retains its recovery WAV and Resend action (#460).
+            if (!landed && outputTarget == OutputTarget.OVERLAY && outputText.isNotEmpty()) {
+                overlayInsertFailed = true
+            } else if (prefs.dictate.autoEnter.get() && outputText.isNotEmpty() && !edited) {
+                // Not after an edit at the last moment: the user is in the middle of the text, and auto-enter
+                // would send it.
+                outSink.performEnter()
             }
-            // Not after an edit at the last moment: the user is in the middle of the text, and auto-enter
-            // would send it.
-            if (prefs.dictate.autoEnter.get() && outputText.isNotEmpty() && !edited) outSink.performEnter()
         } else {
             // Safety net (#214): for the floating button, optionally copy every dictation to the system
             // clipboard so nothing is lost if the accessibility insert is silently swallowed (the known
             // "green check but no text" case). Done BEFORE the commit on purpose: the paste-fallback captures
             // the current clipboard as "previous" and restores it 400 ms later, so with our text already on
-            // the clipboard that restore becomes a no-op instead of wiping the copy.
-            if (outputTarget == OutputTarget.OVERLAY && outputText.isNotEmpty() &&
-                prefs.dictate.floatingButtonCopyToClipboard.get()
+            // the clipboard that restore becomes a no-op instead of wiping the copy. Never copies password fields.
+            if (shouldCopyOverlayBeforeCommit(
+                    outputTarget, outputText, prefs.dictate.floatingButtonCopyToClipboard.get(), sensitive,
+                )
             ) {
                 copyToSystemClipboard(appContext, outputText)
             }
@@ -2656,22 +2720,10 @@ object DictateController {
             val committed = commitOutput(appContext, lead + outputText)
             if (committed) latencyTrace?.let { logLatency(it, "outputCommitted") }
             // Floating button (#156): the accessibility insert can be silently swallowed by some app fields
-            // (Gemini's Compose box, WebViews). Don't flash a false green check — surface an error, and
-            // put the text somewhere the user can actually reach.
+            // (Gemini's Compose box, WebViews). Don't flash a false green check — surface an error below
+            // after running the shared history and long-form recovery hooks.
             if (!committed && outputTarget == OutputTarget.OVERLAY && outputText.isNotEmpty()) {
-                rememberLastDictation(appContext, outputText)
-                if (capture?.isReplay != true) {
-                    DictateStats.recordDictation(prefs, outputText, recordedSeconds)
-                }
-                recordHistory(appContext, outputText, originalForHistory, recordedSeconds, capture, reworded = isLive)
-                discardRetainedAudio()
-                // The clipboard is the recovery route, and only here (issue #277). The old message sent
-                // people to "Reinsert", which lives in the Dictate keyboard — unreachable for exactly the
-                // people who hit this, since they are using the floating button with another keyboard.
-                // Copying on failure alone keeps the clipboard (and the Samsung toast) out of the way of
-                // everyone whose insert works; the always-copy setting (#214) stays what it is.
-                reportOverlayInsertFailure(appContext, committed, outputText)
-                return
+                overlayInsertFailed = true
             }
         }
         // Re-insert safety net (issue #111) + lifetime stats (issue #142) + history log (issue #140).
@@ -2685,11 +2737,23 @@ object DictateController {
             appContext, dictated, originalForHistory, recordedSeconds, capture, reworded = isLive,
         )
         discardRetainedAudio()
-        // Resolve recovery retention before notice priority so a swallowed rewording error cannot drop
-        // an incomplete long-form recording when History did not keep the audio.
+        // Resolve recovery retention before notice priority so a swallowed rewording or overlay insert
+        // failure cannot drop an incomplete long-form recording when History did not keep the audio.
         onAfterHistoryRecorded?.invoke(audioKeptInHistory)
         if (!shouldCommit()) return
         val resolvedNotice = endNoticeAfterHistory?.invoke(audioKeptInHistory) ?: endNotice
+        if (overlayInsertFailed) {
+            if (!sensitive) {
+                copyToSystemClipboard(appContext, outputText)
+            }
+            val insertError = UiState.Error(
+                message = appContext.getString(
+                    if (sensitive) R.string.dictate__error_unknown else R.string.dictate__error_overlay_insert_clipboard,
+                ),
+            )
+            _state.value = resolveOverlayInsertFailureNotice(resolvedNotice, insertError)
+            return
+        }
         // If recovery relies on the Resend chip, keep it accessible instead of hiding it behind a
         // secondary rewording error notice that auto-dismisses without a resend action.
         if (resolvedNotice?.action == ErrorAction.RESEND) {
@@ -3163,7 +3227,18 @@ object DictateController {
         target: OutputTarget,
         text: String,
         copyEnabled: Boolean,
-    ): Boolean = target == OutputTarget.OVERLAY && text.isNotEmpty() && copyEnabled
+        sensitive: Boolean = false,
+    ): Boolean = target == OutputTarget.OVERLAY && text.isNotEmpty() && copyEnabled && !sensitive
+
+    /**
+     * When an overlay commit fails (e.g. accessibility service disconnected or field swallowed the write),
+     * preserve [resolvedNotice] if long-form recovery relies on its [ErrorAction.RESEND] chip; otherwise
+     * surface [insertError].
+     */
+    internal fun resolveOverlayInsertFailureNotice(
+        resolvedNotice: UiState.Error?,
+        insertError: UiState.Error,
+    ): UiState.Error = if (resolvedNotice?.action == ErrorAction.RESEND) resolvedNotice else insertError
 
     internal fun isSegmentedTargetAllowed(target: OutputTarget): Boolean =
         target != OutputTarget.RECOGNITION_SERVICE
@@ -3592,41 +3667,69 @@ object DictateController {
                 source = source,
                 forceAudio = incomplete,
             )
-            finalizeAndCommit(
-                appContext, assembled, recordedSeconds, live = false,
-                alreadyFormatted = false, finalizeViaComposing = true, capture = capture, handedOver = handedOver,
-                shouldCommit = { finalizeGen == segmentGeneration },
-                onAfterHistoryRecorded = if (incomplete) { audioKeptInHistory ->
-                    if (finalizeGen != segmentGeneration) return@finalizeAndCommit
-                    val canRetain = (!audioKeptInHistory || !audioIsComplete) &&
-                        recoveryWav != null && !sensitive && prefs.dictate.resendButton.get()
-                    if (LongformRecovery.resolveIncompleteNotice(audioKeptInHistory, audioIsComplete, canRetain) ==
-                        LongformRecovery.IncompleteNotice.RESEND_CHIP
-                    ) {
-                        retainedForResend = retainFailedAudio(recoveryWav!!, wasLive = false, recordedSeconds, historyId = null)
-                    }
-                } else null,
-                endNoticeAfterHistory = if (incomplete) { audioKeptInHistory ->
-                    if (finalizeGen != segmentGeneration) return@finalizeAndCommit null
-                    val canRetain = (!audioKeptInHistory || !audioIsComplete) &&
-                        recoveryWav != null && !sensitive && prefs.dictate.resendButton.get()
-                    when (LongformRecovery.resolveIncompleteNotice(audioKeptInHistory, audioIsComplete, canRetain)) {
-                        LongformRecovery.IncompleteNotice.IN_HISTORY -> UiState.Error(
-                            message = appContext.getString(R.string.dictate__longform_incomplete_in_history),
-                            neutral = abandoned,
-                        )
-                        LongformRecovery.IncompleteNotice.RESEND_CHIP -> UiState.Error(
-                            message = appContext.getString(R.string.dictate__longform_incomplete),
+            try {
+                finalizeAndCommit(
+                    appContext, assembled, recordedSeconds, live = false,
+                    alreadyFormatted = false, finalizeViaComposing = true, capture = capture, handedOver = handedOver,
+                    shouldCommit = { finalizeGen == segmentGeneration },
+                    onAfterHistoryRecorded = if (incomplete) { audioKeptInHistory ->
+                        if (finalizeGen != segmentGeneration) return@finalizeAndCommit
+                        val canRetain = (!audioKeptInHistory || !audioIsComplete) &&
+                            recoveryWav != null && !sensitive && prefs.dictate.resendButton.get()
+                        if (LongformRecovery.resolveIncompleteNotice(audioKeptInHistory, audioIsComplete, canRetain) ==
+                            LongformRecovery.IncompleteNotice.RESEND_CHIP
+                        ) {
+                            retainedForResend = retainFailedAudio(recoveryWav!!, wasLive = false, recordedSeconds, historyId = null)
+                        }
+                    } else null,
+                    endNoticeAfterHistory = if (incomplete) { audioKeptInHistory ->
+                        if (finalizeGen != segmentGeneration) return@finalizeAndCommit null
+                        val canRetain = (!audioKeptInHistory || !audioIsComplete) &&
+                            recoveryWav != null && !sensitive && prefs.dictate.resendButton.get()
+                        when (LongformRecovery.resolveIncompleteNotice(audioKeptInHistory, audioIsComplete, canRetain)) {
+                            LongformRecovery.IncompleteNotice.IN_HISTORY -> UiState.Error(
+                                message = appContext.getString(R.string.dictate__longform_incomplete_in_history),
+                                neutral = abandoned,
+                            )
+                            LongformRecovery.IncompleteNotice.RESEND_CHIP -> UiState.Error(
+                                message = appContext.getString(R.string.dictate__longform_incomplete),
+                                action = if (retainedForResend) ErrorAction.RESEND else ErrorAction.NONE,
+                                neutral = abandoned,
+                            )
+                            LongformRecovery.IncompleteNotice.PLAIN_INCOMPLETE -> UiState.Error(
+                                message = appContext.getString(R.string.dictate__longform_incomplete),
+                                neutral = abandoned,
+                            )
+                        }
+                    } else null,
+                )
+            } catch (c: CancellationException) {
+                throw c
+            } catch (e: Exception) {
+                // A spoken command trigger detected inside finalizeAndCommit can throw from requestReword().
+                // Catch it here so the segmented finalizer never crashes uncaught or deletes recoverable audio.
+                Log.w(LATENCY_LOG_TAG, "segmented finalization failed: ${e.message}", e)
+                val historyId = if (recoveryWav != null) {
+                    recordFailedHistoryWithStatus(
+                        appContext, recoveryWav, account.providerId, providerName, model, language,
+                        recordedSeconds, source, sensitive,
+                    )?.id
+                } else null
+                if (!sensitive && recoveryWav != null && prefs.dictate.resendButton.get()) {
+                    retainedForResend = retainFailedAudio(recoveryWav, wasLive = false, recordedSeconds, historyId = historyId)
+                }
+                if (finalizeGen == segmentGeneration) {
+                    _state.value = if (e is DictateApiException) {
+                        apiError(e, appContext, canResend = retainedForResend, stage = Stage.REWORDING)
+                    } else {
+                        UiState.Error(
+                            message = appContext.getString(R.string.dictate__error_rewording_failed),
                             action = if (retainedForResend) ErrorAction.RESEND else ErrorAction.NONE,
-                            neutral = abandoned,
-                        )
-                        LongformRecovery.IncompleteNotice.PLAIN_INCOMPLETE -> UiState.Error(
-                            message = appContext.getString(R.string.dictate__longform_incomplete),
-                            neutral = abandoned,
+                            detail = e.message,
                         )
                     }
-                } else null,
-            )
+                }
+            }
         } finally {
             if (!retainedForResend) {
                 recoveryWavRef.get()?.let { withContext(NonCancellable + Dispatchers.IO) { runCatching { it.delete() } } }
@@ -3984,15 +4087,15 @@ object DictateController {
      * the latch was wrong as soon as the floating button could resend a dictation the keyboard had started
      * (#437): its text went to the keyboard's editor, which was not on screen.
      */
-    fun sendRetainedAudio(context: Context, target: OutputTarget? = null) {
+    fun sendRetainedAudio(context: Context, target: OutputTarget? = null): Boolean {
         if (_state.value !is UiState.Error && _state.value !is UiState.Interrupted &&
             _state.value !is UiState.Idle
-        ) return
+        ) return false
         val r = retained
         if (r == null || !r.file.exists() || r.file.length() == 0L) {
             discardRetainedAudio()
             _state.value = UiState.Idle
-            return
+            return false
         }
         if (target != null) outputTarget = target else claimKeyboardOutput()
         if (r.reason == RetainReason.INTERRUPTED) scope.launch { clearInterruptedAudioPref() }
@@ -4001,7 +4104,7 @@ object DictateController {
         // The failure it is retrying already has a history row, so this rewrites that one (#358) rather
         // than filing a second entry for the same recording — the chip and the ↻ in the History panel are
         // the same button on the same audio, and they were disagreeing about that.
-        transcribe(context, r.file, r.seconds, gate = false, replayHistoryId = r.historyId)
+        return transcribe(context, r.file, r.seconds, gate = false, replayHistoryId = r.historyId)
     }
 
     /**
@@ -4257,13 +4360,26 @@ object DictateController {
         livePromptArmed = false
         _pendingPrompts.value = emptyList()
         _state.value = UiState.Idle
+        // If a system voice-input recognition was interrupted (e.g. screen off), complete it immediately
+        // so its watchdog cancels and it unregisters from RecognitionBridge before another request can start.
+        if (outputTarget == OutputTarget.RECOGNITION_SERVICE) {
+            val interruptedSessionId = activeRecognitionSessionId.takeIf { it != 0L }
+                ?: dev.patrickgold.florisboard.dictate.recognition.RecognitionBridge.currentSessionId()
+            activeRecognitionSessionId = 0L
+            dev.patrickgold.florisboard.dictate.recognition.RecognitionBridge.completeOutcome(
+                "noSpeech",
+                expectedSessionId = interruptedSessionId.takeIf { it != 0L },
+            )
+        }
 
         val carry = carryOverAudio
         val savedCarrySeconds = carryOverSeconds
         carryOverAudio = null
         carryOverSeconds = 0L
         val appContext = context.applicationContext
-        val instantRecording = prefs.dictate.instantRecording.get()
+        val skipStashForPrivacy = (outputTarget == OutputTarget.OVERLAY && overlayFieldSensitive) ||
+            (outputTarget == OutputTarget.RECOGNITION_SERVICE && recognitionFieldSensitive)
+        val instantRecording = prefs.dictate.instantRecording.get() || skipStashForPrivacy
         val dest = interruptedAudioFile(appContext)
         val newValid = audioFile != null && audioFile.exists() && audioFile.length() > 0L
 
@@ -4746,9 +4862,14 @@ object DictateController {
             state.isIncognitoMode || state.keyVariation == KeyVariation.PASSWORD
         }.getOrDefault(false)
         // Off the main thread like every other accessibility round trip (see [writeToSink]).
-        OutputTarget.OVERLAY -> withContext(Dispatchers.IO) {
-            runCatching { DictateAccessibilityService.focusedFieldIsPassword() }.getOrDefault(false)
-        }
+        // Combine the live check with the sensitivity captured at recording start / service teardown so
+        // focus changes, screen-off, or service disconnect can never drop password-field protection.
+        OutputTarget.OVERLAY -> resolveOverlayFieldSensitivity(
+            capturedSensitive = overlayFieldSensitive,
+            liveSensitive = withContext(Dispatchers.IO) {
+                runCatching { DictateAccessibilityService.focusedFieldIsPassword() }.getOrDefault(false)
+            },
+        )
         OutputTarget.RECOGNITION_SERVICE -> recognitionFieldSensitive
     }
 

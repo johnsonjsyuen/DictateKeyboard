@@ -52,4 +52,46 @@ class BubbleLivePreviewTest {
         assertEquals("…ellschaft", shown)
         assertEquals(10, shown.length)
     }
+
+    @Test
+    fun `long space-less CJK text shrinks from the front until it fits narrow or large-font lines`() {
+        val cjk = "这是一段没有空格的非常长的中文语音转写测试内容用来验证大字体下最多三行字幕不会截断最新说出的结尾文字"
+        var shown = BubbleLivePreview.tail(cjk)
+        // Simulate a large-font narrow card where at most 12 code points fit across 3 lines.
+        var steps = 0
+        while (shown.codePointCount(0, shown.length) > 12) {
+            shown = BubbleLivePreview.dropLeadingChunk(shown) ?: break
+            steps++
+            assertTrue(steps < 50)
+        }
+        assertTrue(shown.startsWith("…"))
+        assertTrue(shown.endsWith("结尾文字"))
+        assertTrue(shown.codePointCount(0, shown.length) <= 12)
+    }
+
+    @Test
+    fun `dropLeadingChunk never splits surrogate pairs and stops at one code point`() {
+        val emojis = "…😀😁😂😃😄"
+        var current: String? = emojis
+        var iterations = 0
+        while (current != null) {
+            // Every UTF-16 character sequence must remain well-formed (no unpaired surrogates).
+            for (i in current.indices) {
+                val c = current[i]
+                if (Character.isHighSurrogate(c)) {
+                    assertTrue(i + 1 < current.length && Character.isLowSurrogate(current[i + 1]))
+                } else if (Character.isLowSurrogate(c)) {
+                    assertTrue(i > 0 && Character.isHighSurrogate(current[i - 1]))
+                }
+            }
+            val next = BubbleLivePreview.dropLeadingChunk(current)
+            if (next == null) {
+                assertEquals("…😄", current)
+                break
+            }
+            current = next
+            iterations++
+            assertTrue(iterations < 10)
+        }
+    }
 }
