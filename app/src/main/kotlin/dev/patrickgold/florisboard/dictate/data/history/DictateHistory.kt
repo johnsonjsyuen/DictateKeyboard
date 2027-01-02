@@ -17,6 +17,7 @@ import androidx.room.Dao
 import androidx.room.Database
 import androidx.room.Entity
 import androidx.room.Insert
+import androidx.room.OnConflictStrategy
 import androidx.room.PrimaryKey
 import androidx.room.Query
 import androidx.room.Room
@@ -111,6 +112,9 @@ interface DictateHistoryDao {
 
     @Insert
     suspend fun insert(entry: DictateHistoryEntry): Long
+
+    @Insert(onConflict = OnConflictStrategy.IGNORE)
+    suspend fun restoreEntries(entries: List<DictateHistoryEntry>)
 
     // A successful re-transcribe also clears the failed flag (the recovery succeeded). [originalText] is
     // rewritten in the same statement on purpose: the new run produced its own raw transcript, and leaving
@@ -207,16 +211,31 @@ object DictateHistoryStore {
      * history file up by extension, the path is stored per row — see [audioFileFor] for the one place
      * that had to reconstruct a name and now searches instead.
      */
+    private val uniqueAudioSeq = java.util.concurrent.atomic.AtomicLong(0L)
+
     private fun audioFileName(id: Long, audio: File): String {
         val container = AudioContainer.of(audio)
         val extension = container.extension.ifEmpty { audio.extension.lowercase().ifEmpty { "bin" } }
         return "$id.$extension"
     }
 
-    /** An entry's retained audio in [dir], whatever extension it was stored under. */
-    private fun audioFileFor(dir: File, id: Long): File? =
-        dir.listFiles { file -> file.isFile && file.nameWithoutExtension == id.toString() }
-            ?.firstOrNull { it.length() > 0L }
+    /**
+     * Generates a unique per-attempt filename for [id] so rollback cleanup after a rolled-back
+     * SQLite AUTOINCREMENT id can never collide with or delete a concurrent writer's audio file.
+     */
+    internal fun uniqueAudioFileName(id: Long, audio: File): String {
+        val container = AudioContainer.of(audio)
+        val extension = container.extension.ifEmpty { audio.extension.lowercase().ifEmpty { "bin" } }
+        return "${id}_${System.nanoTime()}_${uniqueAudioSeq.incrementAndGet()}.$extension"
+    }
+
+    /** An entry's retained audio in [dir], whatever extension (or unique suffix) it was stored under. */
+    private fun audioFileFor(dir: File, id: Long): File? {
+        val prefix = "${id}_"
+        return dir.listFiles { file ->
+            file.isFile && (file.nameWithoutExtension == id.toString() || file.nameWithoutExtension.startsWith(prefix))
+        }?.firstOrNull { it.length() > 0L }
+    }
 
     /** Reactive stream of all entries, newest first — for the settings screen and the in-keyboard panel. */
     fun flow(context: Context): Flow<List<DictateHistoryEntry>> = db(context).dao().getAllAsFlow()
@@ -598,7 +617,7 @@ object DictateHistoryStore {
                 )
             },
             publishAudio = { id, staged ->
-                val dest = File(audioDir(context).apply { mkdirs() }, audioFileName(id, staged))
+                val dest = File(audioDir(context).apply { mkdirs() }, uniqueAudioFileName(id, staged))
                 if (staged.renameTo(dest)) {
                     dest
                 } else {
@@ -613,6 +632,18 @@ object DictateHistoryStore {
             deleteRow = { rowId -> dao.delete(rowId) },
             clearAudioRow = { rowId -> dao.clearAudio(rowId) },
             getEntry = { rowId -> dao.getById(rowId) },
+            compensatePostCommitRollback = { committedId, evictedEntries, clearedAudioEntries ->
+                database.withTransaction {
+                    dao.delete(committedId)
+                    if (evictedEntries.isNotEmpty()) {
+                        dao.restoreEntries(evictedEntries)
+                    }
+                    for (entry in clearedAudioEntries) {
+                        val path = entry.audioPath ?: continue
+                        dao.setAudio(entry.id, path, entry.audioBytes)
+                    }
+                }
+            },
             fileExistsNonEmpty = { path ->
                 val file = File(path)
                 file.exists() && file.length() > 0L
@@ -636,6 +667,11 @@ object DictateHistoryStore {
         deleteRow: suspend (Long) -> Unit,
         clearAudioRow: suspend (Long) -> Unit,
         getEntry: suspend (Long) -> DictateHistoryEntry?,
+        compensatePostCommitRollback: suspend (
+            committedId: Long,
+            evictedEntries: List<DictateHistoryEntry>,
+            clearedAudioEntries: List<DictateHistoryEntry>,
+        ) -> Unit,
         fileExistsNonEmpty: (String) -> Boolean,
         deleteFile: (String) -> Unit,
         enqueueExport: (Long) -> Unit,
@@ -648,6 +684,8 @@ object DictateHistoryStore {
         }
         var publishedAudioPath: String? = null
         val filesToDeleteAfterCommit = mutableListOf<String>()
+        var evictedEntriesSnapshot: List<DictateHistoryEntry> = emptyList()
+        var clearedAudioEntriesSnapshot: List<DictateHistoryEntry> = emptyList()
         val committed = try {
             runInTransaction {
                 if (!isStillAllowed()) throw PrivacyAbortedException()
@@ -680,6 +718,8 @@ object DictateHistoryStore {
                 // Final privacy check immediately before transaction commit — zero I/O or Room
                 // mutations happen after this check, so rejected entries never commit or evict.
                 if (!isStillAllowed()) throw PrivacyAbortedException()
+                evictedEntriesSnapshot = plan.entriesToDelete.toList()
+                clearedAudioEntriesSnapshot = plan.audioToClear.toList()
                 filesToDeleteAfterCommit.addAll(stagedEvicted)
                 RecordResult(id = id, audioKept = audioKept)
             }
@@ -694,15 +734,28 @@ object DictateHistoryStore {
             publishedAudioPath?.let { runCatching { deleteFile(it) } }
             throw t
         }
+        // If sensitivity latched while Room was committing the transaction, compensate BEFORE
+        // deleting any evicted WAV files: delete the sensitive row and its unique audio file,
+        // and restore every evicted legitimate row & audio link.
+        if (!isStillAllowed()) {
+            runCatching {
+                compensatePostCommitRollback(
+                    committed.id,
+                    evictedEntriesSnapshot,
+                    clearedAudioEntriesSnapshot,
+                )
+            }
+            stagedCacheFile?.let { runCatching { deleteFile(it.absolutePath) } }
+            publishedAudioPath?.let { runCatching { deleteFile(it) } }
+            return null
+        }
         stagedCacheFile?.let {
             if (it.absolutePath != publishedAudioPath) runCatching { deleteFile(it.absolutePath) }
         }
         for (path in filesToDeleteAfterCommit) {
             runCatching { deleteFile(path) }
         }
-        if (isStillAllowed()) {
-            enqueueExport(committed.id)
-        }
+        enqueueExport(committed.id)
         return committed
     }
 

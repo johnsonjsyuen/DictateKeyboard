@@ -951,6 +951,7 @@ class DictationSeamAndPreviewTest {
                 if (idx >= 0) committedDb[idx] = committedDb[idx].copy(audioPath = null, audioBytes = 0L)
             },
             getEntry = { rowId -> committedDb.firstOrNull { it.id == rowId } },
+            compensatePostCommitRollback = { _, _, _ -> },
             fileExistsNonEmpty = { path ->
                 // Latch sensitivity right at the final filesystem check before commit!
                 sensitivityLatched.set(true)
@@ -966,6 +967,77 @@ class DictationSeamAndPreviewTest {
         assertTrue(stagedFile.absolutePath in deletedFiles)
         assertTrue(publishedFile.absolutePath in deletedFiles)
         assertTrue(exportedIds.isEmpty())
+
+        // Case 1b: sensitivity latches AFTER block() returns but BEFORE runInTransaction returns (commit-time latch).
+        // Compensating rollback MUST delete row 2, restore existingEntry, preserve /history/1.wav, and skip export!
+        deletedFiles.clear()
+        exportedIds.clear()
+        sensitivityLatched.set(false)
+        val commitTimeRejected = dev.patrickgold.florisboard.dictate.data.history.DictateHistoryStore.executeAtomicFreshRecord(
+            isStillAllowed = { !sensitivityLatched.get() },
+            stageAudio = { stagedFile },
+            runInTransaction = { block ->
+                val result = block()
+                // Simulate sensitivity latching while Room is committing the transaction.
+                sensitivityLatched.set(true)
+                result
+            },
+            insertRow = {
+                committedDb.add(
+                    existingEntry.copy(
+                        id = 2L,
+                        text = "commit-time secret",
+                        createdAt = 200L,
+                        audioPath = null,
+                        audioBytes = 0L,
+                    ),
+                )
+                2L
+            },
+            publishAudio = { _, _ -> publishedFile },
+            linkAudio = { id, dest ->
+                val idx = committedDb.indexOfFirst { it.id == id }
+                if (idx >= 0) committedDb[idx] = committedDb[idx].copy(audioPath = dest.absolutePath, audioBytes = 1024L)
+            },
+            loadAll = { committedDb.sortedByDescending { it.createdAt } },
+            maxEntries = 1,
+            ageCutoff = 0L,
+            budgetBytes = 10_000L,
+            deleteRow = { rowId -> committedDb.removeAll { it.id == rowId } },
+            clearAudioRow = { rowId ->
+                val idx = committedDb.indexOfFirst { it.id == rowId }
+                if (idx >= 0) committedDb[idx] = committedDb[idx].copy(audioPath = null, audioBytes = 0L)
+            },
+            getEntry = { rowId -> committedDb.firstOrNull { it.id == rowId } },
+            compensatePostCommitRollback = { committedId, evicted, cleared ->
+                committedDb.removeAll { it.id == committedId }
+                for (entry in evicted) {
+                    if (committedDb.none { it.id == entry.id }) committedDb.add(entry)
+                }
+                for (entry in cleared) {
+                    val idx = committedDb.indexOfFirst { it.id == entry.id }
+                    if (idx >= 0) committedDb[idx] = committedDb[idx].copy(audioPath = entry.audioPath, audioBytes = entry.audioBytes)
+                }
+            },
+            fileExistsNonEmpty = { path -> path == publishedFile.absolutePath },
+            deleteFile = { path -> deletedFiles.add(path) },
+            enqueueExport = { id -> exportedIds.add(id) },
+        )
+
+        assertNull(commitTimeRejected)
+        assertEquals(listOf(existingEntry), committedDb)
+        assertFalse("/history/1.wav" in deletedFiles)
+        assertTrue(stagedFile.absolutePath in deletedFiles)
+        assertTrue(publishedFile.absolutePath in deletedFiles)
+        assertTrue(exportedIds.isEmpty())
+
+        // Unique per-attempt audio filenames never collide even for identical SQLite row IDs.
+        val sampleFile = java.io.File("/tmp/sample.wav")
+        val nameA = dev.patrickgold.florisboard.dictate.data.history.DictateHistoryStore.uniqueAudioFileName(2L, sampleFile)
+        val nameB = dev.patrickgold.florisboard.dictate.data.history.DictateHistoryStore.uniqueAudioFileName(2L, sampleFile)
+        assertTrue(nameA.startsWith("2_"))
+        assertTrue(nameB.startsWith("2_"))
+        assertTrue(nameA != nameB)
 
         // Case 2: sensitivity does NOT latch -> transaction commits row 2, evicts row 1 + deletes /history/1.wav, and exports row 2.
         deletedFiles.clear()
@@ -999,6 +1071,7 @@ class DictationSeamAndPreviewTest {
             deleteRow = { rowId -> committedDb.removeAll { it.id == rowId } },
             clearAudioRow = { },
             getEntry = { rowId -> committedDb.firstOrNull { it.id == rowId } },
+            compensatePostCommitRollback = { _, _, _ -> },
             fileExistsNonEmpty = { path -> path == publishedFile.absolutePath },
             deleteFile = { path -> deletedFiles.add(path) },
             enqueueExport = { id -> exportedIds.add(id) },
