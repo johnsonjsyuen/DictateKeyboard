@@ -62,32 +62,56 @@ object ClipboardFileStorage {
     }
 
 
-    /**
-     * Insert file from backup if not existing
-     *
-     * @param context the application context
-     * @param file the file to be inserted
-     */
+    internal const val RESTORE_TEMP_PREFIX = ".restore_"
+    internal const val RESTORE_TEMP_SUFFIX = ".tmp"
+
     /**
      * Atomically copies [file] into clipboard storage when no file with the same name exists yet,
-     * staging via an exclusively created temporary file so partial writes on error never leave a
-     * corrupt destination behind. Returns the newly published destination file for rollback on
-     * restore failure, or null when a pre-existing file was kept untouched.
+     * staging via an exclusively created temporary file and publishing via atomic no-replace hard
+     * linking ([java.nio.file.Files.createLink]) so partial writes never leave a corrupt destination
+     * and concurrent writers can never overwrite an existing file. Returns the newly published
+     * destination file for rollback on restore failure, or null when a pre-existing file was kept.
      */
     fun insertFileFromBackupIfNotExisting(context: Context, file: FsFile): FsFile? =
         copyBackupFileAtomically(file, context.clipboardFilesDir, file.name)
+
+    /**
+     * Removes abandoned staging files (`.restore_*.tmp`) left behind if a previous process crashed
+     * mid-restore, leaving all valid clipboard media files intact. Callers must hold the clipboard
+     * restore lock so active staging files are never touched.
+     */
+    fun pruneAbandonedRestoreTempFiles(context: Context): Int =
+        pruneAbandonedRestoreTempFiles(context.clipboardFilesDir)
+
+    internal fun pruneAbandonedRestoreTempFiles(destDir: FsFile): Int {
+        val files = destDir.listFiles() ?: return 0
+        var removed = 0
+        for (file in files) {
+            if (file.isFile &&
+                file.name.startsWith(RESTORE_TEMP_PREFIX) &&
+                file.name.endsWith(RESTORE_TEMP_SUFFIX)
+            ) {
+                if (runCatching { file.delete() }.getOrDefault(false)) {
+                    removed++
+                }
+            }
+        }
+        return removed
+    }
 
     internal fun copyBackupFileAtomically(
         src: FsFile,
         destDir: FsFile,
         fileName: String,
         copyStream: (java.io.InputStream, java.io.OutputStream) -> Unit = { input, output -> input.copyTo(output) },
+        publishTempFile: (java.nio.file.Path, java.nio.file.Path) -> Unit = { tempPath, destPath ->
+            java.nio.file.Files.createLink(destPath, tempPath)
+        },
     ): FsFile? {
         destDir.mkdirs()
         val dest = destDir.subFile(fileName)
         if (dest.isFile) return null
-        val temp = java.io.File.createTempFile(".restore_", ".tmp", destDir)
-        var published = false
+        val temp = java.io.File.createTempFile(RESTORE_TEMP_PREFIX, RESTORE_TEMP_SUFFIX, destDir)
         try {
             src.inputStream().use { input ->
                 temp.outputStream().use { output ->
@@ -95,31 +119,19 @@ object ClipboardFileStorage {
                     output.flush()
                 }
             }
-            if (dest.isFile) {
-                return null
-            }
-            try {
-                java.nio.file.Files.move(
-                    temp.toPath(),
-                    dest.toPath(),
-                    java.nio.file.StandardCopyOption.ATOMIC_MOVE,
-                )
-                published = true
+            return try {
+                publishTempFile(temp.toPath(), dest.toPath())
+                dest
             } catch (_: java.nio.file.FileAlreadyExistsException) {
-                return null
-            } catch (_: UnsupportedOperationException) {
-                if (dest.isFile) return null
-                if (!temp.renameTo(dest)) {
-                    if (dest.isFile) return null
-                    throw java.io.IOException("Failed to publish restored clipboard file: $fileName")
-                }
-                published = true
+                null
+            } catch (e: UnsupportedOperationException) {
+                throw java.io.IOException(
+                    "Atomic no-replace publish unsupported for restored clipboard file: $fileName",
+                    e,
+                )
             }
-            return dest
         } finally {
-            if (!published) {
-                runCatching { temp.delete() }
-            }
+            runCatching { temp.delete() }
         }
     }
 
