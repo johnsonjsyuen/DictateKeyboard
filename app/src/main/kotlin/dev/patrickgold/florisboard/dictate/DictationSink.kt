@@ -223,7 +223,14 @@ class ImeDictationSink(context: Context) : DictationSink {
         }
         // Atomic swap of the streamed preview for the finished/reworded text (keeps the common prefix,
         // replaces only the divergent tail in one batch → no character-by-character flicker).
-        val shown = if (surface == PreviewSurface.AppFresh) "" else prevText
+        // Require positive verification before any destructive delete in an app editor so an editor
+        // whose surrounding-text probes became unavailable never loses unrelated text.
+        val candidate = if (surface == PreviewSurface.AppFresh) "" else prevText
+        val shown = verifiedAppPreviewBaseline(
+            shown = candidate,
+            showsItsText = editorInstance.activeFieldShowsItsText(),
+            textBeforeCursor = if (candidate.isEmpty()) "" else editorInstance.textBeforeCursorFromEditor(candidate.length),
+        )
         if (shown == finalText) return true
         val cp = shown.commonPrefixWith(finalText).length
         editorInstance.replaceTextBeforeCursor(shown.length - cp, finalText.substring(cp))
@@ -238,7 +245,17 @@ class ImeDictationSink(context: Context) : DictationSink {
             is PreviewSurface.Field -> applyFieldDiff(surface.field, prevText, "")
             // Atomic delete of the whole streamed preview in one batch. Doing this per-character (backspaces)
             // ANRs and can kill the keyboard when a long dictation is cancelled mid-recording.
-            PreviewSurface.App -> if (appHolds(prevText)) editorInstance.replaceTextBeforeCursor(prevText.length, "")
+            // Never delete blindly when the editor does not show its text or cannot be read back.
+            PreviewSurface.App -> {
+                val verified = verifiedAppPreviewBaseline(
+                    shown = prevText,
+                    showsItsText = editorInstance.activeFieldShowsItsText(),
+                    textBeforeCursor = editorInstance.textBeforeCursorFromEditor(prevText.length),
+                )
+                if (verified.isNotEmpty()) {
+                    editorInstance.replaceTextBeforeCursor(verified.length, "")
+                }
+            }
             PreviewSurface.AppFresh -> Unit
         }
     }
@@ -305,8 +322,16 @@ class ImeDictationSink(context: Context) : DictationSink {
             // so the field stays byte-identical to what we tracked), no composing-region collision.
             editorInstance.commitTextRaw(new.substring(cp))
         } else {
-            // A revision (provider rewrote the tail): replace it in one atomic batch, never per-character.
-            editorInstance.replaceTextBeforeCursor(deleteLen, new.substring(cp))
+            // A revision (provider rewrote the tail): require positive verification before deleting
+            // in an app editor so an unreadable editor never receives blind destructive deletes.
+            val verified = verifiedAppPreviewBaseline(
+                shown = old,
+                showsItsText = editorInstance.activeFieldShowsItsText(),
+                textBeforeCursor = editorInstance.textBeforeCursorFromEditor(old.length),
+            )
+            if (verified.isNotEmpty()) {
+                editorInstance.replaceTextBeforeCursor(deleteLen, new.substring(cp))
+            }
         }
     }
 
@@ -338,3 +363,17 @@ internal fun readableAppSurroundingText(
     isUnspecified: Boolean,
     showsItsText: Boolean,
 ): String? = if (isRaw || isUnspecified || !showsItsText) null else text
+
+/**
+ * Resolves the verified preview baseline that may be destructively deleted or replaced in an app
+ * editor. When the editor does not show its text or its surrounding text cannot be read back, returns
+ * `""` so callers never issue blind destructive deletes against an unreadable editor.
+ */
+internal fun verifiedAppPreviewBaseline(
+    shown: String,
+    showsItsText: Boolean,
+    textBeforeCursor: String?,
+): String {
+    if (shown.isEmpty()) return ""
+    return if (showsItsText && textBeforeCursor?.endsWith(shown) == true) shown else ""
+}

@@ -166,7 +166,9 @@ class DictationSeamAndPreviewTest {
         assertTrue(relinquished)
         assertTrue(written.isEmpty())
 
-        // Even if owner matches, an unreadable terminal (canShowPreview = false) must block updates.
+        // Even if owner matches, an unreadable terminal (canShowPreview = false) must block updates
+        // AND relinquish the existing preview so later clears/finalizations never delete blindly.
+        var relinquishedOnUnreadable = false
         val wroteUnreadable = DictateController.runValidatedPreviewWrite(
             isStillValid = { true },
             captureFieldIdentity = { "ime:1:com.termux:1" },
@@ -175,21 +177,115 @@ class DictationSeamAndPreviewTest {
             canShowPreview = { false },
             resolveSeam = { "stale-seam" },
             applyPreview = { seam, _ -> written.add(seam) },
-            onFieldChanged = {},
+            onFieldChanged = { relinquishedOnUnreadable = true },
         )
         assertFalse(wroteUnreadable)
+        assertTrue(relinquishedOnUnreadable)
+        assertTrue(written.isEmpty())
+
+        // Eligibility lost while resolveSeam is suspended must also relinquish an existing preview.
+        val lookupStarted = CompletableDeferred<Unit>()
+        val resumeLookup = CompletableDeferred<Unit>()
+        var canShow = true
+        var relinquishedAfterLookup = false
+        val job = launch(Dispatchers.Unconfined) {
+            DictateController.runValidatedPreviewWrite(
+                isStillValid = { true },
+                captureFieldIdentity = { "ime:1:com.termux:1" },
+                activeFieldIdentity = { "ime:1:com.termux:1" },
+                hasShownPreview = { true },
+                canShowPreview = { canShow },
+                resolveSeam = {
+                    lookupStarted.complete(Unit)
+                    resumeLookup.await()
+                    "stale-seam"
+                },
+                applyPreview = { seam, _ -> written.add(seam) },
+                onFieldChanged = { relinquishedAfterLookup = true },
+            )
+        }
+        lookupStarted.await()
+        canShow = false
+        resumeLookup.complete(Unit)
+        job.join()
+        assertTrue(relinquishedAfterLookup)
         assertTrue(written.isEmpty())
     }
 
     @Test
-    fun `final commit seam revalidation blocks insertion when IME field changes during dictionary lookup`() = runBlocking {
+    fun `unreadable app editor never allows blind destructive preview baseline`() {
+        // Readable editor ending with the shown preview verifies positively.
+        assertEquals(
+            "hello world",
+            verifiedAppPreviewBaseline(
+                shown = "hello world",
+                showsItsText = true,
+                textBeforeCursor = "Say hello world",
+            ),
+        )
+        // Editor that stopped showing its text (e.g. restarted into terminal/raw-probe-failing state).
+        assertEquals(
+            "",
+            verifiedAppPreviewBaseline(
+                shown = "hello world",
+                showsItsText = false,
+                textBeforeCursor = "Say hello world",
+            ),
+        )
+        // Unavailable read (null) must NEVER be treated as holding the preview.
+        assertEquals(
+            "",
+            verifiedAppPreviewBaseline(
+                shown = "hello world",
+                showsItsText = true,
+                textBeforeCursor = null,
+            ),
+        )
+        // Edited/mismatched text before cursor must not be deleted.
+        assertEquals(
+            "",
+            verifiedAppPreviewBaseline(
+                shown = "hello world",
+                showsItsText = true,
+                textBeforeCursor = "Say hello edited",
+            ),
+        )
+    }
+
+    @Test
+    fun `final commit seam revalidation blocks insertion when focus moves during post-processing or dictionary lookup`() = runBlocking {
+        // Case 1: Focus switches from field A to password field B during suspending post-processing
+        // (before resolveFinalCommitSeam is even reached, after onImeFieldChanged relinquished preview).
+        val originFieldA = "ime:1:com.example.notes:1"
+        var currentField = originFieldA
+        var seamLookupCalled = false
+
+        // Simulate focus change to password field B while auto-formatting/rewording is suspended.
+        currentField = "ime:2:com.example.bank:99"
+        val (fallbackSeam, sameFieldAfterFormatting) = DictateController.resolveFinalCommitSeam(
+            requireSameField = true,
+            originFieldIdentity = originFieldA,
+            fallbackSeam = "NONE",
+            captureFieldIdentity = { currentField },
+            resolveSeam = {
+                seamLookupCalled = true
+                "bank-seam"
+            },
+        )
+        assertFalse(sameFieldAfterFormatting)
+        assertEquals("NONE", fallbackSeam)
+        assertFalse(seamLookupCalled)
+
+        // Case 2: Focus stays on field A through formatting, then moves to password field B during seam lookup.
+        currentField = originFieldA
         val lookupStarted = CompletableDeferred<Unit>()
         val resumeLookup = CompletableDeferred<Unit>()
-        var currentField = "ime:1:com.example.notes:1"
 
         val deferred = async(Dispatchers.Default) {
             DictateController.resolveFinalCommitSeam(
                 requireSameField = true,
+                originFieldIdentity = originFieldA,
+                fallbackSeam = "NONE",
                 captureFieldIdentity = { currentField },
                 resolveSeam = {
                     lookupStarted.complete(Unit)
@@ -207,14 +303,64 @@ class DictationSeamAndPreviewTest {
         val (_, sameField) = deferred.await()
         assertFalse(sameField)
 
-        // When field stays stable across lookup, insertion proceeds.
+        // Case 3: When field stays stable across formatting and lookup, insertion proceeds.
         val (seamStable, sameFieldStable) = DictateController.resolveFinalCommitSeam(
             requireSameField = true,
+            originFieldIdentity = currentField,
+            fallbackSeam = "NONE",
             captureFieldIdentity = { currentField },
             resolveSeam = { "bank-seam" },
         )
         assertEquals("bank-seam", seamStable)
         assertTrue(sameFieldStable)
+    }
+
+    @Test
+    fun `rapid synchronous focus transitions bump generation without conflation and block delayed preview completion`() = runBlocking {
+        val tracker = dev.patrickgold.florisboard.ime.keyboard.InternalFieldSessionTracker()
+        val lookupStarted = CompletableDeferred<Unit>()
+        val resumeLookup = CompletableDeferred<Unit>()
+        val written = mutableListOf<String>()
+        var relinquished = false
+
+        val tokenBefore = tracker.formatToken(
+            imeFieldGen = 3L,
+            field = dev.patrickgold.florisboard.ime.keyboard.KeyboardManager.InternalField.TRANSLATE,
+        )
+        val previewJob = launch(Dispatchers.Unconfined) {
+            DictateController.runValidatedPreviewWrite(
+                isStillValid = { true },
+                captureFieldIdentity = {
+                    tracker.formatToken(
+                        imeFieldGen = 3L,
+                        field = dev.patrickgold.florisboard.ime.keyboard.KeyboardManager.InternalField.TRANSLATE,
+                    )
+                },
+                activeFieldIdentity = { tokenBefore },
+                hasShownPreview = { false },
+                canShowPreview = { true },
+                resolveSeam = {
+                    lookupStarted.complete(Unit)
+                    resumeLookup.await()
+                    "translate-seam"
+                },
+                applyPreview = { seam, _ -> written.add(seam) },
+                onFieldChanged = { relinquished = true },
+            )
+        }
+
+        lookupStarted.await()
+        // Rapid unfocus -> refocus back onto TRANSLATE happens synchronously on Main:
+        // generation advances twice and cannot be conflated away.
+        val genAfterUnfocus = tracker.nextGeneration()
+        val genAfterRefocus = tracker.nextGeneration()
+        assertTrue(genAfterRefocus > genAfterUnfocus)
+
+        // Delayed preview write from before the unfocus/refocus completes and must be rejected.
+        resumeLookup.complete(Unit)
+        previewJob.join()
+        assertTrue(written.isEmpty())
+        assertTrue(relinquished)
     }
 
     @Test
@@ -274,7 +420,7 @@ class DictationSeamAndPreviewTest {
         }
         previewEntered.await()
 
-        val drainJob = async(Dispatchers.Default) {
+        val drainJob = async(Dispatchers.Unconfined) {
             DictateController.finishAndDrainRealtimeTail(
                 onFinish = {},
                 awaitTail = { true },
@@ -292,8 +438,9 @@ class DictationSeamAndPreviewTest {
         }
 
         drainAttemptingLock.await()
-        kotlinx.coroutines.delay(25)
-        // Barrier check: rejection must NOT have occurred while preview holds the mutex.
+        // Deterministic barrier check (no sleep): drainJob has already entered mutex.withLock and
+        // suspended waiting for previewJob, so rejection must NOT have occurred yet.
+        assertTrue(mutex.isLocked)
         assertFalse(rejected.get())
         assertEquals(listOf("preview:entered"), events.toList())
 

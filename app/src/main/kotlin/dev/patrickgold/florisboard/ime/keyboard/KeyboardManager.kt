@@ -212,7 +212,14 @@ class KeyboardManager(context: Context) : InputKeyEventReceiver {
      */
     val fieldSelection = MutableStateFlow<IntRange?>(null)
     val translateBar by lazy {
-        TranslateBarController(appContext, translateQuery, fieldCursor, translateFocused, fieldSelection)
+        TranslateBarController(
+            appContext,
+            translateQuery,
+            fieldCursor,
+            translateFocused,
+            fieldSelection,
+            onFocusTransition = { onInternalFieldTransition() },
+        )
     }
 
     /** Whether keystrokes currently belong to the translate bar. */
@@ -531,17 +538,6 @@ class KeyboardManager(context: Context) : InputKeyEventReceiver {
             }
             clipboardManager.primaryClipFlow.collectLatestIn(scope) {
                 updateActiveEvaluators()
-            }
-            scope.launch {
-                var lastFocused = translateFocused.value
-                translateFocused.collect { focused ->
-                    if (focused != lastFocused) {
-                        lastFocused = focused
-                        if (translateQuery.value != null) {
-                            onInternalFieldTransition()
-                        }
-                    }
-                }
             }
             scope.launch {
                 combine(
@@ -2053,7 +2049,10 @@ class KeyboardManager(context: Context) : InputKeyEventReceiver {
      */
     fun submitGifSearch(query: String) {
         val q = query.trim()
-        gifSearchQuery.value = null
+        if (gifSearchQuery.value != null) {
+            gifSearchQuery.value = null
+            onInternalFieldTransition()
+        }
         gifSearchSubmit.value = q.ifBlank { null }
         activeState.imeUiMode = ImeUiMode.GIF
     }

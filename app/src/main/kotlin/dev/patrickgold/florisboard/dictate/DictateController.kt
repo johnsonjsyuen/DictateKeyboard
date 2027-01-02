@@ -411,14 +411,18 @@ object DictateController {
     }
 
     /**
-     * Verifies that any currently shown live preview still belongs to the active field; if focus moved
-     * or ownership is missing, relinquishes the preview safely without touching the new editor.
+     * Verifies that any currently shown live preview still belongs to the active field and that the
+     * field is still preview-eligible; if focus moved, ownership is missing, or the editor became
+     * unreadable/sensitive, relinquishes the preview safely without touching the editor.
      */
     private fun ensurePreviewOwnedOrRelinquish(appContext: Context): Boolean {
         if (realtimeShown.isEmpty()) return true
         val owner = activePreviewFieldToken
         val current = currentFieldToken(appContext)
-        if (owner == null || owner != current) {
+        val eligible = previewUnseen == null &&
+            runCatching { sink(appContext).canShowPreview() }.getOrDefault(false) &&
+            !isImePreviewTargetSensitive(appContext)
+        if (owner == null || owner != current || !eligible) {
             relinquishActivePreview()
             return false
         }
@@ -630,30 +634,45 @@ object DictateController {
             onFieldChanged()
             return false
         }
-        if (!canShowPreview()) return false
+        if (!canShowPreview()) {
+            if (hasShownPreview()) onFieldChanged()
+            return false
+        }
         val seam = resolveSeam()
         if (!isStillValid()) return false
         if (captureFieldIdentity() != fieldBefore) {
             onFieldChanged()
             return false
         }
-        if (!canShowPreview()) return false
+        if (!canShowPreview()) {
+            if (hasShownPreview()) onFieldChanged()
+            return false
+        }
         applyPreview(seam, fieldBefore)
         return true
     }
 
     /**
      * Resolves a final-commit seam across a potentially suspending dictionary lookup and revalidates
-     * that the owning IME field identity has not changed before text insertion or auto-enter runs.
+     * that the owning IME field identity captured before finalization/post-processing has not changed
+     * before text insertion or auto-enter runs.
      */
     internal suspend fun <S> resolveFinalCommitSeam(
         requireSameField: Boolean,
+        originFieldIdentity: String?,
+        fallbackSeam: S,
         captureFieldIdentity: () -> String?,
         resolveSeam: suspend () -> S,
     ): Pair<S, Boolean> {
-        val before = captureFieldIdentity()
+        if (requireSameField) {
+            val before = captureFieldIdentity()
+            if (originFieldIdentity == null || before != originFieldIdentity) {
+                return fallbackSeam to false
+            }
+        }
         val seam = resolveSeam()
-        val stillSameField = !requireSameField || (before != null && captureFieldIdentity() == before)
+        val stillSameField = !requireSameField ||
+            (originFieldIdentity != null && captureFieldIdentity() == originFieldIdentity)
         return seam to stillSameField
     }
 
@@ -678,6 +697,9 @@ object DictateController {
     private var segmentedActive = false
     private var segmentedLocalModel: String? = null
     private var segmentedFallbackActiveCount = 0
+    private var segmentOriginFieldToken: String? = null
+    private var segmentOriginFieldGen: Long = 0L
+    private var segmentOriginSensitive: Boolean = false
     private var segmentedFallbackModel: String? = null
     private var segmentNextIndex = 0          // next index to assign to a cut segment (cut order)
     private var segmentCommitIndex = 0        // next index expected by the ordered commit drain
@@ -2282,6 +2304,9 @@ object DictateController {
         latencyTrace: BatchLatencyTrace = BatchLatencyTrace(),
         // A realtime dictation falling back to batch: what the user took over of its preview (#421).
         handedOver: String = "",
+        originFieldToken: String? = currentFieldToken(context.applicationContext),
+        originFieldGen: Long = imeFieldSessionGen.get(),
+        originSensitive: Boolean? = if (outputTarget == OutputTarget.IME) isImePreviewTargetSensitive(context.applicationContext) else null,
     ) {
         logLatency(latencyTrace, "transcribeEntered")
         val account = if (forceLocal) localTranscriptionAccount() else transcriptionAccount()
@@ -2390,7 +2415,7 @@ object DictateController {
                 unwinding?.join()
                 // Asked once, before anything leaves the phone, and by the field the dictation is for. A stop
                 // comes later, often from another app (#437), and the history rows below are decided now too.
-                sensitiveField = isSensitiveDictationField(appContext)
+                sensitiveField = originSensitive ?: isSensitiveDictationField(appContext)
                 if (!sensitiveField) {
                     inFlightResend = RetainedAudio(
                         audioFile, RetainReason.FAILED, live, recordedSeconds,
@@ -2629,6 +2654,9 @@ object DictateController {
                     capture = capture,
                     latencyTrace = latencyTrace,
                     handedOver = handedOver,
+                    originFieldToken = originFieldToken,
+                    originFieldGen = originFieldGen,
+                    originSensitive = sensitiveField,
                 )
                 logLatency(latencyTrace, "finalizeCompleted", finalizeStartedNanos)
                 outcome = "success"
@@ -2766,8 +2794,16 @@ object DictateController {
         onAfterHistoryRecorded: ((audioKeptInHistory: Boolean) -> Unit)? = null,
         endNoticeAfterHistory: ((audioKeptInHistory: Boolean) -> UiState.Error?)? = null,
         shouldCommit: () -> Boolean = { true },
+        // Originating field identity and sensitivity captured BEFORE any suspending finalization,
+        // post-processing, or rewording work so a focus switch mid-formatting never inserts into
+        // another editor (e.g. a password field).
+        originFieldToken: String? = activePreviewFieldToken ?: currentFieldToken(appContext),
+        originFieldGen: Long = imeFieldSessionGen.get(),
+        originSensitive: Boolean? = null,
     ) {
         swallowedRewording = null // this dictation's own slate (issue #284)
+        val requireSameImeField = outputTarget == OutputTarget.IME
+        val resolvedOriginSensitive = originSensitive ?: isSensitiveDictationField(appContext)
         // The spoken command word (#139): a transcript that opens with the user's trigger is an
         // instruction, not something to write down — the same thing the live-prompt chip does, said
         // instead of tapped. Checked here rather than per path so every route into this function is
@@ -2806,7 +2842,11 @@ object DictateController {
             // that stayed lit through the rewording would be the same state shown two ways. The stage
             // after the stop is what UiState.Rewording is for, and the Smartbar already says it.
             _state.value = UiState.Rewording(appContext.getString(R.string.dictate__status_rewording))
-            val selection = sink(appContext).selectedText().takeIf { it.isNotEmpty() }
+            val selection = if (!requireSameImeField || (originFieldToken != null && currentFieldToken(appContext) == originFieldToken)) {
+                sink(appContext).selectedText().takeIf { it.isNotEmpty() }
+            } else {
+                null
+            }
             requestReword(spokenCommand ?: text, selection)
         } else {
             // Normal dictation: auto-formatting + auto-apply prompts, then the prompts the user queued by
@@ -2856,13 +2896,9 @@ object DictateController {
         var continues = false
         // What the field now ends in, separator included, when it is this dictation as written (#468).
         var inField = ""
-        // Capture the target field identity and generation AT INSERTION so a focus change during
-        // suspending dictionary lookup or post-commit work never inserts into the wrong field or binds
-        // held punctuation to another editor.
-        val insertFieldGen = imeFieldSessionGen.get()
-        val insertFieldToken = currentFieldToken(appContext)
-        val originalSensitive = isSensitiveDictationField(appContext)
-        val requireSameImeField = outputTarget == OutputTarget.IME
+        // Use the originating field identity and sensitivity captured before suspending finalization/
+        // post-processing so a focus change during formatting, rewording, or dictionary lookup never
+        // inserts into another editor or binds held punctuation to the wrong field.
         var committedToField = true
         if (finalizeViaComposing) {
             // Realtime (#128): replace the live-streamed preview with the finished (reworded) result via the
@@ -2884,10 +2920,13 @@ object DictateController {
                 outputText
             }
             // A preview already on screen carries the seam decided at its first word; asking the field now
-            // would find our own preview in front of the cursor. Revalidate IME field identity after any
-            // suspending seam lookup so focus changes to another editor (e.g. password field) never commit there.
+            // would find our own preview in front of the cursor. Validate against the originating IME field
+            // identity both before and after any suspending seam lookup so focus changes during formatting
+            // or seam resolution never commit or send Enter into another editor (e.g. a password field).
             val (seam, sameField) = resolveFinalCommitSeam(
                 requireSameField = requireSameImeField,
+                originFieldIdentity = originFieldToken,
+                fallbackSeam = Seam.NONE,
                 captureFieldIdentity = { currentFieldToken(appContext) },
                 resolveSeam = {
                     when {
@@ -2948,6 +2987,8 @@ object DictateController {
             }
             val (seam, sameField) = resolveFinalCommitSeam(
                 requireSameField = requireSameImeField,
+                originFieldIdentity = originFieldToken,
+                fallbackSeam = Seam.NONE,
                 captureFieldIdentity = { currentFieldToken(appContext) },
                 resolveSeam = { seamFor(appContext, outputText) },
             )
@@ -2994,17 +3035,17 @@ object DictateController {
         // When focus switched to another field (e.g. a password field) during seam resolution and we
         // skipped insertion, classify recovery using the originating field's sensitivity so the user's
         // ordinary-field transcript is still preserved in re-insert/history while never entering the new field.
-        val sensitiveForRecovery = if (!committedToField) originalSensitive else null
+        val sensitiveForRecovery = if (!committedToField) resolvedOriginSensitive else null
         rememberLastDictation(appContext, dictated, sensitiveOverride = sensitiveForRecovery)
         lastDictationLead = if (committedToField) lead else ""
         lastDictationTrail = if (committedToField) trail else ""
         previewUnseen = null
         // For the next dictation to put the stop back (#468), and only where it can: bound to the field
-        // session captured at insertion, keeping only the bounded comparison suffix, disabled on surfaces
-        // without reliable field identity, and never stored for sensitive fields or after a focus change.
+        // session captured before finalization, keeping only the bounded comparison suffix, disabled on
+        // surfaces without reliable field identity, and never stored for sensitive fields or after a focus change.
         val sensitiveForHeldStop = sensitiveForRecovery ?: isSensitiveDictationField(appContext)
-        val stableFieldToken = insertFieldToken?.takeIf {
-            committedToField && imeFieldSessionGen.get() == insertFieldGen && currentFieldToken(appContext) == it
+        val stableFieldToken = originFieldToken?.takeIf {
+            committedToField && imeFieldSessionGen.get() == originFieldGen && currentFieldToken(appContext) == it
         }
         storeHeldFullStop(
             buildHeldFullStop(
@@ -3401,6 +3442,9 @@ object DictateController {
         realtimeClosed = null
         setTranscribing(localModel = localModel)
         val appContext = context.applicationContext
+        val originFieldToken = activePreviewFieldToken ?: currentFieldToken(appContext)
+        val originFieldGen = imeFieldSessionGen.get()
+        val originSensitive = if (outputTarget == OutputTarget.IME) isImePreviewTargetSensitive(appContext) else null
         transcribeJob = scope.launch(start = CoroutineStart.UNDISPATCHED) {
             var wavHandedOff = false
             try {
@@ -3456,7 +3500,16 @@ object DictateController {
                     if (wavFile != null && wavFile.exists() && wavFile.length() > 0L) {
                         livePromptArmed = live
                         wavHandedOff = true
-                        transcribe(context, wavFile, recordedSeconds, gate = false, handedOver = handedOver)
+                        transcribe(
+                            context,
+                            wavFile,
+                            recordedSeconds,
+                            gate = false,
+                            handedOver = handedOver,
+                            originFieldToken = originFieldToken,
+                            originFieldGen = originFieldGen,
+                            originSensitive = originSensitive,
+                        )
                     } else {
                         _state.value = UiState.Error(appContext.getString(R.string.dictate__error_no_audio))
                     }
@@ -3479,6 +3532,9 @@ object DictateController {
                 finalizeAndCommit(
                     appContext, transcript, recordedSeconds, live, alreadyFormatted = false,
                     finalizeViaComposing = true, capture = rtCapture, handedOver = realtimeHandedOver,
+                    originFieldToken = originFieldToken,
+                    originFieldGen = originFieldGen,
+                    originSensitive = originSensitive,
                 )
             } catch (c: CancellationException) {
                 throw c
@@ -3489,7 +3545,16 @@ object DictateController {
                 if (wavFile != null && wavFile.exists() && wavFile.length() > 0L) {
                     livePromptArmed = live
                     wavHandedOff = true
-                    transcribe(context, wavFile, recordedSeconds, gate = false, handedOver = handedOver)
+                    transcribe(
+                        context,
+                        wavFile,
+                        recordedSeconds,
+                        gate = false,
+                        handedOver = handedOver,
+                        originFieldToken = originFieldToken,
+                        originFieldGen = originFieldGen,
+                        originSensitive = originSensitive,
+                    )
                 } else {
                     _state.value = UiState.Error(appContext.getString(R.string.dictate__error_unknown))
                 }
@@ -3550,6 +3615,9 @@ object DictateController {
         // Reuse the realtime shown-text context so the existing cancel/interrupt cleanup clears the preview.
         realtimeContext = appContext
         realtimeCancelled = false
+        segmentOriginFieldToken = currentFieldToken(appContext)
+        segmentOriginFieldGen = imeFieldSessionGen.get()
+        segmentOriginSensitive = isImePreviewTargetSensitive(appContext)
         _segmentsInFlight.value = 0
         _segmentedRecording.value = true
     }
@@ -3560,6 +3628,9 @@ object DictateController {
         segmentedLocalModel = null
         segmentedFallbackActiveCount = 0
         segmentedFallbackModel = null
+        segmentOriginFieldToken = null
+        segmentOriginFieldGen = 0L
+        segmentOriginSensitive = false
         segmentNextIndex = 0
         segmentCommitIndex = 0
         segmentResults.clear()
@@ -3804,6 +3875,9 @@ object DictateController {
         val assembled = realtimeTranscript.toString().trim()
         val handedOver = realtimeHandedOver
         val recordedSeconds = segmentRecordedSeconds
+        val originFieldToken = segmentOriginFieldToken ?: activePreviewFieldToken ?: currentFieldToken(appContext)
+        val originFieldGen = if (segmentOriginFieldToken != null) segmentOriginFieldGen else imeFieldSessionGen.get()
+        val originSensitive = if (segmentOriginFieldToken != null) segmentOriginSensitive else isSensitiveDictationField(appContext)
         // Snapshot the kept segment files (in cut order) before resetting; merge them into one WAV so the
         // whole dictation has a single retained-audio file in the history (issue #170 / #140 reuse).
         val keepAudio = segmentKeepAudio
@@ -3899,6 +3973,9 @@ object DictateController {
                 appContext, assembled, recordedSeconds, live = false,
                 alreadyFormatted = false, finalizeViaComposing = true, capture = capture, handedOver = handedOver,
                 shouldCommit = { finalizeGen == segmentGeneration },
+                originFieldToken = originFieldToken,
+                originFieldGen = originFieldGen,
+                originSensitive = originSensitive,
                 onAfterHistoryRecorded = if (incomplete) { audioKeptInHistory ->
                     if (finalizeGen != segmentGeneration) return@finalizeAndCommit
                     val canRetain = (!audioKeptInHistory || !audioIsComplete) &&
