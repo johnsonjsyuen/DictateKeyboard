@@ -276,7 +276,6 @@ private fun isVariationSelector(codePoint: Int): Boolean =
     codePoint in 0xFE00..0xFE0F || codePoint in 0xE0100..0xE01EF
 
 private fun isEmojiModifier(codePoint: Int): Boolean = codePoint in 0x1F3FB..0x1F3FF
-
 /** These may end a line after any letter, or do so between words nobody marked. */
 private val ScriptsWithoutSpaces = setOf(
     Character.UnicodeScript.HAN, Character.UnicodeScript.HIRAGANA, Character.UnicodeScript.KATAKANA,

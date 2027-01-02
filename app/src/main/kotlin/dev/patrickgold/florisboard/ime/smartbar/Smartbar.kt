@@ -71,6 +71,7 @@ import dev.patrickgold.florisboard.dictate.ui.DictateSmartbarUi
 import dev.patrickgold.florisboard.editorInstance
 import dev.patrickgold.florisboard.ime.smartbar.quickaction.QuickActionButton
 import dev.patrickgold.florisboard.ime.smartbar.quickaction.QuickActionsRow
+import dev.patrickgold.florisboard.ime.smartbar.quickaction.filterDictateHidden
 import dev.patrickgold.florisboard.ime.smartbar.quickaction.keyData
 import dev.patrickgold.florisboard.ime.smartbar.quickaction.ToggleOverflowPanelAction
 import dev.patrickgold.florisboard.ime.text.key.KeyCode
@@ -379,11 +380,14 @@ private fun SmartbarMainRow(modifier: Modifier = Modifier) {
     fun StickyAction() {
         val actionArrangement by prefs.smartbar.actionArrangement.collectAsState()
         val secondActions by prefs.smartbar.actionSecondActions.collectAsState()
+        val promptsLayout by prefs.dictate.promptsLayout.collectAsState()
+        val legacyLayout by prefs.dictate.legacyLayout.collectAsState()
         val evaluator by keyboardManager.activeSmartbarEvaluator.collectAsState()
+        val stickyAction = actionArrangement.stickyAction.filterDictateHidden(promptsLayout, legacyLayout)
 
         val action = when {
-            actionArrangement.stickyAction != null -> {
-                actionArrangement.stickyAction
+            stickyAction != null -> {
+                stickyAction
             }
 
             smartbarLayout == SmartbarLayout.SUGGESTIONS_ACTIONS_SHARED && sharedActionsExpanded -> {

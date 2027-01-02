@@ -663,6 +663,7 @@ Deze toestemming kan op elk moment worden gewijzigd in de systeeminstellingen.  
     <string name="clip__paste_item">Plaatsen</string>
     <string name="clip__back_to_text_input">Terug naar tekstinvoer</string>
     <string name="clip__cant_paste">Deze app laat niet toe om deze inhoud te plakken.</string>
+    <string name="clip__media_copied_to_clipboard">Gekopieerd — lang indrukken om te plakken. Deze app accepteert geen afbeeldingen van het toetsenbord.</string>
     <string name="clipboard__cleared_primary_clip">Primaire clip gewist</string>
     <string name="clipboard__cleared_history">Geschiedenis gewist</string>
     <string name="clipboard__cleared_full_history">Volledige geschiedenis gewist</string>
@@ -1434,6 +1435,8 @@ Deze toestemming kan op elk moment worden gewijzigd in de systeeminstellingen.  
     <string name="dictate__languages_follow_keyboard_summary">Wisselt ook het dicteren, als de taal is geselecteerd</string>
     <string name="quick_action__dictate_switch_provider">Transcriptieaanbieder</string>
     <string name="quick_action__dictate_switch_provider__tooltip">Wissel van transcriptieaanbieder</string>
+    <string name="quick_action__dictate_classic_layout">Klassieke indeling</string>
+    <string name="quick_action__dictate_classic_layout__tooltip">Terug naar de klassieke dicteerindeling</string>
     <string name="enum__space_bar_mode__transcription_provider">Transcriptieaanbieder</string>
     <string name="dictate__prompt_selection_none">Geen</string>
     <string name="dictate__prompt_selection_predefined">Standaard</string>
@@ -2257,8 +2260,8 @@ Deze toestemming kan op elk moment worden gewijzigd in de systeeminstellingen.  
     <string name="sticker__source_hint">Dit zijn startpunten, geen garanties — is de map er niet, dan opent de kiezer zoals altijd. Apps die hun stickers voor zichzelf houden, zoals het Samsung-toetsenbord, kun je alleen naar Dictate delen.</string>
     <string name="sticker__import_progress">Kopiëren {done} van {total}</string>
     <string name="sticker__import_cancel">Tik om te stoppen. Wat gekopieerd is, blijft.</string>
-    <string name="sticker__refused_declares_nothing">Deze app accepteert geen afbeeldingen van het toetsenbord — gekopieerd naar het klembord, lang indrukken om te plakken</string>
-    <string name="sticker__refused_accepts_only">Deze app accepteert alleen {accepted}, deze sticker is {own} — gekopieerd naar het klembord, lang indrukken om te plakken</string>
+    <string name="sticker__refused_declares_nothing">Gekopieerd — lang indrukken om te plakken. Deze app accepteert geen afbeeldingen van het toetsenbord.</string>
+    <string name="sticker__refused_accepts_only">Gekopieerd — lang indrukken om te plakken. Deze app accepteert alleen {accepted}, deze sticker is {own}.</string>
     <string name="sticker__move_to_pack">Naar pakket verplaatsen</string>
     <string name="sticker__pack_none">Geen pakket</string>
     <string name="sticker__move_failed">Sticker kon niet worden verplaatst</string>

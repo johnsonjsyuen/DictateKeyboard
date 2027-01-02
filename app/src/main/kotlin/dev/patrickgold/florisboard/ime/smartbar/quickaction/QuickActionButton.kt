@@ -548,11 +548,19 @@ fun QuickActionButton(
     // never releases the press it had begun, so the key stayed drawn as pressed.
     val tapEnabled by rememberUpdatedState(isEnabled)
     val holdEnabled by rememberUpdatedState(isSecondEnabled)
+    // The editor shows the very tiles that are being sorted. It had a look of its own, small bare icons over
+    // broken words, in which one had to find again what the menu a tap earlier had shown as a tile.
     val elementName = when (type) {
         QuickActionBarType.INTERACTIVE_BUTTON -> FlorisImeUi.SmartbarActionKey
-        QuickActionBarType.INTERACTIVE_TILE -> FlorisImeUi.SmartbarActionTile
-        QuickActionBarType.EDITOR_TILE -> FlorisImeUi.SmartbarActionsEditorTile
+        QuickActionBarType.INTERACTIVE_TILE,
+        QuickActionBarType.EDITOR_TILE -> FlorisImeUi.SmartbarActionTile
     }.elementName
+    val isTile = type != QuickActionBarType.INTERACTIVE_BUTTON
+    // The themes put 8 dp under a tile's icon, which a flat tile has no room for. The margin belongs to the
+    // box around the icon, so there the icon takes the themed size and colour itself and the box takes none.
+    val iconElementName = "$elementName-icon"
+    val iconBoxElementName = iconElementName.takeUnless { isTile }
+    val bareIconElementName = iconElementName.takeIf { isTile }
     val attributes = mapOf(FlorisImeUi.Attr.Code to action.keyData().code)
     val selector = when {
         isPressed -> SnyggSelector.PRESSED
@@ -709,7 +717,8 @@ fun QuickActionButton(
                 }
             },
             clickAndSemanticsModifier = Modifier
-                .aspectRatio(1f)
+                // A square, except in the two grids, which decide the height themselves.
+                .then(if (isTile) Modifier.fillMaxSize() else Modifier.aspectRatio(1f))
                 .then(a11yModifier)
                 .indication(interactionSource, LocalIndication.current)
                 // secondAction belongs in the keys: without it a pairing changed in settings would
@@ -815,8 +824,8 @@ fun QuickActionButton(
                 ?.let { evaluator.computeImageVector(it.keyData()) }
                 ?.let { rememberSecondActionBadge(it, elementName, attributes, selector) }
             // The action's own content, in a node of its own so the badge's gap can be cleared out of
-            // it. It takes the key's whole content area — the key is sized by its own `aspectRatio`,
-            // never by this content — which is also the area the badge is aligned in, so the two agree
+            // it. It takes the key's whole content area — the key is sized from outside, never by this
+            // content — which is also the area the badge is aligned in, so the two agree
             // on where the corner is without either having to measure the other.
             Box(
                 modifier = badge?.let { Modifier.fillMaxSize().secondActionGap(it) } ?: Modifier,
@@ -846,7 +855,7 @@ fun QuickActionButton(
                             }
                             if (imageVector != null) {
                                 SnyggBox(
-                                    elementName = "$elementName-icon",
+                                    elementName = iconBoxElementName,
                                     attributes = attributes,
                                     selector = selector,
                                 ) {
@@ -858,6 +867,9 @@ fun QuickActionButton(
                                         // SnyggIcon, so it is exactly the size of the icon it replaces —
                                         // a fixed dp value made it noticeably larger than the mic.
                                         SnyggIcon(
+                                            elementName = bareIconElementName,
+                                            attributes = attributes,
+                                            selector = selector,
                                             imageVector = Icons.Default.Lock,
                                             modifier = Modifier.alpha(lockFlash),
                                         )
@@ -870,6 +882,9 @@ fun QuickActionButton(
                                         Modifier
                                     }
                                     SnyggIcon(
+                                        elementName = bareIconElementName,
+                                        attributes = attributes,
+                                        selector = selector,
                                         imageVector = imageVector,
                                         // Fades in underneath the lock as it fades out, so the two read as
                                         // one icon turning into the other.
@@ -897,11 +912,12 @@ fun QuickActionButton(
                     }
 
                     // Render additional info if this is a tile
-                    if (type != QuickActionBarType.INTERACTIVE_BUTTON) {
+                    if (isTile) {
                         SnyggText(
                             elementName = "$elementName-text",
                             attributes = attributes,
                             selector = selector,
+                            fontSizeMultiplier = OverflowTileLabelScale,
                             // "Transcription provider" is wider than a column of the floating keyboard.
                             autoSizeMinRatio = 0.7f,
                             autoSizeWholeWords = true,
