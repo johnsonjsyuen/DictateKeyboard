@@ -13,6 +13,13 @@
 #
 # Usage:  tools/fetch-sherpa-onnx.sh [--force]
 #
+# ORT_VERSION ideally matches the exact ONNX Runtime that sherpa-onnx ships, patch level included: the
+# runtime versions its symbols (e.g. OrtGetApiBase@@VERS_1.24.3), and a bridge built for another release
+# fails to load, which Smart Turn handles by logging in SmartTurnModel and falling back to silence VAD.
+# This fork intentionally pins sherpa-onnx 1.13.8 (which ships ORT 1.28.2, for which Maven publishes no
+# Android bridge) alongside onnxruntime-android 1.24.3 for NeMo/Qwen3/Moonshine/Cohere/Canary fixes.
+# The check at the end warns on that known fork pair and refuses any other runtime/bridge mismatch.
+#
 set -euo pipefail
 
 VERSION="1.13.8"
@@ -107,6 +114,39 @@ for abi in abis:
     with z.open(f"jni/{abi}/{so}") as f, open(f"{jni_root}/{abi}/{so}", "wb") as o:
         shutil.copyfileobj(f, o)
 print("  extracted: classes.jar +", ", ".join(f"{a}/libonnxruntime4j_jni.so" for a in abis))
+PY
+
+echo "· Checking that the runtime and the bridge are the same ONNX Runtime release …"
+"$PYTHON_BIN" - "$JNI_ROOT" "$VERSION" "$ORT_VERSION" "${ABIS[@]}" <<'PY'
+import re, sys
+jni_root, sherpa_ver, ort_ver, *abis = sys.argv[1:]
+def versions(path):
+    return set(re.findall(rb"VERS_\d+\.\d+\.\d+", open(path, "rb").read()))
+# Known fork-pinned mismatch: sherpa-onnx 1.13.8 bundles ORT 1.28.2 (no Maven Android bridge published),
+# paired intentionally with onnxruntime-android 1.24.3; SmartTurnModel logs and falls back to silence VAD.
+known_fork_pair = (sherpa_ver == "1.13.8" and ort_ver == "1.24.3")
+bad = []
+warned = []
+for abi in abis:
+    runtime = versions(f"{jni_root}/{abi}/libonnxruntime.so")
+    bridge = versions(f"{jni_root}/{abi}/libonnxruntime4j_jni.so")
+    if not bridge or not bridge <= runtime:
+        detail = f"{abi}: runtime {sorted(v.decode() for v in runtime)}, bridge needs {sorted(v.decode() for v in bridge)}"
+        if known_fork_pair and runtime == {b"VERS_1.28.2"} and bridge == {b"VERS_1.24.3"}:
+            warned.append(detail)
+        else:
+            bad.append(detail)
+if bad:
+    print("✗ The ONNX Runtime bridge would not load against sherpa-onnx's runtime, and Smart Turn would quietly")
+    print("  switch itself off. Set ORT_VERSION to the release sherpa-onnx ships:")
+    print("\n".join("    " + b for b in bad))
+    sys.exit(1)
+if warned:
+    print("⚠ Known fork ORT/JNI version mismatch (sherpa-onnx 1.13.8 ships ORT 1.28.2; no Maven Android bridge):")
+    print("\n".join("    " + w for w in warned))
+    print("  SmartTurnModel will log this and fall back to silence-based auto-split.")
+else:
+    print("  same release on every ABI")
 PY
 
 echo "✓ sherpa-onnx $VERSION ready:"
