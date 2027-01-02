@@ -98,6 +98,7 @@ import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.channels.BufferOverflow
 import kotlinx.coroutines.flow.MutableSharedFlow
@@ -366,6 +367,8 @@ object DictateController {
     // finalizeAndCommit(finalizeViaComposing=true), which replaces the preview with the finished text.
     private var segmentedActive = false
     private var segmentedLocalModel: String? = null
+    private var segmentedFallbackActiveCount = 0
+    private var segmentedFallbackModel: String? = null
     private var segmentNextIndex = 0          // next index to assign to a cut segment (cut order)
     private var segmentCommitIndex = 0        // next index expected by the ordered commit drain
     private val segmentResults = HashMap<Int, String>()  // index -> raw text, buffered until in-order
@@ -2951,6 +2954,8 @@ object DictateController {
         segmentGeneration++
         segmentedActive = false
         segmentedLocalModel = null
+        segmentedFallbackActiveCount = 0
+        segmentedFallbackModel = null
         segmentNextIndex = 0
         segmentCommitIndex = 0
         segmentResults.clear()
@@ -2981,9 +2986,15 @@ object DictateController {
         if (!splitterAlreadyReset) segmentVad?.notifyCut()
         scope.launch {
             val assigned = segmentMutex.withLock {
-                if (!segmentedActive || _state.value !is UiState.Recording) return@withLock null
-                val i = segmentNextIndex++
+                if (generation != segmentGeneration || !segmentedActive || _state.value !is UiState.Recording) {
+                    return@withLock null
+                }
                 val w = withContext(Dispatchers.IO) { recorder?.rotate() }
+                if (generation != segmentGeneration || !segmentedActive || _state.value !is UiState.Recording) {
+                    w?.let { withContext(NonCancellable + Dispatchers.IO) { runCatching { it.delete() } } }
+                    return@withLock null
+                }
+                val i = segmentNextIndex++
                 if (segmentKeepAudio && w != null && w.exists() && w.length() > 0L) segmentAudioFiles[i] = w
                 segmentInFlightCount++
                 _segmentsInFlight.value = segmentInFlightCount
@@ -3031,7 +3042,7 @@ object DictateController {
         unregisterScreenOffReceiver()
         segmentRecordedSeconds = recordedSecondsOf(_state.value)
         _segmentedRecording.value = false
-        setTranscribing(localModel = segmentedLocalModel)
+        setTranscribing(localModel = segmentedLocalModel ?: segmentedFallbackModel)
         val generation = segmentGeneration
         scope.launch {
             val assigned = segmentMutex.withLock {
@@ -3090,14 +3101,21 @@ object DictateController {
 
     private fun launchSegmentTranscription(appContext: Context, idx: Int, wav: File, generation: Int) {
         val job = scope.launch {
-            // Best-effort cross-segment continuity: bias the recognizer with what's been said so far.
-            val continuity = realtimeTranscript.toString()
-            // One retry before giving up; a still-failed segment leaves a gap (no placeholder), but its
-            // audio is preserved in the merged history WAV so nothing is truly lost.
-            val text = transcribeSegmentRaw(appContext, wav, continuity)
-                ?: transcribeSegmentRaw(appContext, wav, continuity)
-            // Keep the WAV when it will be merged into the history audio; otherwise drop it now.
-            if (!segmentKeepAudio) withContext(Dispatchers.IO) { runCatching { wav.delete() } }
+            val keepForHistory = segmentKeepAudio
+            val text = try {
+                // Best-effort cross-segment continuity: bias the recognizer with what's been said so far.
+                val continuity = realtimeTranscript.toString()
+                // One retry before giving up; a still-failed segment leaves a gap (no placeholder), but its
+                // audio is preserved in the merged history WAV so nothing is truly lost.
+                transcribeSegmentRaw(appContext, wav, continuity)
+                    ?: transcribeSegmentRaw(appContext, wav, continuity)
+            } finally {
+                // Keep the WAV only when this generation is still alive and merging into history; on
+                // cancellation/teardown or when retention is off, always delete the cache file.
+                if (!keepForHistory || generation != segmentGeneration) {
+                    withContext(NonCancellable + Dispatchers.IO) { runCatching { wav.delete() } }
+                }
+            }
             onSegmentResult(appContext, idx, text ?: "", generation)
         }
         segmentJobs.add(job)
@@ -3255,14 +3273,25 @@ object DictateController {
                         ).transcribe(cloudRequest)
                     },
                 ) { fallback, deadlineExpired ->
-                    segmentedLocalModel = fallback.modelId
+                    segmentedFallbackActiveCount++
+                    segmentedFallbackModel = fallback.modelId
                     if (_state.value is UiState.Transcribing) {
                         setTranscribing(localModel = fallback.modelId)
                     }
-                    // On-device never gets the sped-up copy (#272).
-                    fallback.transcribe(
-                        if (deadlineExpired || spedUp != null) request.copy(audioFile = wav) else request,
-                    )
+                    try {
+                        // On-device never gets the sped-up copy (#272).
+                        fallback.transcribe(
+                            if (deadlineExpired || spedUp != null) request.copy(audioFile = wav) else request,
+                        )
+                    } finally {
+                        segmentedFallbackActiveCount = (segmentedFallbackActiveCount - 1).coerceAtLeast(0)
+                        if (segmentedFallbackActiveCount == 0) {
+                            segmentedFallbackModel = null
+                            if (_state.value is UiState.Transcribing) {
+                                setTranscribing(localModel = segmentedLocalModel)
+                            }
+                        }
+                    }
                 }
             }
             result.text
