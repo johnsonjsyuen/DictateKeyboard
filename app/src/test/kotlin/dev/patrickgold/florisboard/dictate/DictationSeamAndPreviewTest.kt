@@ -339,6 +339,93 @@ class DictationSeamAndPreviewTest {
     }
 
     @Test
+    fun `applyAppPreviewDiff and applyAppPreviewFinal propagate refused editor writes and avoid duplicating unverifiable previews`() {
+        // Pure append refused by editor (unavailable InputConnection) must return false.
+        assertFalse(
+            applyAppPreviewDiff(
+                old = "hello",
+                new = "hello world",
+                showsItsText = true,
+                textBeforeCursor = { "hello" },
+                commitRaw = { false },
+                replaceBeforeCursor = { _, _ -> true },
+            ),
+        )
+        // Verified revision refused by editor must return false.
+        assertFalse(
+            applyAppPreviewDiff(
+                old = "hello wrld",
+                new = "hello world",
+                showsItsText = true,
+                textBeforeCursor = { "hello wrld" },
+                commitRaw = { true },
+                replaceBeforeCursor = { _, _ -> false },
+            ),
+        )
+        // ABSENT final commit refused by editor must return false.
+        assertFalse(
+            applyAppPreviewFinal(
+                candidate = "",
+                finalText = "hello",
+                showsItsText = true,
+                textBeforeCursor = "",
+                replaceBeforeCursor = { _, _ -> false },
+                commitRaw = { true },
+            ),
+        )
+        // UNVERIFIABLE existing preview with divergent formatted final text: neither deletes nor duplicates.
+        var replaced = false
+        var appended = false
+        assertFalse(
+            applyAppPreviewFinal(
+                candidate = "hello world",
+                finalText = "Hello, world!",
+                showsItsText = false,
+                textBeforeCursor = null,
+                replaceBeforeCursor = { _, _ -> replaced = true; true },
+                commitRaw = { appended = true; true },
+            ),
+        )
+        assertFalse(replaced)
+        assertFalse(appended)
+        // UNVERIFIABLE existing preview where final text purely extends candidate: appends ONLY the unseen tail.
+        val committedTails = mutableListOf<String>()
+        assertTrue(
+            applyAppPreviewFinal(
+                candidate = "hello",
+                finalText = "hello world",
+                showsItsText = false,
+                textBeforeCursor = null,
+                replaceBeforeCursor = { _, _ -> replaced = true; true },
+                commitRaw = { tail -> committedTails.add(tail); true },
+            ),
+        )
+        assertFalse(replaced)
+        assertEquals(listOf(" world"), committedTails)
+    }
+
+    @Test
+    fun `focus switch before stop rejects finalization even with hidden preview or batch fallback`() = runBlocking {
+        // Focus starts in ordinary field A (even when preview is hidden so activePreviewFieldToken is null).
+        val sessionOriginA = "ime:1:com.example.notes:1:s=0"
+        var currentField = sessionOriginA
+        // Focus moves to password field B BEFORE stopRealtimeAndFinalize / batch fallback runs.
+        currentField = "ime:2:com.example.bank:99:s=1"
+
+        // Persisted sessionOriginA (not currentField B!) is passed to resolveFinalCommitSeam -> rejected!
+        var seamProbed = false
+        val (_, sameField) = DictateController.resolveFinalCommitSeam(
+            requireSameField = true,
+            originFieldIdentity = sessionOriginA,
+            fallbackSeam = "NONE",
+            captureFieldIdentity = { currentField },
+            resolveSeam = { seamProbed = true; "bank-seam" },
+        )
+        assertFalse(sameField)
+        assertFalse(seamProbed)
+    }
+
+    @Test
     fun `final commit seam revalidation blocks insertion when focus moves during post-processing or dictionary lookup`() = runBlocking {
         // Case 1: Focus switches from field A to password field B during suspending post-processing
         // (before resolveFinalCommitSeam is even reached, after onImeFieldChanged relinquished preview).

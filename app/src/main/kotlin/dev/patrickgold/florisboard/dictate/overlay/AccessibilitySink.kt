@@ -50,7 +50,8 @@ class AccessibilitySink : DictationSink {
     override fun commitDictationFinal(finalText: String, prevText: String): Boolean =
         DictateAccessibilityService.commitPreviewFinal(finalText)
 
-    override fun clearDictationPreview(prevText: String) {
+    override fun clearDictationPreview(prevText: String): Boolean {
         DictateAccessibilityService.clearPreview()
+        return true
     }
 }

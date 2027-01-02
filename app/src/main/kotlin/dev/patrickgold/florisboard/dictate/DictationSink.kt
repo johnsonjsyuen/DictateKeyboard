@@ -92,7 +92,7 @@ interface DictationSink {
      * Remove the [prevText] preview entirely (a realtime recording was cancelled / fell back to batch) —
      * unless the field no longer [holds][holdsPreview] it: text the user has edited is theirs (issue #421).
      */
-    fun clearDictationPreview(prevText: String)
+    fun clearDictationPreview(prevText: String): Boolean
 
     /**
      * Whether the field still ends, at the cursor, with [prevText] — the live preview as it was last
@@ -225,58 +225,38 @@ class ImeDictationSink(context: Context) : DictationSink {
         // Distinguish absent preview from an unverifiable existing preview so an unreadable editor
         // never receives blind destructive deletes OR duplicate text.
         val candidate = if (surface == PreviewSurface.AppFresh) "" else prevText
-        val verification = verifyAppPreview(
-            shown = candidate,
+        return applyAppPreviewFinal(
+            candidate = candidate,
+            finalText = finalText,
             showsItsText = editorInstance.activeFieldShowsItsText(),
             textBeforeCursor = if (candidate.isEmpty()) "" else editorInstance.textBeforeCursorFromEditor(candidate.length),
+            replaceBeforeCursor = { deleteBefore, text -> editorInstance.replaceTextBeforeCursor(deleteBefore, text) },
+            commitRaw = { text -> editorInstance.commitTextRaw(text) },
         )
-        return when (verification) {
-            AppPreviewVerification.ABSENT -> {
-                if (finalText.isNotEmpty()) {
-                    editorInstance.replaceTextBeforeCursor(0, finalText)
-                }
-                true
-            }
-            AppPreviewVerification.VERIFIED -> {
-                if (candidate == finalText) return true
-                val cp = candidate.commonPrefixWith(finalText).length
-                editorInstance.replaceTextBeforeCursor(candidate.length - cp, finalText.substring(cp))
-                true
-            }
-            AppPreviewVerification.UNVERIFIABLE -> {
-                if (finalText.startsWith(candidate)) {
-                    val tail = finalText.substring(candidate.length)
-                    if (tail.isNotEmpty()) {
-                        editorInstance.commitTextRaw(tail)
-                    }
-                    true
-                } else {
-                    false
-                }
-            }
-        }
     }
 
-    override fun clearDictationPreview(prevText: String) {
+    override fun clearDictationPreview(prevText: String): Boolean {
         val surface = previewSurface(prevText)
         activePreview = null
-        if (prevText.isEmpty()) return
-        when (surface) {
+        if (prevText.isEmpty()) return true
+        return when (surface) {
             is PreviewSurface.Field -> applyFieldDiff(surface.field, prevText, "")
             // Atomic delete of the whole streamed preview in one batch. Doing this per-character (backspaces)
             // ANRs and can kill the keyboard when a long dictation is cancelled mid-recording.
-            // Never delete blindly when the editor does not show its text or cannot be read back.
-            PreviewSurface.App -> {
-                val verified = verifiedAppPreviewBaseline(
+            // Never delete blindly when the editor does not show its text or cannot be read back;
+            // report false when deletion is declined or refused so callers treat the preview as kept.
+            PreviewSurface.App -> when (
+                verifyAppPreview(
                     shown = prevText,
                     showsItsText = editorInstance.activeFieldShowsItsText(),
                     textBeforeCursor = editorInstance.textBeforeCursorFromEditor(prevText.length),
                 )
-                if (verified.isNotEmpty()) {
-                    editorInstance.replaceTextBeforeCursor(verified.length, "")
-                }
+            ) {
+                AppPreviewVerification.ABSENT -> true
+                AppPreviewVerification.VERIFIED -> editorInstance.replaceTextBeforeCursor(prevText.length, "")
+                AppPreviewVerification.UNVERIFIABLE -> false
             }
-            PreviewSurface.AppFresh -> Unit
+            PreviewSurface.AppFresh -> true
         }
     }
 
@@ -335,27 +315,14 @@ class ImeDictationSink(context: Context) : DictationSink {
      * collision). Append-only streaming (the common case) never deletes. Returns false when a
      * destructive revision cannot be positively verified against the editor.
      */
-    private fun applyDictationDiff(old: String, new: String): Boolean {
-        if (old == new) return true
-        val cp = old.commonPrefixWith(new).length
-        val deleteLen = old.length - cp
-        if (deleteLen == 0) {
-            // Pure append (the common streaming case): editor-consistent raw commit (no phantom/auto space
-            // so the field stays byte-identical to what we tracked), no composing-region collision.
-            editorInstance.commitTextRaw(new.substring(cp))
-            return true
-        }
-        // A revision (provider rewrote the tail): require positive verification before deleting
-        // in an app editor so an unreadable editor never receives blind destructive deletes.
-        val verified = verifiedAppPreviewBaseline(
-            shown = old,
-            showsItsText = editorInstance.activeFieldShowsItsText(),
-            textBeforeCursor = editorInstance.textBeforeCursorFromEditor(old.length),
-        )
-        if (verified.isEmpty()) return false
-        editorInstance.replaceTextBeforeCursor(deleteLen, new.substring(cp))
-        return true
-    }
+    private fun applyDictationDiff(old: String, new: String): Boolean = applyAppPreviewDiff(
+        old = old,
+        new = new,
+        showsItsText = editorInstance.activeFieldShowsItsText(),
+        textBeforeCursor = { len -> editorInstance.textBeforeCursorFromEditor(len) },
+        commitRaw = { text -> editorInstance.commitTextRaw(text) },
+        replaceBeforeCursor = { deleteBefore, text -> editorInstance.replaceTextBeforeCursor(deleteBefore, text) },
+    )
 
     private sealed interface PreviewSurface {
         data object App : PreviewSurface
@@ -412,3 +379,55 @@ internal fun verifiedAppPreviewBaseline(
     showsItsText: Boolean,
     textBeforeCursor: String?,
 ): String = if (verifyAppPreview(shown, showsItsText, textBeforeCursor) == AppPreviewVerification.VERIFIED) shown else ""
+
+internal fun applyAppPreviewDiff(
+    old: String,
+    new: String,
+    showsItsText: Boolean,
+    textBeforeCursor: (Int) -> String?,
+    commitRaw: (String) -> Boolean,
+    replaceBeforeCursor: (Int, String) -> Boolean,
+): Boolean {
+    if (old == new) return true
+    val cp = old.commonPrefixWith(new).length
+    val deleteLen = old.length - cp
+    if (deleteLen == 0) {
+        return commitRaw(new.substring(cp))
+    }
+    val verified = verifiedAppPreviewBaseline(
+        shown = old,
+        showsItsText = showsItsText,
+        textBeforeCursor = textBeforeCursor(old.length),
+    )
+    if (verified.isEmpty()) return false
+    return replaceBeforeCursor(deleteLen, new.substring(cp))
+}
+
+internal fun applyAppPreviewFinal(
+    candidate: String,
+    finalText: String,
+    showsItsText: Boolean,
+    textBeforeCursor: String?,
+    replaceBeforeCursor: (Int, String) -> Boolean,
+    commitRaw: (String) -> Boolean,
+): Boolean = when (verifyAppPreview(candidate, showsItsText, textBeforeCursor)) {
+    AppPreviewVerification.ABSENT -> {
+        if (finalText.isEmpty()) true else replaceBeforeCursor(0, finalText)
+    }
+    AppPreviewVerification.VERIFIED -> {
+        if (candidate == finalText) {
+            true
+        } else {
+            val cp = candidate.commonPrefixWith(finalText).length
+            replaceBeforeCursor(candidate.length - cp, finalText.substring(cp))
+        }
+    }
+    AppPreviewVerification.UNVERIFIABLE -> {
+        if (finalText.startsWith(candidate)) {
+            val tail = finalText.substring(candidate.length)
+            if (tail.isEmpty()) true else commitRaw(tail)
+        } else {
+            false
+        }
+    }
+}

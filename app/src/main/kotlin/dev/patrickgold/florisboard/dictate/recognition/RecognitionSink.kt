@@ -53,5 +53,5 @@ class RecognitionSink : DictationSink {
         return true
     }
 
-    override fun clearDictationPreview(prevText: String) = Unit
+    override fun clearDictationPreview(prevText: String): Boolean = true
 }

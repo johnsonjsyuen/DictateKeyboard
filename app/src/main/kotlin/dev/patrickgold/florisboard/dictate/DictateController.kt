@@ -743,6 +743,9 @@ object DictateController {
     private var realtimeHidden = false
     private var realtimeLocalModel: String? = null
     @Volatile private var realtimeCancelled = false   // block late stream callbacks from re-adding text
+    private var realtimeOriginFieldToken: String? = null
+    private var realtimeOriginFieldGen: Long = 0L
+    private var realtimeOriginSensitive: Boolean? = null
 
     // --- Long-form segmented dictation (issue #170) ---------------------------------------------
     // Segmented mode transcribes cut segments in the background while recording continues, appending raw
@@ -1080,6 +1083,10 @@ object DictateController {
      * when a transcription hangs (#270) — see [cancelAndTranscribeLocal].
      */
     private var inFlightAudio: File? = null
+    private var inFlightOriginFieldToken: String? = null
+    private var inFlightOriginFieldGen: Long = 0L
+    private var inFlightOriginSensitive: Boolean? = null
+    private var inFlightHandedOver: String = ""
 
     /**
      * What a tap on the stop button keeps of the transcription in flight (#437), shaped as the resend chip
@@ -1886,6 +1893,13 @@ object DictateController {
         inFlightAudio = null
         inFlightHistoryId = null
         inFlightResend = null
+        inFlightOriginFieldToken = null
+        inFlightOriginFieldGen = 0L
+        inFlightOriginSensitive = null
+        inFlightHandedOver = ""
+        realtimeOriginFieldToken = null
+        realtimeOriginFieldGen = 0L
+        realtimeOriginSensitive = null
         _pendingPrompts.value = emptyList()
     }
 
@@ -2207,6 +2221,10 @@ object DictateController {
         // different engine, so it keeps the history row the cloud attempt opened (#358) rather than
         // stranding it as a failure next to the entry that is about to succeed.
         val handedOverHistoryId = inFlightHistoryId
+        val rescuedOriginFieldToken = inFlightOriginFieldToken
+        val rescuedOriginFieldGen = inFlightOriginFieldGen
+        val rescuedOriginSensitive = inFlightOriginSensitive
+        val rescuedHandedOver = inFlightHandedOver
         val rescued = File(context.applicationContext.cacheDir, RESCUED_AUDIO_NAME)
         runCatching { audio.copyTo(rescued, overwrite = true) }.getOrElse { return }
         cancelTranscription()
@@ -2215,6 +2233,10 @@ object DictateController {
         transcribe(
             context, rescued, seconds, gate = false, forceLocal = true,
             adoptHistoryId = handedOverHistoryId,
+            handedOver = rescuedHandedOver,
+            originFieldToken = rescuedOriginFieldToken,
+            originFieldGen = rescuedOriginFieldGen,
+            originSensitive = rescuedOriginSensitive,
         )
     }
 
@@ -2418,6 +2440,10 @@ object DictateController {
         // as it is in flight. Cleared in the finally below, so the offer disappears with the request.
         inFlightAudio = if (localEngine) null else audioFile
         inFlightSeconds = recordedSeconds
+        inFlightOriginFieldToken = originFieldToken
+        inFlightOriginFieldGen = originFieldGen
+        inFlightOriginSensitive = originSensitive
+        inFlightHandedOver = handedOver
         // Cleared here rather than left to the previous job's teardown, which has not necessarily run yet:
         // this attempt has no row until it writes one, and a rescue in the meantime must not be handed the
         // last dictation's (#358).
@@ -2781,6 +2807,10 @@ object DictateController {
                     inFlightAudio = null
                     inFlightHistoryId = null
                     inFlightResend = null
+                    inFlightOriginFieldToken = null
+                    inFlightOriginFieldGen = 0L
+                    inFlightOriginSensitive = null
+                    inFlightHandedOver = ""
                 }
                 // A recording the resend chip holds is the chip's: a stop handed it over (#437), or this
                 // was a resend of it and it stays offered until a resend succeeds or the user drops it.
@@ -2959,21 +2989,24 @@ object DictateController {
             // Realtime (#128): replace the live-streamed preview with the finished (reworded) result via the
             // minimal diff, then honor auto-enter — instead of committing on top of the preview.
             val outSink = sink(appContext)
-            // Validate preview ownership BEFORE checking edits so a focus switch to another editor
-            // (including an unreadable terminal) never applies diffs against the wrong field.
-            ensurePreviewOwnedOrRelinquish(appContext)
+            // Snapshot any previously shown preview BEFORE checking eligibility: if the SAME editor
+            // became unreadable during post-processing, preserve that uncertain baseline so the sink
+            // classifies it as UNVERIFIABLE (never ABSENT, which would duplicate the whole transcript).
+            val previousShownSnapshot = realtimeShown.toString()
+            val shownTranscriptSnapshot = realtimeShownTranscript
+            val previewOwnedAndReadable = ensurePreviewOwnedOrRelinquish(appContext, originFieldToken)
             // Edited while it was being finished (#421): what the user saw is theirs, finished or not, so
             // the finished text has nothing left to replace. Only words that never reached the field are
             // still to be written, as they were heard. Measure against the original un-seamed
             // [realtimeShownTranscript] so a trailing full stop dropped by [dropSeamFullStop] is never
             // re-inserted as a stray "." continuation.
-            val shownTranscriptSnapshot = realtimeShownTranscript
-            val edited = handOverIfEdited(outSink)
+            val edited = if (previewOwnedAndReadable) handOverIfEdited(outSink) else false
             val continued = if (edited) {
                 continuationAfterPreviewEdit(handedOver, shownTranscriptSnapshot, rawText)
             } else {
                 outputText
             }
+            val commitPrevText = if (previewOwnedAndReadable) realtimeShown.toString() else previousShownSnapshot
             // A preview already on screen carries the seam decided at its first word; asking the field now
             // would find our own preview in front of the cursor. Validate against the originating IME field
             // identity both before and after any suspending seam lookup so focus changes during formatting
@@ -2986,7 +3019,7 @@ object DictateController {
                 resolveSeam = {
                     when {
                         continued.isEmpty() -> Seam.NONE
-                        realtimeShown.isNotEmpty() -> dictationSeam
+                        commitPrevText.isNotEmpty() -> dictationSeam
                         else -> seamFor(appContext, continued)
                     }
                 },
@@ -3008,10 +3041,10 @@ object DictateController {
                 // in the same resolve-focus-write-verify round trip (see [writeToSink]).
                 val landed = if (outputTarget == OutputTarget.OVERLAY) {
                     withContext(Dispatchers.IO) {
-                        outSink.commitDictationFinal(lead + written + trail, realtimeShown.toString())
+                        outSink.commitDictationFinal(lead + written + trail, commitPrevText)
                     }
                 } else {
-                    outSink.commitDictationFinal(lead + written + trail, realtimeShown.toString())
+                    outSink.commitDictationFinal(lead + written + trail, commitPrevText)
                 }
                 realtimeShown.setLength(0)
                 activePreviewFieldToken = null
@@ -3302,6 +3335,9 @@ object DictateController {
         realtimeClosed = closed
         val myRealtimeGen = ++realtimeSessionGen
         val sessionOriginFieldToken = if (outputTarget == OutputTarget.IME) currentFieldToken(appContext) else null
+        realtimeOriginFieldToken = sessionOriginFieldToken
+        realtimeOriginFieldGen = imeFieldSessionGen.get()
+        realtimeOriginSensitive = if (outputTarget == OutputTarget.IME) isImePreviewTargetSensitive(appContext) else null
         // Read once for the whole session rather than per piece, so a subtype switch mid-dictation cannot
         // leave one transcript joined by two different conventions.
         val tightening = appContext.transcriptTighteningSymbols()
@@ -3516,9 +3552,13 @@ object DictateController {
         realtimeClosed = null
         setTranscribing(localModel = localModel)
         val appContext = context.applicationContext
-        val originFieldToken = activePreviewFieldToken ?: currentFieldToken(appContext)
-        val originFieldGen = imeFieldSessionGen.get()
-        val originSensitive = if (outputTarget == OutputTarget.IME) isImePreviewTargetSensitive(appContext) else null
+        val originFieldToken = realtimeOriginFieldToken ?: activePreviewFieldToken ?: currentFieldToken(appContext)
+        val originFieldGen = if (realtimeOriginFieldToken != null) realtimeOriginFieldGen else imeFieldSessionGen.get()
+        val originSensitive = realtimeOriginSensitive
+            ?: (if (outputTarget == OutputTarget.IME) isImePreviewTargetSensitive(appContext) else null)
+        realtimeOriginFieldToken = null
+        realtimeOriginFieldGen = 0L
+        realtimeOriginSensitive = null
         transcribeJob = scope.launch(start = CoroutineStart.UNDISPATCHED) {
             var wavHandedOff = false
             try {
@@ -4394,7 +4434,13 @@ object DictateController {
         if (ensurePreviewOwnedOrRelinquish(appContext)) {
             handOverIfEdited(outSink)
             if (realtimeShown.isNotEmpty()) {
-                runCatching { outSink.clearDictationPreview(realtimeShown.toString()) }
+                val cleared = runCatching { outSink.clearDictationPreview(realtimeShown.toString()) }.getOrDefault(false)
+                if (!cleared) {
+                    // Editor declined unverifiable deletion or refused the clear: treat the shown
+                    // preview as still present in the field so batch fallback leaves it out instead
+                    // of duplicating the whole transcript.
+                    realtimeHandedOver = realtimeShownTranscript
+                }
             }
         }
         realtimeShown.setLength(0)
