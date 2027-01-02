@@ -605,6 +605,134 @@ class DictationSeamAndPreviewTest {
                 state = DictateController.UiState.Transcribing(startedAtMs = 0L),
             ),
         )
+        // Pending file import consumption must also reject in-flight recording startup and non-Idle states.
+        assertFalse(
+            DictateController.canConsumePendingFileTranscription(
+                startInFlight = true,
+                state = DictateController.UiState.Idle,
+            ),
+        )
+        assertFalse(
+            DictateController.canConsumePendingFileTranscription(
+                startInFlight = false,
+                state = DictateController.UiState.Error(message = "err"),
+            ),
+        )
+        assertTrue(
+            DictateController.canConsumePendingFileTranscription(
+                startInFlight = false,
+                state = DictateController.UiState.Idle,
+            ),
+        )
+    }
+
+    @Test
+    fun `overlay prompt failure sensitivity latches initial, mid-rewording, and post-write password observations`() {
+        // Initial password observation suppresses clipboard recovery even if focus later leaves the password field.
+        val initialSensitive = DictateController.resolvePromptInsertSensitivity(
+            initialSensitive = true,
+            postWriteSensitive = false,
+            target = DictateController.OutputTarget.OVERLAY,
+            overlayLatched = false,
+        )
+        assertTrue(initialSensitive)
+        assertFalse(DictateController.shouldCopyOverlayFailureToClipboard(initialSensitive))
+
+        // Mid-rewording or commit-time latch (e.g. observeTargetSensitivity) suppresses failure clipboard copy.
+        val latchedDuringWrite = DictateController.resolvePromptInsertSensitivity(
+            initialSensitive = false,
+            postWriteSensitive = false,
+            target = DictateController.OutputTarget.OVERLAY,
+            overlayLatched = true,
+        )
+        assertTrue(latchedDuringWrite)
+        assertFalse(DictateController.shouldCopyOverlayFailureToClipboard(latchedDuringWrite))
+
+        // Post-write password observation also suppresses failure clipboard copy.
+        val postWriteSensitive = DictateController.resolvePromptInsertSensitivity(
+            initialSensitive = false,
+            postWriteSensitive = true,
+            target = DictateController.OutputTarget.OVERLAY,
+            overlayLatched = false,
+        )
+        assertTrue(postWriteSensitive)
+        assertFalse(DictateController.shouldCopyOverlayFailureToClipboard(postWriteSensitive))
+
+        // Ordinary overlay prompt failure without sensitivity allows clipboard recovery.
+        val ordinary = DictateController.resolvePromptInsertSensitivity(
+            initialSensitive = false,
+            postWriteSensitive = false,
+            target = DictateController.OutputTarget.OVERLAY,
+            overlayLatched = false,
+        )
+        assertFalse(ordinary)
+        assertTrue(DictateController.shouldCopyOverlayFailureToClipboard(ordinary))
+    }
+
+    @Test
+    fun `batch rescue, pending history completion, and failure audio retention respect latched overlay sensitivity`() = runBlocking {
+        // Cloud-to-local rescue carrying false still resolves sensitive when overlay sensitivity latched.
+        assertEquals(
+            true,
+            DictateController.resolveRescuedOriginSensitivity(
+                inFlightOriginSensitive = false,
+                outputTarget = DictateController.OutputTarget.OVERLAY,
+                overlayLatched = true,
+            ),
+        )
+        assertTrue(
+            DictateController.resolveBatchSessionSensitivity(
+                originSensitive = false,
+                liveSensitive = false,
+                target = DictateController.OutputTarget.OVERLAY,
+                overlayLatched = true,
+            ),
+        )
+        assertTrue(
+            DictateController.resolveBatchSessionSensitivity(
+                originSensitive = false,
+                liveSensitive = true,
+                target = DictateController.OutputTarget.OVERLAY,
+                overlayLatched = false,
+            ),
+        )
+        // Ordinary IME origin preserves false even if focus moved to a password field (insertion is skipped separately).
+        assertFalse(
+            DictateController.resolveBatchSessionSensitivity(
+                originSensitive = false,
+                liveSensitive = true,
+                target = DictateController.OutputTarget.IME,
+                overlayLatched = false,
+            ),
+        )
+
+        // Pending history row opened for an ordinary recording must be deleted — never completed — if sensitivity latched.
+        var deleted = false
+        var completed = false
+        DictateController.completeOrDiscardPendingHistory(
+            text = "secret password",
+            sensitive = true,
+            deletePending = { deleted = true },
+            completePending = { completed = true },
+        )
+        assertTrue(deleted)
+        assertFalse(completed)
+
+        // Ordinary non-blank recording completes its pending history row.
+        deleted = false
+        completed = false
+        DictateController.completeOrDiscardPendingHistory(
+            text = "hello world",
+            sensitive = false,
+            deletePending = { deleted = true },
+            completePending = { completed = true },
+        )
+        assertFalse(deleted)
+        assertTrue(completed)
+
+        // Failed audio retention is suppressed when the batch session became sensitive.
+        assertFalse(DictateController.shouldRetainBatchFailedAudio(sensitive = true))
+        assertTrue(DictateController.shouldRetainBatchFailedAudio(sensitive = false))
     }
 
     @Test

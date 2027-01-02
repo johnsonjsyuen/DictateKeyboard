@@ -873,7 +873,59 @@ object DictateController {
     internal fun resolveRescuedOriginSensitivity(
         inFlightOriginSensitive: Boolean?,
         outputTarget: OutputTarget,
-    ): Boolean? = inFlightOriginSensitive ?: if (outputTarget == OutputTarget.OVERLAY) true else null
+        overlayLatched: Boolean = false,
+    ): Boolean? = when {
+        outputTarget == OutputTarget.OVERLAY && overlayLatched -> true
+        inFlightOriginSensitive != null -> inFlightOriginSensitive
+        outputTarget == OutputTarget.OVERLAY -> true
+        else -> null
+    }
+
+    /**
+     * Resolves batch transcription sensitivity from the captured [originSensitive], a [liveSensitive]
+     * lookup, and any latched overlay sensitivity. For [OutputTarget.OVERLAY], a latched password
+     * observation or live password target ALWAYS wins even if a cloud-to-local rescue carried `false`.
+     */
+    internal fun resolveBatchSessionSensitivity(
+        originSensitive: Boolean?,
+        liveSensitive: Boolean,
+        target: OutputTarget,
+        overlayLatched: Boolean,
+    ): Boolean = when (target) {
+        OutputTarget.OVERLAY -> (originSensitive == true) || liveSensitive || overlayLatched
+        else -> originSensitive ?: liveSensitive
+    }
+
+    internal fun resolvePromptInsertSensitivity(
+        initialSensitive: Boolean,
+        postWriteSensitive: Boolean,
+        target: OutputTarget,
+        overlayLatched: Boolean,
+    ): Boolean = isSessionSensitiveNow(
+        initialSensitive = initialSensitive || postWriteSensitive,
+        target = target,
+        overlayLatched = overlayLatched,
+    )
+
+    internal suspend fun completeOrDiscardPendingHistory(
+        text: String,
+        sensitive: Boolean,
+        deletePending: suspend () -> Unit,
+        completePending: suspend () -> Unit,
+    ) {
+        if (text.isBlank() || sensitive) {
+            withContext(NonCancellable) {
+                runCatching { deletePending() }
+            }
+        } else {
+            completePending()
+        }
+    }
+
+    internal fun shouldRetainBatchFailedAudio(sensitive: Boolean): Boolean = !sensitive
+
+    internal fun canConsumePendingFileTranscription(startInFlight: Boolean, state: UiState): Boolean =
+        state is UiState.Idle && canClaimOutputTarget(startInFlight, state)
 
     /**
      * Resolves the sensitivity override for final history & reinsert persistence:
@@ -2219,8 +2271,15 @@ object DictateController {
             cancelTranscription()
             return
         }
-        // Read before the cancel, which clears it.
-        val resend = inFlightResend?.takeIf { it.file.exists() && it.file.length() > 0L }
+        // Read before the cancel, which clears it. If overlay sensitivity latched mid-upload, drop
+        // both Resend retention and any pending history row instead of keeping sensitive audio.
+        val overlayLatchedSensitive = outputTarget == OutputTarget.OVERLAY && overlaySensitivity.sensitive
+        val sensitivePendingId = if (overlayLatchedSensitive) inFlightHistoryId else null
+        val resend = if (overlayLatchedSensitive) {
+            null
+        } else {
+            inFlightResend?.takeIf { it.file.exists() && it.file.length() > 0L }
+        }
         val kept = resend?.takeIf { prefs.dictate.resendButton.get() }
         // Claimed before the cancel. The job's finally deletes its recording unless the resend chip holds it,
         // and this is what makes the chip hold it. A rename or a copy would do the same, but a copy of a long
@@ -2230,11 +2289,16 @@ object DictateController {
             retained = kept
         }
         abandonTranscribeJob()
+        val appContext = context.applicationContext
+        if (sensitivePendingId != null) {
+            scope.launch(NonCancellable) {
+                runCatching { DictateHistoryStore.deleteById(appContext, sensitivePendingId) }
+            }
+        }
         // Straight from Transcribing to where the stop ends, never through Idle. An observer that sees
         // Transcribing → Idle reads a finished dictation: the floating button flashed its green check and then
         // no longer counted the chip as its own (seen on the emulator). The success buzz listens for the same
         // transition.
-        val appContext = context.applicationContext
         _state.value = when {
             kept != null -> UiState.Error(
                 message = appContext.getString(R.string.dictate__transcription_stopped),
@@ -2536,7 +2600,11 @@ object DictateController {
         val handedOverHistoryId = inFlightHistoryId
         val rescuedOriginFieldToken = inFlightOriginFieldToken
         val rescuedOriginFieldGen = inFlightOriginFieldGen
-        val rescuedOriginSensitive = resolveRescuedOriginSensitivity(inFlightOriginSensitive, outputTarget)
+        val rescuedOriginSensitive = resolveRescuedOriginSensitivity(
+            inFlightOriginSensitive = inFlightOriginSensitive,
+            outputTarget = outputTarget,
+            overlayLatched = overlaySensitivity.sensitive,
+        )
         val rescuedHandedOver = inFlightHandedOver
         val rescued = File(context.applicationContext.cacheDir, RESCUED_AUDIO_NAME)
         runCatching { audio.copyTo(rescued, overwrite = true) }.getOrElse { return }
@@ -2679,7 +2747,7 @@ object DictateController {
      * pending dir) before transcription starts, so a second call finds nothing and is a no-op.
      */
     fun consumePendingFileTranscription(context: Context): Boolean {
-        if (_state.value !is UiState.Idle) return false
+        if (!canConsumePendingFileTranscription(startJob?.isCompleted == false, _state.value)) return false
         val pending = pendingTranscriptionDir(context).listFiles()?.firstOrNull { it.isFile && it.length() > 0L }
             ?: return false
         // Claim it: move out of the pending dir so it cannot be picked up twice, then clean the dir.
@@ -2732,6 +2800,8 @@ object DictateController {
         } else {
             0L
         }
+        val sessionSensitivity = overlaySensitivity
+        val sessionTarget = outputTarget
         val account = if (forceLocal) localTranscriptionAccount() else transcriptionAccount()
         val apiKey = account.apiKey
         val preset = presetFor(account)
@@ -2752,9 +2822,16 @@ object DictateController {
                 return
             }
             scope.launch {
+                val liveSensitive = if (originSensitive == true) true else isSensitiveDictationField(appContext)
+                val sensitiveNow = resolveBatchSessionSensitivity(
+                    originSensitive = originSensitive,
+                    liveSensitive = liveSensitive,
+                    target = sessionTarget,
+                    overlayLatched = sessionSensitivity.sensitive,
+                )
                 recordFailedHistory(
                     appContext, audioFile, account.providerId, historyProviderName, model, historyLanguage,
-                    recordedSeconds, historySource, sensitive = originSensitive ?: isSensitiveDictationField(appContext),
+                    recordedSeconds, historySource, sensitive = sensitiveNow,
                 )
                 if (audioFile.exists()) audioFile.delete()
             }
@@ -2843,11 +2920,30 @@ object DictateController {
                 unwinding?.join()
                 // Asked once, before anything leaves the phone, and by the field the dictation is for. A stop
                 // comes later, often from another app (#437), and the history rows below are decided now too.
-                sensitiveField = originSensitive ?: isSensitiveDictationField(appContext)
+                // Combine with any latched overlay password sensitivity so cloud-to-local rescues carrying
+                // `false` still respect mid-session password transitions.
+                val liveSensitive = if (originSensitive == true) true else isSensitiveDictationField(appContext)
+                sensitiveField = resolveBatchSessionSensitivity(
+                    originSensitive = originSensitive,
+                    liveSensitive = liveSensitive,
+                    target = sessionTarget,
+                    overlayLatched = sessionSensitivity.sensitive,
+                )
+                fun isBatchSensitiveNow(): Boolean = isSessionSensitiveNow(
+                    initialSensitive = sensitiveField,
+                    target = sessionTarget,
+                    overlayLatched = sessionSensitivity.sensitive,
+                )
                 if (transcribeJob === coroutineContext[Job]) {
                     inFlightOriginSensitive = sensitiveField
                 }
-                if (!sensitiveField) {
+                if (isBatchSensitiveNow()) {
+                    pendingHistoryId?.let { id ->
+                        pendingHistoryId = null
+                        inFlightHistoryId = null
+                        withContext(NonCancellable) { runCatching { DictateHistoryStore.deleteById(appContext, id) } }
+                    }
+                } else {
                     inFlightResend = RetainedAudio(
                         audioFile, RetainReason.FAILED, live, recordedSeconds,
                         historyId = pendingHistoryId ?: replayHistoryId,
@@ -2918,15 +3014,49 @@ object DictateController {
                 //
                 // A replay already has its row, and re-logging one would fork the entry it came from; so
                 // does an attempt handed over from another engine.
-                if (replayHistoryId == null && pendingHistoryId == null) {
-                    pendingHistoryId = recordFailedHistory(
-                        appContext, audioFile, account.providerId, historyProviderName,
-                        model, historyLanguage, recordedSeconds, historySource, sensitiveField,
-                    )
+                if (replayHistoryId == null && pendingHistoryId == null && !isBatchSensitiveNow()) {
+                    pendingHistoryId = withContext(NonCancellable) {
+                        if (isBatchSensitiveNow()) return@withContext null
+                        val recorded = recordFailedHistoryWithStatus(
+                            appContext, audioFile, account.providerId, historyProviderName,
+                            model, historyLanguage, recordedSeconds, historySource, false,
+                            deferPruning = true,
+                        ) ?: return@withContext null
+                        if (isBatchSensitiveNow()) {
+                            runCatching { DictateHistoryStore.deleteById(appContext, recorded.id) }
+                            return@withContext null
+                        }
+                        runCatching {
+                            DictateHistoryStore.pruneAndRefreshStatus(
+                                context = appContext,
+                                prefs = prefs,
+                                id = recorded.id,
+                                isStillAllowed = { !isBatchSensitiveNow() },
+                            )
+                        }
+                        if (isBatchSensitiveNow()) {
+                            runCatching { DictateHistoryStore.deleteById(appContext, recorded.id) }
+                            null
+                        } else {
+                            recorded.id
+                        }
+                    }
+                    currentCoroutineContext().ensureActive()
+                }
+                if (isBatchSensitiveNow()) {
+                    inFlightResend = null
+                    pendingHistoryId?.let { id ->
+                        pendingHistoryId = null
+                        withContext(NonCancellable) { runCatching { DictateHistoryStore.deleteById(appContext, id) } }
+                    }
                 }
                 inFlightHistoryId = pendingHistoryId
                 // A stop from here on hands the resend chip this row, so a resend finishes it.
-                inFlightResend = inFlightResend?.copy(historyId = pendingHistoryId ?: replayHistoryId)
+                inFlightResend = if (isBatchSensitiveNow()) {
+                    null
+                } else {
+                    inFlightResend?.copy(historyId = pendingHistoryId ?: replayHistoryId)
+                }
                 // Time compression (issue #272): send the speech faster than it was spoken, at unchanged
                 // pitch, so a provider that bills by duration bills less. Whatever the file was before —
                 // the recording or the trimmed copy — is what gets sped up.
@@ -3106,7 +3236,11 @@ object DictateController {
                     handedOver = handedOver,
                     originFieldToken = originFieldToken,
                     originFieldGen = originFieldGen,
-                    originSensitive = sensitiveField,
+                    originSensitive = isSessionSensitiveNow(
+                        initialSensitive = sensitiveField,
+                        target = sessionTarget,
+                        overlayLatched = sessionSensitivity.sensitive,
+                    ),
                 )
                 logLatency(latencyTrace, "finalizeCompleted", finalizeStartedNanos)
                 outcome = "success"
@@ -3116,6 +3250,13 @@ object DictateController {
                 // is no longer the same as giving up on the dictation. That was the whole reason nobody
                 // could use the stop button to escape a hanging request. The stop button also keeps the
                 // cache file for its resend chip (#437), which is why the finally asks before deleting it.
+                // Never leave a pending row behind if the session became sensitive before cancellation.
+                if (isSessionSensitiveNow(sensitiveField, sessionTarget, sessionSensitivity.sensitive)) {
+                    pendingHistoryId?.let { id ->
+                        pendingHistoryId = null
+                        withContext(NonCancellable) { runCatching { DictateHistoryStore.deleteById(appContext, id) } }
+                    }
+                }
                 outcome = "cancelled"
                 throw c
             } catch (e: DictateApiException) {
@@ -3130,21 +3271,79 @@ object DictateController {
                 // well as the live prompt's rewording inside finalizeAndCommit (issue #284).
                 val stage = stageOf(_state.value)
                 _pendingPrompts.value = emptyList()
-                // Safety net (issue #140): log the failed dictation with its audio so it can be recovered
-                // later; not for replays (the entry already exists) and not when the row written at send
-                // time (#358) is already saying exactly this — it only ever had to be left alone. Left
-                // ahead of the retain below so the chip is handed the row either of them produced.
-                if (replayHistoryId == null && pendingHistoryId == null) {
-                    pendingHistoryId = recordFailedHistory(appContext, audioFile, account.providerId, historyProviderName, model, historyLanguage, recordedSeconds, historySource, sensitiveField)
+                val liveSensitiveAtFailure = if (sessionTarget == OutputTarget.OVERLAY && !sensitiveField) {
+                    isSensitiveDictationField(appContext)
+                } else {
+                    false
                 }
-                // Exportable failures (too large / bad format) keep the audio regardless of the resend
-                // pref, so it can be saved instead of lost (issue #144).
-                keepAudio = retainFailedAudio(
-                    audioFile, live, recordedSeconds,
-                    historyId = pendingHistoryId ?: replayHistoryId,
-                    force = e.kind in EXPORTABLE_ERROR_KINDS,
-                    source = source,
-                )
+                val isSensitiveFailure = {
+                    isSessionSensitiveNow(
+                        initialSensitive = sensitiveField || liveSensitiveAtFailure,
+                        target = sessionTarget,
+                        overlayLatched = sessionSensitivity.sensitive,
+                    )
+                }
+                if (isSensitiveFailure()) {
+                    pendingHistoryId?.let { id ->
+                        pendingHistoryId = null
+                        withContext(NonCancellable) { runCatching { DictateHistoryStore.deleteById(appContext, id) } }
+                    }
+                    keepAudio = false
+                } else if (replayHistoryId == null && pendingHistoryId == null) {
+                    val (historyResult, kept) = persistFailedRecoveryGuarded(
+                        isSensitiveNow = isSensitiveFailure,
+                        recordHistory = {
+                            recordFailedHistoryWithStatus(
+                                appContext, audioFile, account.providerId, historyProviderName, model,
+                                historyLanguage, recordedSeconds, historySource, isSensitiveFailure(),
+                                deferPruning = true,
+                            )
+                        },
+                        deleteHistory = { row -> DictateHistoryStore.deleteById(appContext, row.id) },
+                        onCommitHistory = { row ->
+                            DictateHistoryStore.pruneAndRefreshStatus(
+                                context = appContext,
+                                prefs = prefs,
+                                id = row.id,
+                                isStillAllowed = { !isSensitiveFailure() },
+                            )
+                        },
+                        markUnverifiedAudio = { row -> row.copy(audioKept = false) },
+                        retainResend = { row ->
+                            if (shouldRetainBatchFailedAudio(isSensitiveFailure())) {
+                                retainFailedAudio(
+                                    audioFile, live, recordedSeconds,
+                                    historyId = row?.id ?: replayHistoryId,
+                                    force = e.kind in EXPORTABLE_ERROR_KINDS,
+                                    source = source,
+                                )
+                            } else {
+                                false
+                            }
+                        },
+                    )
+                    pendingHistoryId = historyResult?.id
+                    keepAudio = kept
+                } else if (shouldRetainBatchFailedAudio(isSensitiveFailure())) {
+                    // Exportable failures (too large / bad format) keep the audio regardless of the resend
+                    // pref, so it can be saved instead of lost (issue #144).
+                    keepAudio = retainFailedAudio(
+                        audioFile, live, recordedSeconds,
+                        historyId = pendingHistoryId ?: replayHistoryId,
+                        force = e.kind in EXPORTABLE_ERROR_KINDS,
+                        source = source,
+                    )
+                    if (isSensitiveFailure()) {
+                        if (keepAudio && retained?.file == audioFile) discardRetainedAudio()
+                        keepAudio = false
+                        pendingHistoryId?.let { id ->
+                            pendingHistoryId = null
+                            withContext(NonCancellable) { runCatching { DictateHistoryStore.deleteById(appContext, id) } }
+                        }
+                    }
+                } else {
+                    keepAudio = false
+                }
                 _state.value = apiError(
                     e, appContext, canResend = keepAudio,
                     suggestOnDevice = !ranOnDevice && shouldSuggestOnDevice(appContext, e.kind, preset),
@@ -3155,14 +3354,75 @@ object DictateController {
                 outcome = "unexpectedError"
                 val stage = stageOf(_state.value)
                 _pendingPrompts.value = emptyList()
-                if (replayHistoryId == null && pendingHistoryId == null) {
-                    pendingHistoryId = recordFailedHistory(appContext, audioFile, account.providerId, historyProviderName, model, historyLanguage, recordedSeconds, historySource, sensitiveField)
+                val liveSensitiveAtFailure = if (sessionTarget == OutputTarget.OVERLAY && !sensitiveField) {
+                    isSensitiveDictationField(appContext)
+                } else {
+                    false
                 }
-                keepAudio = retainFailedAudio(
-                    audioFile, live, recordedSeconds,
-                    historyId = pendingHistoryId ?: replayHistoryId,
-                    source = source,
-                )
+                val isSensitiveFailure = {
+                    isSessionSensitiveNow(
+                        initialSensitive = sensitiveField || liveSensitiveAtFailure,
+                        target = sessionTarget,
+                        overlayLatched = sessionSensitivity.sensitive,
+                    )
+                }
+                if (isSensitiveFailure()) {
+                    pendingHistoryId?.let { id ->
+                        pendingHistoryId = null
+                        withContext(NonCancellable) { runCatching { DictateHistoryStore.deleteById(appContext, id) } }
+                    }
+                    keepAudio = false
+                } else if (replayHistoryId == null && pendingHistoryId == null) {
+                    val (historyResult, kept) = persistFailedRecoveryGuarded(
+                        isSensitiveNow = isSensitiveFailure,
+                        recordHistory = {
+                            recordFailedHistoryWithStatus(
+                                appContext, audioFile, account.providerId, historyProviderName, model,
+                                historyLanguage, recordedSeconds, historySource, isSensitiveFailure(),
+                                deferPruning = true,
+                            )
+                        },
+                        deleteHistory = { row -> DictateHistoryStore.deleteById(appContext, row.id) },
+                        onCommitHistory = { row ->
+                            DictateHistoryStore.pruneAndRefreshStatus(
+                                context = appContext,
+                                prefs = prefs,
+                                id = row.id,
+                                isStillAllowed = { !isSensitiveFailure() },
+                            )
+                        },
+                        markUnverifiedAudio = { row -> row.copy(audioKept = false) },
+                        retainResend = { row ->
+                            if (shouldRetainBatchFailedAudio(isSensitiveFailure())) {
+                                retainFailedAudio(
+                                    audioFile, live, recordedSeconds,
+                                    historyId = row?.id ?: replayHistoryId,
+                                    source = source,
+                                )
+                            } else {
+                                false
+                            }
+                        },
+                    )
+                    pendingHistoryId = historyResult?.id
+                    keepAudio = kept
+                } else if (shouldRetainBatchFailedAudio(isSensitiveFailure())) {
+                    keepAudio = retainFailedAudio(
+                        audioFile, live, recordedSeconds,
+                        historyId = pendingHistoryId ?: replayHistoryId,
+                        source = source,
+                    )
+                    if (isSensitiveFailure()) {
+                        if (keepAudio && retained?.file == audioFile) discardRetainedAudio()
+                        keepAudio = false
+                        pendingHistoryId?.let { id ->
+                            pendingHistoryId = null
+                            withContext(NonCancellable) { runCatching { DictateHistoryStore.deleteById(appContext, id) } }
+                        }
+                    }
+                } else {
+                    keepAudio = false
+                }
                 _state.value = UiState.Error(
                     message = appContext.getString(errorMessageRes(DictateApiException.Kind.UNKNOWN, stage)),
                     kind = DictateApiException.Kind.UNKNOWN,
@@ -3614,7 +3874,7 @@ object DictateController {
         context: Context,
         committed: Boolean,
         text: String,
-        sensitive: Boolean = false,
+        sensitive: Boolean,
     ): Boolean {
         if (committed || outputTarget != OutputTarget.OVERLAY || text.isEmpty()) return false
         val copied = shouldCopyOverlayFailureToClipboard(sensitive)
@@ -5847,27 +6107,30 @@ object DictateController {
         sensitiveOverride: Boolean? = null,
     ): Boolean {
         if (capture == null) return false
+        val sensitive = sensitiveOverride ?: isSensitiveDictationField(appContext)
         // The placeholder row written when the audio was sent (#358) already carries the decision to log
-        // this dictation: it passed the gates below at that moment. Finish it instead of asking again —
-        // and drop it when the provider answered with nothing at all, since a recording that had no words
-        // in it is not a failure and logs nothing today.
+        // this dictation — unless the session subsequently became sensitive or produced no words, in which
+        // case the pending row must be removed rather than completed with sensitive text/audio.
         capture.pendingHistoryId?.let { id ->
-            if (text.isBlank()) {
-                DictateHistoryStore.deleteById(appContext, id)
-            } else {
-                DictateHistoryStore.completePending(
-                    context = appContext,
-                    id = id,
-                    text = text,
-                    originalText = originalText,
-                    keepAudio = prefs.dictate.historyAudioRetention.get(),
-                )
-            }
+            completeOrDiscardPendingHistory(
+                text = text,
+                sensitive = sensitive,
+                deletePending = { DictateHistoryStore.deleteById(appContext, id) },
+                completePending = {
+                    DictateHistoryStore.completePending(
+                        context = appContext,
+                        id = id,
+                        text = text,
+                        originalText = originalText,
+                        keepAudio = prefs.dictate.historyAudioRetention.get(),
+                    )
+                },
+            )
             return false
         }
         if (text.isBlank()) return false
         if (!prefs.dictate.historyEnabled.get()) return false
-        if (sensitiveOverride ?: isSensitiveDictationField(appContext)) return false
+        if (sensitive) return false
         capture.replayHistoryId?.let { id ->
             DictateHistoryStore.updateText(appContext, id, text, originalText)
             return false
@@ -6204,6 +6467,11 @@ object DictateController {
         // (the Smartbar strip, the always-on row, the prompt panel) and says so, rather than inheriting
         // whichever surface dictated last — see [claimKeyboardOutput].
         if (target != null) outputTarget = target else claimKeyboardOutput()
+        if (outputTarget == OutputTarget.OVERLAY) {
+            overlaySensitivity = OverlaySensitivityTracker()
+        }
+        val promptTarget = outputTarget
+        val promptSensitivity = overlaySensitivity
         val appContext = context.applicationContext
         val sink = sink(appContext)
         val raw = prompt.prompt.orEmpty()
@@ -6214,7 +6482,26 @@ object DictateController {
             // A refused write here used to end in a green check as well (issue #277). Launched rather
             // than called: for the overlay the write goes off the main thread (see [writeToSink]).
             scope.launch {
-                reportOverlayInsertFailure(appContext, writeToSink(sink, snippet), snippet)
+                val initialSensitive = isSensitiveDictationField(appContext)
+                val sensitiveBeforeWrite = resolvePromptInsertSensitivity(
+                    initialSensitive = initialSensitive,
+                    postWriteSensitive = false,
+                    target = promptTarget,
+                    overlayLatched = promptSensitivity.sensitive,
+                )
+                val committed = writeToSink(sink, snippet, allowClipboardFallback = !sensitiveBeforeWrite)
+                val postWriteSensitive = if (promptTarget == OutputTarget.OVERLAY && !sensitiveBeforeWrite) {
+                    isSensitiveDictationField(appContext)
+                } else {
+                    false
+                }
+                val sensitiveAfterWrite = resolvePromptInsertSensitivity(
+                    initialSensitive = sensitiveBeforeWrite,
+                    postWriteSensitive = postWriteSensitive,
+                    target = promptTarget,
+                    overlayLatched = promptSensitivity.sensitive,
+                )
+                reportOverlayInsertFailure(appContext, committed, snippet, sensitive = sensitiveAfterWrite)
             }
             return
         }
@@ -6251,12 +6538,37 @@ object DictateController {
         // Store the job so the stop button can abort this reword mid-generation (issue #192).
         rewordJob = scope.launch {
             try {
+                val initialSensitive = isSensitiveDictationField(appContext)
                 val text = requestReword(raw, input, prompt.reasoningEffort, prompt.reasoningEffortCustom)
+                val preWriteLiveSensitive = if (promptTarget == OutputTarget.OVERLAY && !initialSensitive) {
+                    isSensitiveDictationField(appContext)
+                } else {
+                    false
+                }
+                val sensitiveBeforeWrite = resolvePromptInsertSensitivity(
+                    initialSensitive = initialSensitive,
+                    postWriteSensitive = preWriteLiveSensitive,
+                    target = promptTarget,
+                    overlayLatched = promptSensitivity.sensitive,
+                )
                 // commitText replaces the active selection if any, else inserts at the cursor.
-                val committed = writeToSink(sink, text)
+                val committed = writeToSink(sink, text, allowClipboardFallback = !sensitiveBeforeWrite)
+                val postWriteSensitive = if (promptTarget == OutputTarget.OVERLAY && !sensitiveBeforeWrite) {
+                    isSensitiveDictationField(appContext)
+                } else {
+                    false
+                }
+                val sensitiveAfterWrite = resolvePromptInsertSensitivity(
+                    initialSensitive = sensitiveBeforeWrite,
+                    postWriteSensitive = postWriteSensitive,
+                    target = promptTarget,
+                    overlayLatched = promptSensitivity.sensitive,
+                )
                 // Don't declare success over a write the field refused (issue #277) — the reworded text
-                // is the expensive part, and it goes to the clipboard rather than nowhere.
-                if (!reportOverlayInsertFailure(appContext, committed, text)) _state.value = UiState.Idle
+                // is the expensive part, and it goes to the clipboard only when the field is not sensitive.
+                if (!reportOverlayInsertFailure(appContext, committed, text, sensitive = sensitiveAfterWrite)) {
+                    _state.value = UiState.Idle
+                }
             } catch (e: CancellationException) {
                 throw e // stop button pressed: cancelRewording already reset the state, leave the field as-is
             } catch (e: DictateApiException) {
