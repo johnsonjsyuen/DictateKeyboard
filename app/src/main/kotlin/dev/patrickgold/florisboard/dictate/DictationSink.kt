@@ -135,8 +135,7 @@ class ImeDictationSink(context: Context) : DictationSink {
             keyboardManager.reevaluateInputShiftState()
             return true
         }
-        editorInstance.commitText(text)
-        return true // the keyboard writes through its own InputConnection; this never silently no-ops
+        return editorInstance.commitText(text)
     }
 
     override fun selectedText(): String =

@@ -760,6 +760,23 @@ object DictateController {
         outputTarget: OutputTarget,
     ): Boolean? = inFlightOriginSensitive ?: if (outputTarget == OutputTarget.OVERLAY) true else null
 
+    /**
+     * Resolves the sensitivity override for final history & reinsert persistence:
+     * - A sensitive origin (`originSensitive == true`) ALWAYS suppresses persistence (even if
+     *   committed after focus moved to an ordinary field, e.g. via local rescue).
+     * - An ordinary origin whose insertion was skipped/refused (`!committedToField`) preserves
+     *   recovery (`false`) even if the current destination field is sensitive.
+     * - Otherwise defers to live destination sensitivity (`null`).
+     */
+    internal fun resolveFinalPersistenceSensitivity(
+        committedToField: Boolean,
+        originSensitive: Boolean,
+    ): Boolean? = when {
+        originSensitive -> true
+        !committedToField -> false
+        else -> null
+    }
+
     // --- Long-form segmented dictation (issue #170) ---------------------------------------------
     // Segmented mode transcribes cut segments in the background while recording continues, appending raw
     // text to the field as a live preview (reusing [realtimeShown] as the shown-text buffer, since
@@ -1379,6 +1396,7 @@ object DictateController {
             is UiState.Transcribing -> stopTranscription(context)
             is UiState.Rewording -> cancelRewording()
             else -> {
+                if (!canStartRecording()) return
                 outputTarget = target
                 startRecording(context)
             }
@@ -1711,11 +1729,8 @@ object DictateController {
      * it is the one entry point that sees the caller's field.
      */
     fun startRecognition(context: Context, sensitiveField: Boolean = false) {
-        // Busy with another dictation → ignore; the service will time out and report an error.
-        if (_state.value is UiState.Recording ||
-            _state.value is UiState.Transcribing ||
-            _state.value is UiState.Rewording
-        ) return
+        // Busy with another dictation (including one still starting) → ignore before touching outputTarget.
+        if (!canStartRecording()) return
         outputTarget = OutputTarget.RECOGNITION_SERVICE
         recognitionFieldSensitive = sensitiveField
         pttStopPending = false
@@ -3132,6 +3147,7 @@ object DictateController {
             // the current clipboard as "previous" and restores it 400 ms later, so with our text already on
             // the clipboard that restore becomes a no-op instead of wiping the copy.
             if (outputTarget == OutputTarget.OVERLAY && outputText.isNotEmpty() &&
+                !resolvedOriginSensitive &&
                 prefs.dictate.floatingButtonCopyToClipboard.get()
             ) {
                 copyToSystemClipboard(appContext, outputText)
@@ -3166,11 +3182,18 @@ object DictateController {
                 // (Gemini's Compose box, WebViews). Don't flash a false green check — surface an error, and
                 // put the text somewhere the user can actually reach.
                 if (!committed && outputTarget == OutputTarget.OVERLAY && outputText.isNotEmpty()) {
-                    rememberLastDictation(appContext, outputText)
+                    val failedSensitivity = resolveFinalPersistenceSensitivity(
+                        committedToField = false,
+                        originSensitive = resolvedOriginSensitive,
+                    )
+                    rememberLastDictation(appContext, outputText, sensitiveOverride = failedSensitivity)
                     if (capture?.isReplay != true) {
                         DictateStats.recordDictation(prefs, outputText, recordedSeconds)
                     }
-                    recordHistory(appContext, outputText, originalForHistory, recordedSeconds, capture, reworded = isLive)
+                    recordHistory(
+                        appContext, outputText, originalForHistory, recordedSeconds, capture, reworded = isLive,
+                        sensitiveOverride = failedSensitivity,
+                    )
                     discardRetainedAudio()
                     // The clipboard is the recovery route, and only here (issue #277). The old message sent
                     // people to "Reinsert", which lives in the Dictate keyboard — unreachable for exactly the
@@ -3190,10 +3213,12 @@ object DictateController {
             TranscriptJoin.join(rawText.dropLast(text.length).trimEnd(), outputText, appContext.transcriptTighteningSymbols())
         }
         // Re-insert safety net (issue #111) + lifetime stats (issue #142) + history log (issue #140).
-        // When focus switched to another field (e.g. a password field) during seam resolution and we
-        // skipped insertion, classify recovery using the originating field's sensitivity so the user's
-        // ordinary-field transcript is still preserved in re-insert/history while never entering the new field.
-        val sensitiveForRecovery = if (!committedToField) resolvedOriginSensitive else null
+        // Preserve sensitive origins across every persistence branch (including rescued overlay commits into
+        // ordinary fields) while keeping ordinary-origin transcripts recoverable when insertion was skipped.
+        val sensitiveForRecovery = resolveFinalPersistenceSensitivity(
+            committedToField = committedToField,
+            originSensitive = resolvedOriginSensitive,
+        )
         rememberLastDictation(appContext, dictated, sensitiveOverride = sensitiveForRecovery)
         lastDictationLead = if (committedToField) lead else ""
         lastDictationTrail = if (committedToField) trail else ""
@@ -5721,6 +5746,7 @@ object DictateController {
             }
             is UiState.Transcribing, is UiState.Rewording -> Unit
             else -> {
+                if (!canStartRecording()) return
                 // Latch where the reworded result goes — the keyboard editor, or the accessibility-injected
                 // field for the floating button's freeform voice command (issue #230). Same as onMicClick.
                 outputTarget = target

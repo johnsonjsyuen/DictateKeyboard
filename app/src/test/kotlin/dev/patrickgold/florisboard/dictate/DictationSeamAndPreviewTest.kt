@@ -504,6 +504,57 @@ class DictationSeamAndPreviewTest {
     }
 
     @Test
+    fun `resolveFinalPersistenceSensitivity keeps sensitive origin suppressed on both successful and failed overlay commits`() {
+        // Rescued password-origin overlay recording committed into an ordinary field -> still suppressed (true).
+        assertEquals(
+            true,
+            DictateController.resolveFinalPersistenceSensitivity(
+                committedToField = true,
+                originSensitive = true,
+            ),
+        )
+        // Rescued password-origin overlay recording refused on insertion -> still suppressed (true).
+        assertEquals(
+            true,
+            DictateController.resolveFinalPersistenceSensitivity(
+                committedToField = false,
+                originSensitive = true,
+            ),
+        )
+        // Ordinary-origin recording skipped because focus moved to a password field -> recoverable (false).
+        assertEquals(
+            false,
+            DictateController.resolveFinalPersistenceSensitivity(
+                committedToField = false,
+                originSensitive = false,
+            ),
+        )
+        // Ordinary-origin recording committed normally -> defers to live destination check (null).
+        assertNull(
+            DictateController.resolveFinalPersistenceSensitivity(
+                committedToField = true,
+                originSensitive = false,
+            ),
+        )
+    }
+
+    @Test
+    fun `refused batch IME insertion does not trigger auto-enter`() = runBlocking {
+        var enterPressed = false
+        val committed = DictateController.commitTextGuarded(
+            text = "hello world",
+            instant = true,
+            autoEnter = true,
+            isTargetStillValid = { true },
+            writePiece = { _, _ -> false },
+            delayAfterChar = {},
+            performEnter = { enterPressed = true },
+        )
+        assertFalse(committed)
+        assertFalse(enterPressed)
+    }
+
+    @Test
     fun `final commit seam revalidation blocks insertion when focus moves during post-processing or dictionary lookup`() = runBlocking {
         // Case 1: Focus switches from field A to password field B during suspending post-processing
         // (before resolveFinalCommitSeam is even reached, after onImeFieldChanged relinquished preview).
