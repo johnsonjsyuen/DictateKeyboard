@@ -55,6 +55,7 @@ class LocalRealtimeSession(
 
     private var recognizer: OnlineRecognizer? = null
     private var stream: OnlineStream? = null
+    private var usingModel = false // worker only, including failed loads
 
     /** Text of the segment currently being decoded; only a change is worth reporting upwards. */
     private var lastPartial = ""
@@ -76,6 +77,9 @@ class LocalRealtimeSession(
     init {
         worker.execute {
             try {
+                OfflineOptimization.beginUse()
+                usingModel = true
+                LocalTranscriptionProvider.unloadBatchModel()
                 val rec = OnlineRecognizerCache.acquire(modelDir, numThreads)
                 recognizer = rec
                 stream = rec.createStream()
@@ -163,8 +167,7 @@ class LocalRealtimeSession(
                         if (text.isNotBlank()) callbacks.onFinalSegment(text)
                     }
                 } catch (t: Throwable) {
-                    failed = true
-                    callbacks.onError(t)
+                    fail(t)
                 }
             }
             release()
@@ -191,16 +194,25 @@ class LocalRealtimeSession(
     private fun fail(t: Throwable) {
         if (failed) return
         failed = true
+        // Model loading can fail before a recognizer exists. Allow calibration to resume
+        // even if the client never calls finish() or cancel() after onError.
+        release()
         callbacks.onError(t)
     }
 
     /** Frees the per-session stream and returns the (cached, shared) recognizer. Worker thread only. */
     private fun release() {
-        runCatching { stream?.release() }
-        stream = null
-        if (recognizer != null) {
-            recognizer = null
-            OnlineRecognizerCache.endUse()
+        if (!usingModel) return
+        usingModel = false
+        try {
+            runCatching { stream?.release() }
+            stream = null
+            if (recognizer != null) {
+                recognizer = null
+                OnlineRecognizerCache.endUse()
+            }
+        } finally {
+            OfflineOptimization.endUse()
         }
     }
 

@@ -1,0 +1,10 @@
+// Use with --init-script for a disposable device test install. No change to the real keyboard.
+gradle.beforeProject { project ->
+    if (project.path == ":app") {
+        project.pluginManager.withPlugin("com.android.application") {
+            project.androidComponents.finalizeDsl { dsl ->
+                dsl.buildTypes.getByName("debug").applicationIdSuffix = ".asrprobe"
+            }
+        }
+    }
+}

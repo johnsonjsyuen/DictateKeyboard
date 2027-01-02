@@ -2175,6 +2175,23 @@
     <string name="dictate__local_longpress_send_summary" comment="Checkbox explainer in the on-device model dialog: holding send (while recording) or stop (while a cloud request runs) transcribes with the local model (issues #228/#270)">Hold send while recording — or stop while it uploads — to use this model instead of the cloud.</string>
     <string name="dictate__local_unload_after" comment="Slider label: free the on-device model from RAM after {n} minutes idle">Unload idle model after {n} min</string>
     <string name="dictate__local_unload_pressure" comment="Slider label at 0: free the on-device model only when the system is low on memory">Unload idle model only under memory pressure</string>
+    <string name="dictate__performance_title" comment="Heading for the active on-device speech model">Performance · {model}</string>
+    <string name="dictate__performance_pending">Checking performance settings…</string>
+    <string name="dictate__performance_running">Testing with built-in speech samples. You can still dictate.</string>
+    <string name="dictate__performance_optimized">Optimized for this device.</string>
+    <string name="dictate__performance_safe">Using safe defaults until you run optimization.</string>
+    <string name="dictate__performance_interrupted">Optimization stopped. You can run it again.</string>
+    <string name="dictate__performance_deferred">Optimization couldn’t start. Try again when the phone is cool, charged and idle.</string>
+    <string name="dictate__performance_cpu">CPU only</string>
+    <string name="dictate__performance_gpu">GPU acceleration</string>
+    <plurals name="dictate__performance_threads" comment="{backend} is CPU only or GPU acceleration. {n} counts CPU threads.">
+        <item quantity="one">{backend} · {n} CPU thread</item>
+        <item quantity="other">{backend} · {n} CPU threads</item>
+    </plurals>
+    <string name="dictate__performance_improvement" comment="Measured reduction in time compared with safe defaults">Test transcription took {percent}% less time.</string>
+    <string name="dictate__performance_run">Optimize now</string>
+    <string name="dictate__performance_rerun">Run again</string>
+    <string name="dictate__performance_reset">Reset to safe defaults</string>
     <string name="dictate__local_model_status_active" comment="Badge on the on-device model that is currently selected for use">Active</string>
     <string name="dictate__local_model_status_installed" comment="Status for an on-device model that is downloaded but not selected">Installed · tap to use</string>
     <string name="dictate__local_model_action_install" comment="Button that downloads an on-device model">Download</string>
@@ -2190,14 +2207,11 @@
     <string name="dictate__local_model_delete_confirm" comment="Confirmation question before deleting a downloaded model. {model} is the model name.">Delete “{model}”? You can download it again later.</string>
     <string name="dictate__local_model_status_incompatible">Installed, but unavailable in this app build</string>
     <string name="dictate__local_model_delete_incompatible_confirm" comment="Confirmation before deleting a model not compatible with this app build. {model} is the model name.">Delete “{model}”?</string>
-    <string name="dictate__local_model_delete_retired_confirm" comment="Confirmation before deleting a retired model. {model} is the model name.">Delete “{model}”? This model is retired and can no longer be downloaded in the app.</string>
     <string name="dictate__local_model_not_installed_error" comment="Error shown when trying to dictate with the on-device provider but no model is downloaded">No on-device model downloaded</string>
     <plurals name="dictate__local_model_languages" comment="How many languages an on-device model covers, shown under its name when there are too many to name one by one (issue #406). {count} is a number; it is never below six, because up to five are listed instead.">
         <item quantity="one">{count} language</item>
         <item quantity="other">{count} languages</item>
     </plurals>
-    <string name="dictate__local_model_family_installed" comment="Shown under a model family (Whisper, Kroko) in the on-device picker when some of its variants are downloaded. Both {count} and {total} are numbers.">{count} of {total} installed</string>
-    <string name="dictate__local_model_family_open" comment="Spoken action label for the row that opens a model family (Whisper, Kroko) and shows the variants inside it">Show variants</string>
     <string name="dictate__local_fallback_title" comment="Title of the toggle that enables on-device transcription as an offline fallback">Offline fallback</string>
     <string name="dictate__local_fallback_summary" comment="Explains the offline fallback toggle">When offline, transcribe on-device with the downloaded model after the provider fails</string>
     <string name="dictate__openrouter_fallback_delay_title">OpenRouter fallback delay</string>

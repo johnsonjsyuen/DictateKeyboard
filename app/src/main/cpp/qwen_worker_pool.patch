@@ -1,0 +1,53 @@
+--- a/qwen3_asr.cpp
++++ b/qwen3_asr.cpp
+@@ -246,6 +246,7 @@
+     ggml_backend_t backend = nullptr;
+     ggml_backend_t backend_cpu = nullptr;
+     ggml_backend_sched_t sched = nullptr;
++    ggml_threadpool_t worker_pool = nullptr;
+
+     // Fused QKV weights (optional optimization)
+     ggml_context* fused_ctx = nullptr;
+@@ -1636,12 +1637,30 @@
+     }
+     ctx->compute_meta.resize(ggml_tensor_overhead() * 16384 + ggml_graph_overhead_custom(16384, false));
+
++    // Both decoder CPU backends run synchronously on the same scheduler.
++    if (!params.use_gpu && ctx->n_threads > 1) {
++        auto config = ggml_threadpool_params_default(ctx->n_threads);
++        config.paused = true;
++        ctx->worker_pool = ggml_threadpool_new(&config);
++        if (!ctx->worker_pool) {
++            qwen3_asr_free(ctx);
++            return nullptr;
++        }
++        core_cpu_backend::set_threadpool(ctx->backend, ctx->worker_pool);
++        core_cpu_backend::set_threadpool(ctx->backend_cpu, ctx->worker_pool);
++    }
++
+     if (params.verbosity >= 1) {
+         fprintf(stderr, "qwen3_asr: loaded %s  (audio %u layers, llm %u layers, vocab %u)\n", path,
+                 ctx->model.hparams.audio_n_layers, ctx->model.hparams.llm_n_layers,
+                 (uint32_t)ctx->vocab.id_to_token.size());
+     }
+     return ctx;
++}
++
++void dictate_qwen_pause_workers(qwen3_asr_context* ctx) {
++    if (ctx->worker_pool)
++        ggml_threadpool_pause(ctx->worker_pool);
+ }
+
+ extern "C" void qwen3_asr_free(qwen3_asr_context* ctx) {
+@@ -1667,6 +1686,11 @@
+         core_gguf::release_weight_buffer(ctx->model.buf_cpu);
+     if (ctx->model.ctx)
+         ggml_free(ctx->model.ctx);
++    if (ctx->worker_pool) {
++        core_cpu_backend::set_threadpool(ctx->backend, nullptr);
++        core_cpu_backend::set_threadpool(ctx->backend_cpu, nullptr);
++        core_cpu_backend::threadpool_free(ctx->worker_pool);
++    }
+     if (ctx->backend_cpu)
+         ggml_backend_free(ctx->backend_cpu);
+     // Free the primary backend last — buffers above were allocated against it,

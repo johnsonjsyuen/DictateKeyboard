@@ -29,6 +29,7 @@ internal interface CrispAsrEngine {
     ): Long = load(path, backend, threads)
     fun decode(handle: Long, samples: FloatArray, language: String): ByteArray
     fun backendInfo(handle: Long): String = "CPU"
+    fun setCpuThreads(handle: Long, threads: Int): Boolean = false
     fun free(handle: Long)
 }
 
@@ -62,6 +63,9 @@ internal object CrispAsrNative {
     ): Long
     @JvmStatic external fun decode(handle: Long, samples: FloatArray, language: String): ByteArray
     @JvmStatic external fun backendInfo(handle: Long): String
+    @JvmStatic external fun setCpuThreads(handle: Long, threads: Int): Boolean
+    /** Probe only in the inference process. Returns the compatible GPU and driver, or null. */
+    @JvmStatic external fun openClDevice(): String?
     @JvmStatic external fun openClDlopenAttempts(): Int
     @JvmStatic external fun setOpenClFaultStage(stage: String?)
     @JvmStatic external fun free(handle: Long)
@@ -98,7 +102,11 @@ private object JniCrispAsrEngine : CrispAsrEngine {
     override fun decode(handle: Long, samples: FloatArray, language: String) =
         CrispAsrNative.decode(handle, samples, language)
     override fun backendInfo(handle: Long) = CrispAsrNative.backendInfo(handle)
-    override fun free(handle: Long) = CrispAsrNative.free(handle)
+    override fun setCpuThreads(handle: Long, threads: Int) = CrispAsrNative.setCpuThreads(handle, threads)
+    override fun free(handle: Long) {
+        CrispAsrNative.free(handle)
+        ModelHeap.afterUnload()
+    }
 }
 
 /**
@@ -127,6 +135,13 @@ internal class CrispAsrGgufRecognizer(
         }
         check(loaded != 0L) { "Could not load ${backend.label} model" }
         loaded
+    }
+
+    /** Resize a CPU pool between calibration trials without loading a second copy of the weights. */
+    @Synchronized
+    fun setCpuThreads(threads: Int): Boolean {
+        check(handle != 0L) { "${backend.label} model has been released" }
+        return threads in 1..8 && backend == CrispAsrBackend.COHERE_V2 && engine.setCpuThreads(handle, threads)
     }
 
     @Synchronized

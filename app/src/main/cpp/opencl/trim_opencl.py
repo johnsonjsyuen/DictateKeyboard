@@ -250,6 +250,12 @@ def trim_ggml_opencl_cpp(ocl_path: Path, profile_compile: bool = False) -> None:
 
     text = re.sub(r'#include "([^"]+)\.cl\.h"', repl_inc, text)
 
+    ocl_path.write_text(harden_ggml_opencl_cpp(text, profile_compile))
+    print(f"Trimmed & hardened ggml-opencl: kept {kept_count} kernel programs, dropped {dropped_count} programs.")
+
+
+def harden_ggml_opencl_cpp(text: str, profile_compile: bool = False) -> str:
+    """Apply the same mobile fixes to the original benchmark control and the lazy backend."""
     # 1. Convert CL_CHECK from GGML_ASSERT(0) to recoverable C++ exception (ggml_cl_error)
     text = replace_once(
         text,
@@ -495,52 +501,7 @@ static void ggml_backend_opencl_free(ggml_backend_t backend) {
         "free_delete_backend",
     )
 
-    # 10. Pipeline Q5_K weight uploads using per-context accounting + RAII temp buffer + recoverable allocation check
-    text = replace_once(
-        text,
-        '        cl_mem data_device = ggml_cl_create_temp_upload_buffer(context, queue, ggml_nbytes(tensor), data, tensor->name);\n'
-        '        GGML_ASSERT(data_device != NULL && "q5_K set_tensor: temp upload buffer alloc failed");',
-        '        cl_mem data_device = ggml_cl_create_temp_upload_buffer(context, queue, ggml_nbytes(tensor), data, tensor->name);\n'
-        '        if (data_device == NULL) {\n'
-        '            throw ggml_cl_error("q5_K set_tensor: temp upload buffer alloc failed", CL_MEM_OBJECT_ALLOCATION_FAILURE);\n'
-        '        }\n'
-        '        struct ScopedClMem { cl_mem m = nullptr; ~ScopedClMem() { if (m) CL_RELEASE_NOEXCEPT(clReleaseMemObject(m)); } } data_device_guard{data_device};',
-        "q5k_temp_buf_throw",
-    )
-
-    q5k_moe_anchor = """            cl_kernel kernel = backend_ctx->kernel_convert_block_q5_k_trans4_ns;
-
-            int ne00 = tensor->ne[0];
-            int ne01 = tensor->ne[1];
-            int ne02 = tensor->ne[2];
-
-            cl_uchar mask_0F = 0x0F;
-            cl_uchar mask_F0 = 0xF0;
-            CL_CHECK(clSetKernelArg(kernel, 0, sizeof(cl_mem), &data_device));
-            CL_CHECK(clSetKernelArg(kernel, 1, sizeof(cl_mem), &extra->q));
-            CL_CHECK(clSetKernelArg(kernel, 2, sizeof(cl_mem), &extra->qh));
-            CL_CHECK(clSetKernelArg(kernel, 3, sizeof(cl_mem), &extra->d));
-            CL_CHECK(clSetKernelArg(kernel, 4, sizeof(cl_mem), &extra->dm));
-            CL_CHECK(clSetKernelArg(kernel, 5, sizeof(cl_mem), &extra->s));
-            CL_CHECK(clSetKernelArg(kernel, 6, sizeof(int), &ne00));
-            CL_CHECK(clSetKernelArg(kernel, 7, sizeof(int), &ne01));
-            CL_CHECK(clSetKernelArg(kernel, 8, sizeof(cl_uchar), &mask_0F));
-            CL_CHECK(clSetKernelArg(kernel, 9, sizeof(cl_uchar), &mask_F0));
-
-            size_t global_work_size[] = {static_cast<size_t>(((ne01 + 63) / 64) * 64), static_cast<size_t>(ne00 / 256), static_cast<size_t>(ne02)};
-            size_t local_work_size[] = {64, 1, 1};
-
-            cl_event evt;
-            CL_CHECK(clEnqueueNDRangeKernel(queue, kernel, 3, NULL, global_work_size, local_work_size, 0, NULL, &evt));
-            CL_CHECK(clWaitForEvents(1, &evt));
-            CL_CHECK(clReleaseMemObject(data_device));"""
-    q5k_moe_new = q5k_moe_anchor.replace(
-        "            CL_CHECK(clReleaseMemObject(data_device));",
-        "            CL_RELEASE_NOEXCEPT(clReleaseMemObject(data_device));\n"
-        "            data_device_guard.m = nullptr;",
-    )
-    text = replace_once(text, q5k_moe_anchor, q5k_moe_new, "q5k_moe_release_guard")
-
+    # 10. Pipeline Q5_K weight uploads using per-context accounting.
     q5k_upload_anchor = """        cl_event evt;
         CL_CHECK(clEnqueueNDRangeKernel(queue, kernel, 3, NULL, global_work_size, local_work_size, 0, NULL, &evt));
         CL_CHECK(clWaitForEvents(1, &evt));
@@ -590,8 +551,7 @@ static void ggml_backend_opencl_free(ggml_backend_t backend) {
         }
 #endif // GGML_OPENCL_USE_ADRENO_KERNELS"""
     q5k_upload_new = """        CL_CHECK(clEnqueueNDRangeKernel(queue, kernel, 3, NULL, global_work_size, local_work_size, 0, NULL, NULL));
-        CL_RELEASE_NOEXCEPT(clReleaseMemObject(data_device));
-        data_device_guard.m = nullptr;
+        CL_CHECK(clReleaseMemObject(data_device));
 
         extra->size_q  = size_q;
         extra->size_qh = size_qh;
@@ -667,6 +627,32 @@ static void ggml_backend_opencl_free(ggml_backend_t backend) {
     }""",
         "tmp_upload_copy_host_ptr",
     )
+
+    # A first use can compile a kernel after the temporary upload was allocated.
+    # Keep upstream's early releases and let the same buffer owner clean up on
+    # exceptions, including failed sub-buffer allocations and driver builds.
+    def guard_upload(match: re.Match) -> str:
+        block = match.group()
+        block, checks = re.subn(
+            r'GGML_ASSERT\(data_device != NULL && "([^"]+)"\);',
+            r'if (!data_device) throw ggml_cl_error("\1", CL_MEM_OBJECT_ALLOCATION_FAILURE);'
+            "\n        ggml_cl_buffer upload_guard;\n        upload_guard.buffer = data_device;",
+            block,
+        )
+        release = "CL_CHECK(clReleaseMemObject(data_device));"
+        if checks != 1 or release not in block:
+            raise RuntimeError("Unrecognized temporary OpenCL upload")
+        block = block.replace(release, "upload_guard.release();")
+        if "clReleaseMemObject(data_device)" in block:
+            raise RuntimeError("Temporary upload would be released twice")
+        return block
+
+    uploads = "cl_mem data_device = ggml_cl_create_temp_upload_buffer("
+    text, guarded = re.subn(
+        r"^        " + re.escape(uploads) + r".*?^    \}", guard_upload, text, flags=re.MULTILINE | re.DOTALL
+    )
+    if not guarded or guarded != text.count(uploads):
+        raise RuntimeError("Unprotected temporary OpenCL upload")
 
     # 11. Catch ggml_cl_error at every C-ABI entry point so no OpenCL error can abort the process
     text = wrap_function_body(
@@ -807,8 +793,7 @@ static void ggml_backend_opencl_free(ggml_backend_t backend) {
     #     from all destructors, reset() methods, and free() paths).
     text = re.sub(r"CL_CHECK\((clRelease(?:MemObject|Kernel|Program|Event)\([^)]+\))\)", r"CL_RELEASE_NOEXCEPT(\1)", text)
 
-    ocl_path.write_text(text)
-    print(f"Trimmed & hardened ggml-opencl: kept {kept_count} kernel programs, dropped {dropped_count} programs.")
+    return text
 
 
 if __name__ == "__main__":

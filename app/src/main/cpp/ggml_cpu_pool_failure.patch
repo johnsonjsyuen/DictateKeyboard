@@ -1,0 +1,77 @@
+--- a/ggml-cpu.c
++++ b/ggml-cpu.c
+@@ -510,4 +510,5 @@
+     struct ggml_compute_state * workers;   // per thread state
+     int          n_threads;   // Number of threads in the pool
++    int          n_started;   // Secondary workers that must be joined, even during failed construction
+     int32_t      prio;        // Scheduling priority
+     uint32_t     poll;        // Polling level (0 - no polling)
+@@ -2814,5 +2815,5 @@
+     ggml_mutex_unlock(&threadpool->mutex);
+
+-    for (int j = 1; j < n_threads; j++) {
++    for (int j = 1; j <= threadpool->n_started; j++) {
+         int32_t rc = ggml_thread_join(workers[j].thrd, NULL);
+         GGML_ASSERT(rc == GGML_EXIT_SUCCESS || rc == GGML_EXIT_ABORTED);
+@@ -3449,6 +3450,8 @@
+                 struct ggml_cplan * cplan) {
+
++    if (!tpp || tpp->n_threads < 1 || tpp->n_threads > GGML_MAX_N_THREADS) return NULL;
+     struct ggml_threadpool * threadpool =
+         ggml_aligned_malloc(sizeof(struct ggml_threadpool));
++    if (!threadpool) return NULL;
+     {
+         threadpool->cgraph           = cgraph;
+@@ -3463,4 +3466,5 @@
+         threadpool->workers          = NULL;
+         threadpool->n_threads        = tpp->n_threads;
++        threadpool->n_started        = 0;
+         threadpool->poll             = tpp->poll;
+         threadpool->prio             = tpp->prio;
+@@ -3471,4 +3475,8 @@
+     const size_t workers_size = sizeof(struct ggml_compute_state) * tpp->n_threads;
+     struct ggml_compute_state * workers = ggml_aligned_malloc(workers_size);
++    if (!workers) {
++        ggml_aligned_free(threadpool, sizeof(*threadpool));
++        return NULL;
++    }
+
+     memset(workers, 0, workers_size);
+@@ -3488,6 +3496,19 @@
+     }
+ #else // GGML_USE_OPENMP
++#if defined(_WIN32)
+     ggml_mutex_init(&threadpool->mutex);
+     ggml_cond_init(&threadpool->cond);
++#else
++    int init_error = ggml_mutex_init(&threadpool->mutex);
++    if (!init_error) {
++        init_error = ggml_cond_init(&threadpool->cond);
++        if (init_error) ggml_mutex_destroy(&threadpool->mutex);
++    }
++    if (init_error) {
++        ggml_aligned_free(workers, workers_size);
++        ggml_aligned_free(threadpool, sizeof(*threadpool));
++        return NULL;
++    }
++#endif
+
+     // Spin the threads for all workers, and update CPU placements.
+@@ -3500,5 +3521,10 @@
+
+         int32_t rc = ggml_thread_create(&workers[j].thrd, NULL, ggml_graph_compute_secondary_thread, &workers[j]);
+-        GGML_ASSERT(rc == 0);
++        if (rc != 0) {
++            GGML_LOG_WARN("%s: cannot start worker %d (error %d)\n", __func__, j, rc);
++            ggml_threadpool_free(threadpool);
++            return NULL;
++        }
++        threadpool->n_started = j;
+     }
+
+@@ -3539,4 +3565,5 @@
+         struct ggml_threadpool_params ttp = ggml_threadpool_params_default(n_threads);
+         threadpool = ggml_threadpool_new_impl(&ttp, cgraph, cplan);
++        if (!threadpool) return GGML_STATUS_ALLOC_FAILED;
+     } else {
+         // Reset some of the parameters that need resetting

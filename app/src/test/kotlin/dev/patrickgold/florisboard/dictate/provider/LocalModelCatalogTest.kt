@@ -16,6 +16,7 @@ import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFalse
 import kotlin.test.assertNotNull
+import kotlin.test.assertNull
 import kotlin.test.assertTrue
 
 /**
@@ -113,15 +114,12 @@ class LocalModelCatalogTest {
     }
 
     @Test
-    fun `legacy SenseVoice still points at the original weights`() {
-        val spec = assertNotNull(LocalModelCatalog.byId("sense-voice-small"), "SenseVoice is missing (#262)")
-        // The 2025-09-09 export under a near-identical name is a Cantonese fine-tune, not a newer
-        // version — pinning the hash here is what keeps that mistake from creeping back in.
-        val modelFile = spec.files.first { it.destName == model }
-        assertTrue(
-            modelFile.sha256 == "c71f0ce00bec95b07744e116345e33d8cbbe08cef896382cf907bf4b51a2cd51",
-            "SenseVoice model file is not the 2024-07-17 FunAudioLLM export",
-        )
+    fun `Smart Turn downloads separately and never appears as a speech model`() {
+        val turn = LocalModelCatalog.SMART_TURN
+        assertFalse(turn.isOfferedForDownload)
+        assertNull(LocalModelCatalog.byId(turn.id))
+        assertEquals("smart-turn.onnx", turn.files.single().destName)
+        assertFalse(turn in LocalModelCatalog.visibleModels(setOf(turn.id), listOf("arm64-v8a")))
     }
 
     @Test
@@ -138,54 +136,15 @@ class LocalModelCatalogTest {
         }
     }
 
-    /**
-     * The invariant the picker's "Live" heading has always relied on and nothing ever checked: it is
-     * placed in front of the first streaming entry, so a non-streaming model appended after the Kroko
-     * block would silently end up under it.
-     */
     @Test
-    fun `the streaming models are a contiguous tail of the catalog`() {
-        val fromFirstStreaming = LocalModelCatalog.all.dropWhile { !it.isStreaming }
-        assertTrue(
-            fromFirstStreaming.all { it.isStreaming },
-            "a one-shot model sits after the first streaming one: " +
-                fromFirstStreaming.filter { !it.isStreaming }.joinToString { it.id },
-        )
-    }
-
-    @Test
-    fun `a family is contiguous, and is either all streaming or none of it`() {
-        for (family in LocalModelFamily.entries) {
-            val positions = LocalModelCatalog.all.withIndex()
-                .filter { it.value.family == family }
-                .map { it.index }
-            assertTrue(positions.isNotEmpty(), "$family has no members")
-            assertEquals(
-                positions.last() - positions.first() + 1, positions.size,
-                "$family's members are not next to each other in the catalog",
-            )
-            val members = positions.map { LocalModelCatalog.all[it] }
-            assertEquals(
-                1, members.map { it.isStreaming }.distinct().size,
-                "$family mixes live and one-shot models, so one heading cannot describe it",
-            )
+    fun `streaming models follow all batch models on each supported ABI`() {
+        assertEquals(listOf(LocalModelCatalog.NEMOTRON_3_5_STREAMING), LocalModelCatalog.streaming)
+        assertEquals(LocalModelCatalog.batchOnly + LocalModelCatalog.streaming, LocalModelCatalog.all)
+        for (abi in listOf("arm64-v8a", "armeabi-v7a", "x86_64")) {
+            val rows = LocalModelCatalog.visibleModels(emptySet(), listOf(abi))
+            assertEquals(LocalModelCatalog.availableForAbis(listOf(abi)), rows)
+            assertTrue(rows.dropWhile { !it.isStreaming }.all { it.isStreaming })
         }
-    }
-
-    @Test
-    fun `the top level covers every model exactly once, in catalog order`() {
-        val flattened = LocalModelCatalog.topLevel.flatMap { entry ->
-            when (entry) {
-                is LocalModelEntry.Single -> listOf(entry.spec)
-                is LocalModelEntry.Family -> entry.members
-            }
-        }
-        assertEquals(LocalModelCatalog.all, flattened, "the picker would show a model twice or not at all")
-        assertEquals(
-            LocalModelCatalog.all.count { it.family == null } + LocalModelFamily.entries.size,
-            LocalModelCatalog.topLevel.size,
-            "a family is not being folded into exactly one row",
-        )
     }
 
     @Test
@@ -203,8 +162,7 @@ class LocalModelCatalogTest {
             assertEquals(hasCrispAsr, LocalModelCatalog.COHERE_TRANSCRIBE_2_NANO in picks)
             assertEquals(
                 hasCrispAsr,
-                LocalModelCatalog.visibleTopLevel(emptySet(), processAbis)
-                    .filterIsInstance<LocalModelEntry.Single>().any { it.spec == LocalModelCatalog.COHERE_TRANSCRIBE_2_NANO },
+                LocalModelCatalog.COHERE_TRANSCRIBE_2_NANO in LocalModelCatalog.visibleModels(emptySet(), processAbis),
             )
         }
     }
@@ -212,10 +170,9 @@ class LocalModelCatalogTest {
     @Test
     fun `an incompatible installed model remains visible for deletion only`() {
         val abis = listOf("armeabi-v7a")
-        for (spec in listOf(LocalModelCatalog.COHERE_TRANSCRIBE_2_NANO, LocalModelCatalog.QWEN3_ASR_06B)) {
+        for (spec in listOf(LocalModelCatalog.COHERE_TRANSCRIBE_2_NANO, LocalModelCatalog.QWEN3_ASR_Q4)) {
             val installed = setOf(spec.id)
-            val rows = LocalModelCatalog.visibleTopLevel(installed, abis).filterIsInstance<LocalModelEntry.Single>()
-            assertTrue(rows.any { it.spec == spec })
+            assertTrue(spec in LocalModelCatalog.visibleModels(installed, abis))
             assertFalse(spec in LocalModelCatalog.availableForAbis(abis))
             assertFalse(spec in LocalModelCatalog.onboardingPicks(abis))
 
@@ -233,71 +190,34 @@ class LocalModelCatalogTest {
         }
     }
 
-    private fun visibleSpecs(installed: Set<String> = emptySet()): List<LocalModelSpec> =
-        LocalModelCatalog.visibleTopLevel(installed).flatMap { entry ->
-            when (entry) {
-                is LocalModelEntry.Single -> listOf(entry.spec)
-                is LocalModelEntry.Family -> entry.members
-            }
-        }
-
     @Test
     fun `the download catalog leads with Nano and offers only English-capable models`() {
-        val offered = visibleSpecs()
+        val offered = LocalModelCatalog.visibleModels(emptySet(), listOf("arm64-v8a"))
+        assertEquals(LocalModelCatalog.all, offered)
         assertEquals("cohere-transcribe-2.0-nano", offered.first().id)
         assertEquals(
             setOf(
-                "cohere-transcribe-2.0-nano", "cohere-transcribe-2.0", "cohere-transcribe-03-2026",
+                "cohere-transcribe-2.0-nano", "cohere-transcribe-2.0",
                 "parakeet-ultra", "parakeet-unified-en-0.6b", "nemotron-3.5-asr-streaming-560ms",
                 "qwen3-asr-1.7b-q4-k", "qwen3-asr-1.7b-q5-k", "granite-speech-4.1-2b",
                 "odesa-1-mini", "granite-speech-5.0-2b", "transcribepsy2-0.6b", "gigaam-multilingual-v2",
             ),
             offered.mapTo(mutableSetOf()) { it.id },
         )
-        assertTrue(offered.all { "en" in it.languages })
-        assertTrue(LocalModelCatalog.visibleTopLevel(emptySet()).none { it is LocalModelEntry.Family })
+        assertTrue(offered.all { it.isOfferedForDownload && "en" in it.languages })
     }
 
     @Test
-    fun `all pre-refresh model IDs retain their original recognizer`() {
-        val previousIds = mapOf(
-            LocalModelKind.WHISPER to listOf(
-                "whisper-tiny", "whisper-base", "whisper-small", "whisper-tiny.en", "whisper-base.en", "whisper-small.en",
-            ),
-            LocalModelKind.NEMO_TRANSDUCER to listOf(
-                "parakeet-ultra", "parakeet-tdt-0.6b-v3", "parakeet-tdt-110m-en", "parakeet-unified-en-0.6b",
-                "parakeet-primeline-de", "fastconformer-de", "gigaam-v2-ru", "gigaam-v3-ru",
-                "nemotron-3.5-asr-streaming-560ms", "kroko-en", "kroko-de", "kroko-es", "kroko-fr",
-                "kroko-it", "kroko-nl", "kroko-pt", "kroko-sv", "kroko-tr", "kroko-he",
-            ),
-            LocalModelKind.CANARY to listOf("canary-180m-flash"),
-            LocalModelKind.DOLPHIN to listOf("dolphin-base"),
-            LocalModelKind.SENSE_VOICE to listOf("sense-voice-small"),
-            LocalModelKind.QWEN_GGUF to listOf("qwen3-asr-1.7b-q4-k", "qwen3-asr-1.7b-q5-k", "qwen3-asr-0.6b-q4-k"),
-            LocalModelKind.GRANITE_4_1_GGUF to listOf("granite-speech-4.1-2b"),
-            LocalModelKind.COHERE_GGUF to listOf("cohere-transcribe-03-2026"),
-            LocalModelKind.COHERE_V2_GGUF to listOf("cohere-transcribe-2.0", "cohere-transcribe-2.0-nano"),
-            LocalModelKind.MOONSHINE_GGUF to listOf("moonshine-streaming-medium"),
+    fun `retired model identifiers cannot reappear in the picker or calibration inventory`() {
+        val removed = setOf(
+            "cohere-transcribe-03-2026", "qwen3-asr-0.6b-q4-k", "moonshine-streaming-medium",
+            "parakeet-tdt-0.6b-v3", "parakeet-tdt-110m-en", "parakeet-primeline-de",
+            "fastconformer-de", "gigaam-v2-ru", "gigaam-v3-ru", "canary-180m-flash",
+            "dolphin-base", "sense-voice-small", "whisper-tiny", "whisper-small.en", "kroko-en", "kroko-de",
         )
-        for ((kind, ids) in previousIds) {
-            for (id in ids) {
-                assertEquals(kind, assertNotNull(LocalModelCatalog.byId(id), "Lost existing model $id").kind)
-            }
-        }
-    }
-
-    @Test
-    fun `retired models return only when installed and cannot be advertised for redownload`() {
-        val fresh = visibleSpecs().toSet()
-        val legacy = LocalModelCatalog.all - fresh
-        assertTrue(legacy.any { it.family != null })
-        assertTrue(legacy.any { it.family == null })
-        for (spec in legacy) {
-            assertFalse(spec.isOfferedForDownload)
-            assertEquals(fresh + spec, visibleSpecs(setOf(spec.id)).toSet())
-            spec.supersededBy?.let { assertNotNull(LocalModelCatalog.byId(it)) }
-        }
-        assertTrue(fresh.all { it.isOfferedForDownload })
+        for (id in removed) assertNull(LocalModelCatalog.byId(id), id)
+        assertTrue(LocalModelCatalog.visibleModels(removed, listOf("arm64-v8a")).none { it.id in removed })
+        assertTrue(LocalModelCatalog.all.none { it.kind == LocalModelKind.COHERE_GGUF })
     }
 
     @Test
@@ -328,13 +248,6 @@ class LocalModelCatalogTest {
         assertEquals(28, LocalModelCatalog.GIGAAM_MULTILINGUAL_V2.maxSegmentSeconds)
     }
 
-    /** The "Live" heading is placed in front of the first streaming *row*, so the tail has to hold here too. */
-    @Test
-    fun `the top level keeps the streaming rows as a contiguous tail`() {
-        val fromFirstStreaming = LocalModelCatalog.topLevel.dropWhile { !it.isStreaming }
-        assertTrue(fromFirstStreaming.all { it.isStreaming }, "a one-shot row sits under the Live heading")
-    }
-
     @Test
     fun `every model says which languages it covers, in codes that resolve to a name`() {
         for (spec in LocalModelCatalog.all) {
@@ -354,59 +267,22 @@ class LocalModelCatalogTest {
         }
     }
 
-    /**
-     * Pinned against how the model actually behaves, not against its marketing. Canary is settled by
-     * `usePnc = true` where the recognizer is built; the rest were read from a decode against the
-     * vendored sherpa-onnx or from the marks present in the model's own `tokens.txt`.
-     */
     @Test
-    fun `the punctuation flag matches what the model really writes`() {
-        assertTrue(LocalModelCatalog.CANARY_180M_FLASH.punctuates)
-        assertTrue(LocalModelCatalog.PARAKEET_TDT_110M_EN.punctuates)
-        assertTrue(LocalModelCatalog.FASTCONFORMER_DE.punctuates)
-        assertTrue(LocalModelCatalog.GIGAAM_V3_RU.punctuates)
-        assertTrue(LocalModelCatalog.KROKO_EN.punctuates)
-        assertTrue(LocalModelCatalog.DOLPHIN_BASE.punctuates)
-        // Dolphin's export carries an <en> token but Dolphin does not claim English, and on real English
-        // speech it answers in Urdu script. Naming it here would send people to a model that cannot.
-        assertTrue(
-            "en" !in LocalModelCatalog.DOLPHIN_BASE.languages,
-            "Dolphin must not be offered for English",
-        )
-        // The one model in the catalog that writes none — and the reason v3 was added beside it.
-        assertTrue(!LocalModelCatalog.GIGAAM_V2_RU.punctuates)
+    fun `current models handle punctuation and language detection without an explicit language`() {
+        for (spec in LocalModelCatalog.all) {
+            assertTrue(spec.punctuates, spec.id)
+            assertTrue(spec.detectsLanguage, spec.id)
+        }
     }
 
-    /**
-     * Each of these is a number somebody documented, and the cost of getting one wrong is silent: too
-     * high and the model drops or garbles the tail, too low and every long dictation loses punctuation
-     * at seams it never needed.
-     */
     @Test
-    fun `no model is handed more audio in one pass than it says it can take`() {
-        for (spec in LocalModelCatalog.all) {
-            assertTrue(spec.maxSegmentSeconds > 0, "${spec.id} would be cut into nothing")
-        }
-        // sherpa-onnx crops a Whisper decode at 30 s and logs that it discarded the rest.
-        for (spec in LocalModelCatalog.all.filter { it.kind == LocalModelKind.WHISPER }) {
-            assertTrue(spec.maxSegmentSeconds <= 28, "${spec.id} would run into Whisper's 30 s window")
-        }
-        // GigaAM: "applicable for audio only up to 25 seconds". The app used to feed it 29.
-        assertTrue(LocalModelCatalog.GIGAAM_V3_RU.maxSegmentSeconds <= 23)
-        assertTrue(LocalModelCatalog.GIGAAM_V2_RU.maxSegmentSeconds <= 23)
-        // Canary: "designed to handle input audio smaller than 40 seconds".
-        assertTrue(LocalModelCatalog.CANARY_180M_FLASH.maxSegmentSeconds <= 35)
-        // And the other direction: the models that document minutes must not quietly fall back to
-        // Whisper's ceiling, which is the whole point of the field.
-        for (spec in listOf(
-            LocalModelCatalog.PARAKEET_TDT_V3,
-            LocalModelCatalog.PARAKEET_TDT_110M_EN,
-            LocalModelCatalog.FASTCONFORMER_DE,
-        )) {
-            assertTrue(
-                spec.maxSegmentSeconds >= 60,
-                "${spec.id} handles minutes in one pass and is being cut at ${spec.maxSegmentSeconds} s",
-            )
+    fun `segment limits fit the native window without cutting Parakeet into short clips`() {
+        for (spec in LocalModelCatalog.batchOnly) {
+            val expected = when (spec) {
+                LocalModelCatalog.PARAKEET_UNIFIED_EN, LocalModelCatalog.PARAKEET_ULTRA -> 120
+                else -> 28
+            }
+            assertEquals(expected, spec.maxSegmentSeconds, spec.id)
         }
     }
 
@@ -431,25 +307,9 @@ class LocalModelCatalogTest {
     }
 
     @Test
-    fun `only Canary and original Cohere have to be told their language`() {
-        val told = LocalModelCatalog.all.filter { !it.detectsLanguage }
-        assertEquals(
-            setOf(LocalModelCatalog.CANARY_180M_FLASH.id, LocalModelCatalog.COHERE_TRANSCRIBE.id),
-            told.map { it.id }.toSet(),
-        )
-    }
-
-    /** Only where it was seen to fail: the big 0.6B Parakeet transducers return nothing on quiet input. */
-    @Test
     fun `quiet audio is raised for the big Parakeets alone`() {
         assertEquals(
-            setOf(
-                "parakeet-ultra",
-                "parakeet-unified-en-0.6b",
-                "transcribepsy2-0.6b",
-                "parakeet-tdt-0.6b-v3",
-                "parakeet-primeline-de",
-            ),
+            setOf("parakeet-ultra", "parakeet-unified-en-0.6b", "transcribepsy2-0.6b"),
             LocalModelCatalog.all.filter { it.raisesQuietAudio }.map { it.id }.toSet(),
         )
     }

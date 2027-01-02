@@ -40,7 +40,7 @@ import java.io.File
  *   adb push en.wav de.wav /data/local/tmp/speedup/
  *   ./gradlew :app:connectedDebugAndroidTest \
  *     -Pandroid.testInstrumentationRunnerArguments.class=dev.patrickgold.florisboard.SpeedUpAccuracyTest \
- *     -Pandroid.testInstrumentationRunnerArguments.speedUpModel=parakeet-tdt-0.6b-v3
+ *     -Pandroid.testInstrumentationRunnerArguments.speedUpModel=parakeet-ultra
  *
  * `speedUpModel=none` only writes the variants (for the cloud half of the measurement) and skips
  * everything on-device.

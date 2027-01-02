@@ -37,7 +37,11 @@ class LocalModelPreloadAndResidentTest {
 
     private class FakeRecognizer : LocalBatchRecognizer {
         var released = 0
-        override fun decode(samples: FloatArray): String = "ok"
+        var decodes = 0
+        override fun decode(samples: FloatArray): String {
+            decodes++
+            return "ok"
+        }
         override fun release() {
             released++
         }
@@ -73,6 +77,27 @@ class LocalModelPreloadAndResidentTest {
             get() = error("native OnlineRecognizer not used in JVM unit tests")
         override fun release() {
             released++
+        }
+    }
+
+    private fun selection(count: Int, driver: String? = null) =
+        CalibrationResult(InferenceConfig(count, gpu = driver != null), "test", driver = driver)
+
+    /** Exercise the real cache and preload path with a test CPU recognizer. The caller returns the borrow. */
+    private fun acquireWith(
+        modelDir: File,
+        numThreads: Int,
+        language: String,
+        updateLanguage: Boolean = true,
+        builder: (InferenceConfig, String) -> LocalBatchRecognizer,
+    ): ResidentRecognizer {
+        val rec = RecognizerCache.acquire(modelDir, selection(numThreads), language, updateLanguage, builder)
+        try {
+            rec.preload()
+            return rec
+        } catch (error: Throwable) {
+            RecognizerCache.endUse()
+            throw error
         }
     }
 
@@ -113,46 +138,22 @@ class LocalModelPreloadAndResidentTest {
     }
 
     @Test
-    fun `cacheKey matches across normalized languages and respects model kind, threads, and OpenCL options`() {
+    fun `cacheKey matches across normalized languages and respects the calibrated backend and driver`() {
         val root = File("/tmp/dictate-models")
-        val whisperDir = File(root, "whisper-small")
-        val parakeetDir = File(root, "parakeet-tdt-0.6b-v3")
-        val cohereDir = File(root, LocalModelCatalog.COHERE_TRANSCRIBE_2.id)
+        val languageSensitive = File(root, "unknown-model")
+        val parakeet = File(root, LocalModelCatalog.PARAKEET_UNIFIED_EN.id)
+        val cohere = File(root, LocalModelCatalog.COHERE_TRANSCRIBE_2.id)
+        fun key(dir: File, language: String, threads: Int = 2, driver: String? = null) =
+            RecognizerCache.cacheKey(dir, selection(threads, driver), language)
 
-        // Language-sensitive models normalize region suffix identically and distinguish base languages.
-        assertEquals(
-            RecognizerCache.cacheKey(whisperDir, 2, "en-US", preferOpenClHybrid = false),
-            RecognizerCache.cacheKey(whisperDir, 2, "en", preferOpenClHybrid = false),
-        )
-        assertNotEquals(
-            RecognizerCache.cacheKey(whisperDir, 2, "en", preferOpenClHybrid = false),
-            RecognizerCache.cacheKey(whisperDir, 2, "de", preferOpenClHybrid = false),
-        )
-
-        // Transducer and GGUF models ignore language so switching languages reuses weights.
-        assertEquals(
-            RecognizerCache.cacheKey(parakeetDir, 2, "en", preferOpenClHybrid = false),
-            RecognizerCache.cacheKey(parakeetDir, 2, "de", preferOpenClHybrid = false),
-        )
-        val oclCache = File("/tmp/app-cache/cohere-opencl-cache")
-        assertEquals(
-            RecognizerCache.cacheKey(cohereDir, 7, "en-US", preferOpenClHybrid = true, openClCacheDir = oclCache),
-            RecognizerCache.cacheKey(cohereDir, 7, "fr", preferOpenClHybrid = true, openClCacheDir = oclCache),
-        )
-
-        // Thread count, OpenCL hybrid flag, and OpenCL cache dir each change the key.
-        assertNotEquals(
-            RecognizerCache.cacheKey(cohereDir, 7, "en", preferOpenClHybrid = true, openClCacheDir = oclCache),
-            RecognizerCache.cacheKey(cohereDir, 2, "en", preferOpenClHybrid = true, openClCacheDir = oclCache),
-        )
-        assertNotEquals(
-            RecognizerCache.cacheKey(cohereDir, 7, "en", preferOpenClHybrid = true, openClCacheDir = oclCache),
-            RecognizerCache.cacheKey(cohereDir, 7, "en", preferOpenClHybrid = false, openClCacheDir = null),
-        )
-        assertNotEquals(
-            RecognizerCache.cacheKey(cohereDir, 7, "en", preferOpenClHybrid = true, openClCacheDir = oclCache),
-            RecognizerCache.cacheKey(cohereDir, 7, "en", preferOpenClHybrid = true, openClCacheDir = File("/tmp/other")),
-        )
+        assertEquals(key(languageSensitive, "en-US"), key(languageSensitive, "en"))
+        assertNotEquals(key(languageSensitive, "en"), key(languageSensitive, "de"))
+        assertEquals(key(parakeet, "en"), key(parakeet, "de"))
+        val hybrid = key(cohere, "en-US", 6, "driver1")
+        assertEquals(hybrid, key(cohere, "fr", 6, "driver1"))
+        assertNotEquals(hybrid, key(cohere, "en", 7, "driver1"))
+        assertNotEquals(hybrid, key(cohere, "en", 6))
+        assertNotEquals(hybrid, key(cohere, "en", 6, "driver2"))
     }
 
     @Test
@@ -164,18 +165,19 @@ class LocalModelPreloadAndResidentTest {
 
         assertTrue(LocalTranscriptionProvider.residentModels.value.isEmpty())
 
-        val acquiredA = RecognizerCache.acquireWith(
+        val acquiredA = acquireWith(
             modelDir = modelA,
             numThreads = 7,
             language = "en-US",
             updateLanguage = false,
-            preferOpenClHybrid = true,
-            openClCacheDir = File("/tmp/cache/cohere-opencl-cache"),
-        ) { _, _, _, _, _, _, _, _, _, _ ->
+        ) { config, language ->
+            assertEquals(InferenceConfig(7), config)
+            assertEquals("en", language)
             sawResidentDuringBuild = modelA.name in LocalTranscriptionProvider.residentModels.value
             fakeA
         }
-        assertSame(fakeA, acquiredA)
+        assertEquals(0, fakeA.decodes)
+        assertEquals(InferenceConfig(7), acquiredA.activeConfig)
         assertFalse(sawResidentDuringBuild, "model must not report resident while still loading")
         assertEquals(setOf(modelA.name), LocalTranscriptionProvider.residentModels.value)
 
@@ -186,18 +188,18 @@ class LocalModelPreloadAndResidentTest {
 
         // Subsequent transcribe with identical key reuses the preloaded recognizer without rebuilding.
         var rebuilt = false
-        val reusedA = RecognizerCache.acquireWith(
+        val reusedA = acquireWith(
             modelDir = modelA,
             numThreads = 7,
             language = "fr-FR",
             updateLanguage = true,
-            preferOpenClHybrid = true,
-            openClCacheDir = File("/tmp/cache/cohere-opencl-cache"),
-        ) { _, _, _, _, _, _, _, _, _, _ ->
+        ) { _, _ ->
             rebuilt = true
             FakeRecognizer()
         }
-        assertSame(fakeA, reusedA)
+        assertSame(acquiredA, reusedA)
+        assertEquals("ok", reusedA.decode(floatArrayOf(1f)))
+        assertEquals(1, fakeA.decodes)
         assertFalse(rebuilt)
         assertEquals(setOf(modelA.name), LocalTranscriptionProvider.residentModels.value)
 
@@ -212,12 +214,12 @@ class LocalModelPreloadAndResidentTest {
 
         // Re-acquire A, release use, then fail building B: A is freed and B is NOT marked resident.
         val fakeA2 = FakeRecognizer()
-        RecognizerCache.acquireWith(modelA, 2, "en", preferOpenClHybrid = false) { _, _, _, _, _, _, _, _, _, _ -> fakeA2 }
+        acquireWith(modelA, 2, "en") { _, _ -> fakeA2 }
         RecognizerCache.endUse()
         assertEquals(setOf(modelA.name), LocalTranscriptionProvider.residentModels.value)
 
         assertFailsWith<IllegalStateException> {
-            RecognizerCache.acquireWith(modelB, 2, "en", preferOpenClHybrid = false) { _, _, _, _, _, _, _, _, _, _ ->
+            acquireWith(modelB, 2, "en") { _, _ ->
                 // Old model must already be cleared from residentModels before the new build runs.
                 assertTrue(LocalTranscriptionProvider.residentModels.value.isEmpty())
                 error("simulated load failure")
@@ -235,15 +237,15 @@ class LocalModelPreloadAndResidentTest {
         val gguf = CrispAsrGgufRecognizer(File(cohereDir, LocalTranscriptionProvider.GGUF), CrispAsrBackend.COHERE_V2, 7, engine)
 
         // Transcribe sets language to "de".
-        val first = RecognizerCache.acquireWith(
-            cohereDir, 7, "de-DE", updateLanguage = true, preferOpenClHybrid = false,
-        ) { _, _, _, _, _, _, _, _, _, _ -> gguf }
-        assertSame(gguf, first)
+        val first = acquireWith(
+            cohereDir, 7, "de-DE", updateLanguage = true,
+        ) { _, _ -> gguf }
+        assertEquals("de", first.decode(floatArrayOf(1f)))
         assertEquals("de", gguf.language)
 
         // Replacing while activeUsers > 0 must fail fast instead of freeing an active native handle.
         assertFailsWith<IllegalStateException> {
-            RecognizerCache.acquireWith(otherDir, 2, "en", preferOpenClHybrid = false) { _, _, _, _, _, _, _, _, _, _ ->
+            acquireWith(otherDir, 2, "en") { _, _ ->
                 FakeRecognizer()
             }
         }
@@ -253,18 +255,18 @@ class LocalModelPreloadAndResidentTest {
         RecognizerCache.endUse()
 
         // Preload hit (updateLanguage = false) keeps the existing language untouched.
-        val second = RecognizerCache.acquireWith(
-            cohereDir, 7, "en-US", updateLanguage = false, preferOpenClHybrid = false,
-        ) { _, _, _, _, _, _, _, _, _, _ -> error("should reuse cached recognizer") }
-        assertSame(gguf, second)
+        val second = acquireWith(
+            cohereDir, 7, "en-US", updateLanguage = false,
+        ) { _, _ -> error("should reuse cached recognizer") }
+        assertSame(first, second)
         assertEquals("de", gguf.language)
         RecognizerCache.endUse()
 
         // Transcribe hit (updateLanguage = true) updates language cleanly.
-        val third = RecognizerCache.acquireWith(
-            cohereDir, 7, "fr-CA", updateLanguage = true, preferOpenClHybrid = false,
-        ) { _, _, _, _, _, _, _, _, _, _ -> error("should reuse cached recognizer") }
-        assertSame(gguf, third)
+        val third = acquireWith(
+            cohereDir, 7, "fr-CA", updateLanguage = true,
+        ) { _, _ -> error("should reuse cached recognizer") }
+        assertSame(first, third)
         assertEquals("fr", gguf.language)
         RecognizerCache.endUse()
 
@@ -298,7 +300,7 @@ class LocalModelPreloadAndResidentTest {
         assertEquals(setOf(liveDir.name), LocalTranscriptionProvider.residentModels.value)
 
         val fakeBatch = FakeRecognizer()
-        RecognizerCache.acquireWith(batchDir, 2, "en", preferOpenClHybrid = false) { _, _, _, _, _, _, _, _, _, _ -> fakeBatch }
+        acquireWith(batchDir, 2, "en") { _, _ -> fakeBatch }
         RecognizerCache.endUse()
         assertEquals(setOf(liveDir.name, batchDir.name), LocalTranscriptionProvider.residentModels.value)
 
@@ -319,7 +321,7 @@ class LocalModelPreloadAndResidentTest {
         val fake = FakeRecognizer()
 
         val loader = thread(name = "test-preload-loader") {
-            RecognizerCache.acquireWith(batchDir, 7, "en", preferOpenClHybrid = false) { _, _, _, _, _, _, _, _, _, _ ->
+            acquireWith(batchDir, 7, "en") { _, _ ->
                 buildStarted.countDown()
                 assertTrue(allowFinishBuild.await(5, TimeUnit.SECONDS))
                 fake
@@ -333,10 +335,12 @@ class LocalModelPreloadAndResidentTest {
             RecognizerCache.unload()
             unloadDone.countDown()
         }
-        Thread.sleep(30)
-        allowFinishBuild.countDown()
-
-        assertTrue(unloadDone.await(5, TimeUnit.SECONDS))
+        // The cache monitor must be free while the recognizer is loading, even for GPU IPC.
+        try {
+            assertTrue(unloadDone.await(3, TimeUnit.SECONDS))
+        } finally {
+            allowFinishBuild.countDown()
+        }
         loader.join(5_000)
         unloader.join(5_000)
         assertEquals(1, fake.released)
@@ -432,9 +436,9 @@ class LocalModelPreloadAndResidentTest {
             LocalBatchExecution.run {
                 preloadEntered.complete(Unit)
                 allowPreloadFinish.await()
-                RecognizerCache.acquireWith(
-                    cohereDir, 7, "en-US", updateLanguage = false, preferOpenClHybrid = false,
-                ) { _, _, _, _, _, _, _, _, _, _ ->
+                acquireWith(
+                    cohereDir, 7, "en-US", updateLanguage = false,
+                ) { _, _ ->
                     builds++
                     gguf
                 }
@@ -450,13 +454,13 @@ class LocalModelPreloadAndResidentTest {
                 timeoutMillis = 5_000L,
                 onTimeout = { error("unexpected timeout") },
             ) {
-                val rec = RecognizerCache.acquireWith(
-                    cohereDir, 7, "de-DE", updateLanguage = true, preferOpenClHybrid = false,
-                ) { _, _, _, _, _, _, _, _, _, _ ->
+                val rec = acquireWith(
+                    cohereDir, 7, "de-DE", updateLanguage = true,
+                ) { _, _ ->
                     builds++
                     error("transcribe should reuse preloaded recognizer")
                 }
-                assertSame(gguf, rec)
+                assertEquals("de", rec.decode(floatArrayOf(1f)))
                 assertEquals("de", gguf.language)
                 RecognizerCache.endUse()
             }

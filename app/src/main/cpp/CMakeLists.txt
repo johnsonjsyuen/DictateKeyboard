@@ -52,7 +52,7 @@ add_custom_command(
     COMMENT "Generating patched build-directory copies of cohere_v2.cpp and gguf_loader.cpp"
     VERBATIM)
 
-option(DICTATE_ENABLE_OPENCL "Enable trimmed Adreno OpenCL hybrid encoder (resolved via dlopen at runtime)" OFF)
+option(DICTATE_ENABLE_OPENCL "Enable lazy-loading Adreno OpenCL hybrid encoder (resolved via dlopen at runtime)" OFF)
 set(OPENCL_INCLUDE_DIR "" CACHE PATH "Path to Khronos OpenCL-Headers include directory (contains CL/cl.h)")
 
 set(BUILD_SHARED_LIBS OFF CACHE BOOL "" FORCE)
@@ -85,12 +85,13 @@ if(DICTATE_ENABLE_OPENCL)
     set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS
         "${CMAKE_CURRENT_SOURCE_DIR}/opencl/prepare_ggml_opencl.py"
         "${CMAKE_CURRENT_SOURCE_DIR}/opencl/trim_opencl.py"
+        "${CMAKE_CURRENT_SOURCE_DIR}/opencl/lazy_opencl.py"
         "${CMAKE_CURRENT_SOURCE_DIR}/opencl/opencl-tail.patch"
         "${CMAKE_CURRENT_SOURCE_DIR}/opencl/opencl-groups.patch"
         "${CMAKE_CURRENT_SOURCE_DIR}/opencl/opencl-mobile.patch")
     set(DICTATE_GGML_SOURCE "${CMAKE_CURRENT_BINARY_DIR}/patched-ggml")
     execute_process(
-        COMMAND "${Python3_EXECUTABLE}" "${CMAKE_CURRENT_SOURCE_DIR}/opencl/prepare_ggml_opencl.py"
+        COMMAND "${Python3_EXECUTABLE}" -B "${CMAKE_CURRENT_SOURCE_DIR}/opencl/prepare_ggml_opencl.py"
             "${CRISPASR_SOURCE}/ggml"
             "${CMAKE_CURRENT_SOURCE_DIR}/opencl"
             "${DICTATE_GGML_SOURCE}"
@@ -109,10 +110,27 @@ endif()
 
 add_subdirectory("${DICTATE_GGML_SOURCE}" ggml)
 
+# Apply the same pool fixes to build copies on the host and in both Android variants.
+set(DICTATE_CPU_SOURCE "${DICTATE_GGML_SOURCE}/src/ggml-cpu/ggml-cpu.c")
+set(DICTATE_CPU_PATCH "${CMAKE_CURRENT_SOURCE_DIR}/ggml_cpu_pool_failure.patch")
+set(DICTATE_QWEN_PATCH "${CMAKE_CURRENT_SOURCE_DIR}/qwen_worker_pool.patch")
+set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${DICTATE_CPU_PATCH}" "${DICTATE_QWEN_PATCH}")
+configure_file("${DICTATE_CPU_SOURCE}" "${DICTATE_PATCHED_DIR}/ggml-cpu.c" COPYONLY)
+configure_file("${CRISPASR_SOURCE}/src/qwen3_asr.cpp" "${DICTATE_PATCHED_DIR}/qwen3_asr.cpp" COPYONLY)
+execute_process(
+    COMMAND "${CMAKE_COMMAND}" -E env --unset=GIT_DIR --unset=GIT_WORK_TREE
+        "GIT_CEILING_DIRECTORIES=${DICTATE_BINARY_DIR_REAL}"
+        "${DICTATE_GIT_EXECUTABLE}" -C "${DICTATE_PATCHED_DIR}" apply --whitespace=nowarn
+            "${DICTATE_CPU_PATCH}" "${DICTATE_QWEN_PATCH}"
+    COMMAND_ERROR_IS_FATAL ANY)
+# Keep ggml's own target flags and include directories for the CPU implementation.
+set_source_files_properties("${DICTATE_CPU_SOURCE}" TARGET_DIRECTORY ggml-cpu PROPERTIES HEADER_FILE_ONLY ON)
+target_sources(ggml-cpu PRIVATE "${DICTATE_PATCHED_DIR}/ggml-cpu.c")
+
 set(QWEN_RUNTIME_SOURCES
     qwen_adapter.cpp
     crispasr_engines.cpp
-    "${CRISPASR_SOURCE}/src/qwen3_asr.cpp"
+    "${DICTATE_PATCHED_DIR}/qwen3_asr.cpp"
     "${CRISPASR_SOURCE}/src/core/qwen3_ultra_sidecar.cpp"
     "${CRISPASR_SOURCE}/src/granite_speech.cpp"
     "${CRISPASR_SOURCE}/src/cohere.cpp"
@@ -161,4 +179,11 @@ else()
     add_test(NAME qwen-adapter-test COMMAND qwen-adapter-test)
     add_test(NAME qwen-native-self-test COMMAND qwen-smoke --self-test)
     add_test(NAME crispasr-engine-self-test COMMAND crispasr-smoke --self-test)
+    if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
+        # Inject faults only in this host test binary, never in a packaged runtime.
+        target_compile_definitions(crispasr-smoke PRIVATE DICTATE_POOL_FAULT_TEST)
+        target_link_options(crispasr-smoke PRIVATE "-Wl,--wrap=ggml_aligned_malloc" "-Wl,--wrap=pthread_create")
+        add_test(NAME ggml-pool-failure-test COMMAND crispasr-smoke --pool-failures)
+        set_tests_properties(ggml-pool-failure-test PROPERTIES TIMEOUT 15)
+    endif()
 endif()

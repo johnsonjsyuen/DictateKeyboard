@@ -72,12 +72,16 @@ object LocalModelDownloads {
                 _installedTick.update { it + 1 }
             } catch (_: CancellationException) {
                 _state.update { it - spec.id }
+                return@launch
             } catch (t: Throwable) {
                 val pct = _state.value[spec.id]?.percent ?: 0
                 _state.update { it + (spec.id to State(spec.id, pct, error = t.message ?: "download failed")) }
+                return@launch
             } finally {
                 jobs.remove(spec.id)
             }
+            // Installation is complete. Optimization is app-scoped and has its own failure state.
+            if (OfflineOptimization.supports(spec)) OfflineOptimization.request(appContext, spec.id)
         }
     }
 

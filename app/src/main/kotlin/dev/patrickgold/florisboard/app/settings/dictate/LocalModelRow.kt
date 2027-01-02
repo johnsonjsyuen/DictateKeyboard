@@ -10,15 +10,12 @@
 
 package dev.patrickgold.florisboard.app.settings.dictate
 
-import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.selection.selectable
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.Download
@@ -35,40 +32,11 @@ import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.unit.dp
 import dev.patrickgold.florisboard.R
 import dev.patrickgold.florisboard.dictate.provider.LocalModelDownloads
-import dev.patrickgold.florisboard.dictate.provider.LocalModelEntry
 import dev.patrickgold.florisboard.dictate.provider.LocalModelSpec
 import org.florisboard.lib.compose.stringRes
 
-/**
- * The rows the on-device picker is built from, shared by its two levels: the list in the provider
- * editor and the dialog a family opens.
- *
- * They are here rather than in [LocalModelSection] because a Kroko variant must behave identically
- * whether it is reached directly or through its family — including which slot it lands in and what the
- * delete dialog then repairs.
- */
-
-/**
- * Gap between the radio and the text, kept at what the 48 dp box used to give it: Material's radio is
- * 24 dp, so centring it in 48 left exactly 12 dp on each side.
- */
 private val RADIO_TEXT_GAP = 12.dp
 
-/**
- * The leading slot: the radio's own 24 dp plus that gap, shared with a family's spacer so both kinds of
- * row start their text on the same line.
- *
- * It is not Material's 48 dp touch target, and does not need to be — neither the radio nor the spacer is
- * what gets tapped, the row is. That box was margin, and in a dialog this narrow it was being paid for
- * out of the model names. What it cost on the *left* is reclaimed; what it gave between the radio and
- * the text is not.
- */
-private val LEADING_SLOT = 24.dp + RADIO_TEXT_GAP
-
-/**
- * What a row can do to the model it shows. One bundle instead of four parameters per call site, because
- * the two levels pass exactly the same four and a divergence between them would be a bug.
- */
 internal class LocalModelActions(
     val onSelect: (LocalModelSpec) -> Unit,
     val onInstall: (LocalModelSpec) -> Unit,
@@ -199,83 +167,5 @@ internal fun ModelRow(
             }
             else -> Unit
         }
-    }
-}
-
-/**
- * The stand-in row for a whole family: Whisper's six size and language variants, Kroko's ten languages.
- * Tapping it opens the family's own dialog.
- *
- * Not a radio and not installable — a family is a place to go, not one of the options. Giving it a
- * radio would announce it as a choice it cannot be. The leading spacer is layout only, never clickable,
- * so family and model rows share a text baseline without the row growing a second control.
- */
-@Composable
-internal fun FamilyRow(
-    entry: LocalModelEntry.Family,
-    state: LocalModelState,
-    onOpen: () -> Unit,
-) {
-    val members = entry.members
-    val downloadingMember = members.firstOrNull { state.percentOf(it) != null }
-    val failedMember = members.firstOrNull { state.hasError(it) }
-    val activeMember = members.firstOrNull { state.isActive(it) }
-    val installedCount = members.count { state.isInstalled(it) }
-
-    val downloadFailed = stringRes(R.string.dictate__local_model_download_failed)
-    val downloadingLabel = stringRes(R.string.dictate__local_model_downloading)
-    val activeLabel = stringRes(R.string.dictate__local_model_status_active)
-    val installedLabel = stringRes(R.string.dictate__local_model_family_installed)
-        .replace("{count}", installedCount.toString())
-        .replace("{total}", members.size.toString())
-    // Every language any member covers, so Kroko reads "10 languages" rather than whichever one is first.
-    val coverage = languagesLabel(members.flatMap { it.languages }.distinct())
-    val sizes = sizeRangeLabel(members)
-
-    // Strict order, and the first two matter most: a download running inside a collapsed family must
-    // never be invisible from out here, and neither must the model that is actually transcribing.
-    val subtitle = when {
-        downloadingMember != null -> "${downloadingMember.displayName} · " +
-            downloadingLabel.replace("{percent}", state.percentOf(downloadingMember).toString())
-        failedMember != null -> "${failedMember.displayName} · $downloadFailed"
-        activeMember != null -> "${activeMember.displayName} · $activeLabel"
-        installedCount > 0 -> "$installedLabel · $sizes"
-        else -> "$coverage · $sizes"
-    }
-
-    Row(
-        modifier = Modifier
-            .fillMaxWidth()
-            .clickable(
-                role = Role.Button,
-                onClickLabel = stringRes(R.string.dictate__local_model_family_open),
-                onClick = onOpen,
-            )
-            .padding(vertical = 4.dp),
-        verticalAlignment = Alignment.CenterVertically,
-    ) {
-        Column(modifier = Modifier.size(LEADING_SLOT)) {}
-        Column(modifier = Modifier.weight(1f).padding(end = 8.dp)) {
-            Text(text = entry.family.displayName, style = MaterialTheme.typography.titleSmall)
-            Text(
-                text = subtitle,
-                style = MaterialTheme.typography.bodySmall,
-                color = if (failedMember != null) MaterialTheme.colorScheme.error
-                else MaterialTheme.colorScheme.onSurfaceVariant,
-            )
-            if (downloadingMember != null) {
-                LinearProgressIndicator(
-                    progress = { (state.percentOf(downloadingMember) ?: 0) / 100f },
-                    modifier = Modifier.fillMaxWidth().padding(top = 4.dp),
-                )
-            }
-        }
-        // Decorative: the row already carries the meaning and its own click label, and a description
-        // here would make a screen reader read the row twice.
-        Icon(
-            imageVector = Icons.AutoMirrored.Filled.KeyboardArrowRight,
-            contentDescription = null,
-            tint = MaterialTheme.colorScheme.onSurfaceVariant,
-        )
     }
 }
