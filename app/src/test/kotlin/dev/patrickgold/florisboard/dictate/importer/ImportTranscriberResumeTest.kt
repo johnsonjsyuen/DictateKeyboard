@@ -278,6 +278,23 @@ class ImportTranscriberResumeTest {
             ImportTranscriber.clearUnfinishedFor(targetB)
             targetB.parentFile!!.deleteRecursively()
             assertFalse(targetB.exists())
+
+            // Verify reverse closing order (closing B first keeps A's file and resume progress intact)
+            // and verify converted target paths are strictly unique for identical basenames.
+            val targetC = allocateShareCopyTarget(cacheDir, "same.ogg").apply { writeText("audio-C") }
+            val targetD = allocateShareCopyTarget(cacheDir, "same.ogg").apply { writeText("audio-D") }
+            val convC = dev.patrickgold.florisboard.dictate.audio.AudioConvert.allocateTargetFile(cacheDir, targetC, "m4a")
+            val convD = dev.patrickgold.florisboard.dictate.audio.AudioConvert.allocateTargetFile(cacheDir, targetD, "m4a")
+            assertTrue(convC.absolutePath != convD.absolutePath)
+
+            ImportTranscriber.clearUnfinishedFor(targetD)
+            targetD.parentFile!!.deleteRecursively()
+            assertFalse(targetD.exists())
+            assertTrue(targetC.exists())
+            assertEquals("audio-C", targetC.readText())
+            ImportTranscriber.clearUnfinishedFor(targetC)
+            targetC.parentFile!!.deleteRecursively()
+            assertFalse(targetC.exists())
         }
     }
 
