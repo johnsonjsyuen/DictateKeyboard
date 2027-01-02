@@ -487,6 +487,21 @@ abstract class FlorisPreferenceModel : PreferenceModel() {
             key = "dictate__paragraph_split_words",
             default = 0,
         )
+        // Leave the full stop off a dictation that is a single sentence (issue #468) — notes, list items,
+        // chat replies. Off by default: in running text the stop belongs there. Several sentences keep every
+        // mark, and a dictation right behind one puts its stop back (see FinalFullStop, DictateController.seamFor).
+        val dropFinalFullStop = boolean(
+            key = "dictate__drop_final_full_stop",
+            default = false,
+        )
+        // Case a dictation's first letter for where it lands (issue #476): small in the middle of a sentence,
+        // where the dictionaries write the word small; a capital after a sentence end. On by default — a
+        // provider capitalises every utterance, and in the middle of a sentence that is nearly always wrong.
+        // See applySeamCase, DictateController.seamFor.
+        val seamCase = boolean(
+            key = "dictate__seam_case",
+            default = true,
+        )
         // Long-press the send (mic) button while recording to transcribe with the on-device model instead
         // of the configured cloud provider (issue #228), for a quick offline one-off without digging
         // through the provider settings. Toggled from the on-device model dialog. Off by default. Only
@@ -1555,6 +1570,14 @@ abstract class FlorisPreferenceModel : PreferenceModel() {
         val spaceBarSwitchesToCharacters = boolean(
             key = "keyboard__space_bar_switches_to_characters",
             default = true,
+        )
+        // Enter as a hardware keyboard's Enter (KEYCODE_ENTER) wherever it would otherwise type a line break.
+        // A terminal runs its line only on that key and reads a typed "\n" as Ctrl+J. Off by default: an app
+        // with "Enter sends" for hardware keyboards would send on it. While on, the long-press entry of Enter
+        // types the line break instead (see KeyboardManager.handleEnter).
+        val enterSendsKeyPress = boolean(
+            key = "keyboard__enter_sends_key_press",
+            default = false,
         )
         val incognitoDisplayMode = enum(
             key = "keyboard__incognito_indicator",

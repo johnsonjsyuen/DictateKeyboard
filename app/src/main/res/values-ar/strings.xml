@@ -138,6 +138,8 @@
     <string name="settings__search__keywords__text_expansion" comment="NOT SHOWN ANYWHERE — extra search terms that lead to the typing-shortcut setting, which lets a short trigger expand into a saved block of text. Translate as the words people in your language would actually type when looking for that feature, separated by spaces. Do not translate word for word; add or drop terms as makes sense.">توسيع النص اختصار قصاصة ماكرو نص تلقائي snippet text expansion</string>
     <string name="settings__search__keywords__selection_metrics" comment="NOT SHOWN ANYWHERE — extra search terms that lead to the setting which shows how many words and characters are selected. Translate as the words people in your language would actually type when looking for it, separated by spaces. Do not translate word for word.">عدد الكلمات عداد الأحرف الطول إحصائيات</string>
     <string name="settings__search__keywords__trim_on_copy" comment="NOT SHOWN ANYWHERE — extra search terms that lead to the setting which removes spaces and line breaks at the ends of copied text. Translate as the words people in your language would actually type when looking for it, separated by spaces. Do not translate word for word.">اقتصاص مسافات إزالة تنظيف نسخ قص</string>
+    <string name="settings__search__keywords__seam_case" comment="NOT SHOWN ANYWHERE — extra search terms that lead to the setting which writes a dictation's first letter small inside a sentence and as a capital after its end. Translate as the words people in your language would actually type when looking for it, separated by spaces. Do not translate word for word.">حرف كبير حرف صغير الأحرف الكبيرة الأحرف الصغيرة الحرف الأول</string>
+    <string name="settings__search__keywords__final_full_stop" comment="NOT SHOWN ANYWHERE — extra search terms that lead to the setting which leaves the full stop off a dictation of one sentence. Translate as the words people in your language would actually type when looking for it, separated by spaces. Do not translate word for word.">نقطة ترقيم علامات الترقيم نهاية الجملة بدون نقطة</string>
     <string name="settings__search__keywords__clear_cache">ذاكرة مؤقتة تخزين مساحة ملفات مؤقتة تحرير حذف تنظيف</string>
     <string name="settings__search__keywords__momentary_layer">ضغط مطول سحب رمز طبقة ترقيم مؤقت 123 iphone</string>
     <string name="settings__search__keywords__emoji_row">رموز تعبيرية صف شريط مؤخرا مستخدمة فوق لوحة المفاتيح سريع</string>
@@ -376,6 +378,9 @@
     <string name="pref__keyboard__long_press_delay__label" comment="Preference title">مدة الضغط المطوّل على المفتاح</string>
     <string name="pref__keyboard__space_bar_switches_to_characters__label" comment="Preference title">شريط المسافة يعود إلى الأحرف</string>
     <string name="pref__keyboard__space_bar_switches_to_characters__summary" comment="Preference summary">في تخطيط الرموز/الأرقام، يعيدك شريط المسافة إلى لوحة الأحرف.</string>
+    <string name="pref__keyboard__enter_sends_key_press__label">Enter كضغطة مفتاح</string>
+    <string name="pref__keyboard__enter_sends_key_press__summary">للطرفيات: ينفّذ Enter السطر. اضغط مطولًا لإدراج سطر جديد.</string>
+    <string name="settings__search__keywords__enter_key_press">طرفية Termius Termux SSH سطر الأوامر مفتاح الإدخال Return تنفيذ إرسال</string>
     <string name="pref__keyboard__incognito_indicator__label" comment="Preference title">علامة وضع التخفي</string>
     <!-- Smartbar strings -->
     <string name="settings__smartbar__title" comment="Title of Smartbar screen">الشريط الذكـي</string>
@@ -1347,6 +1352,10 @@
     <string name="dictate__paragraph_split_title">التقسيم إلى فقرات</string>
     <string name="dictate__paragraph_split_off">إيقاف</string>
     <string name="dictate__paragraph_split_value">بعد {n} كلمة</string>
+    <string name="dictate__drop_final_full_stop_title">حذف النقطة في النهاية</string>
+    <string name="dictate__seam_case_title">مطابقة الحرف الأول مع الجملة</string>
+    <string name="dictate__seam_case_summary">حرف صغير داخل الجملة، وحرف كبير بعد نهايتها</string>
+    <string name="dictate__drop_final_full_stop_summary">فقط عندما يكون الإملاء جملة واحدة؛ تحتفظ الجمل المتعددة بكل علامات الترقيم</string>
     <string name="dictate__realtime_title">النسخ الفوري</string>
     <string name="dictate__realtime_summary">يُفرِّغ الكلام أثناء التحدث بدلاً من الانتظار حتى التوقف، للمزوّدين الذين يدعمون ذلك</string>
     <string name="dictate__realtime_mode_off">إيقاف</string>

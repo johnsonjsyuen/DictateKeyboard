@@ -412,25 +412,31 @@ abstract class AbstractEditorInstance(context: Context) {
         val content = activeContent
         val selection = content.selection
         ic.beginBatchEdit()
-        ic.finishComposingText()
-        if (activeInfo.isRawInputEditor) {
-            ic.commitText(text, 1)
-        } else runBlocking {
-            val newSelection = EditorRange.cursor(selection.start + text.length)
-            val newContent = content.generateCopy(
-                selection = newSelection,
-                textBeforeSelection = buildString {
-                    append(content.textBeforeSelection)
-                    append(text)
-                },
-                selectedText = "",
-            )
-            expectedContentQueue.push(newContent)
-            ic.commitText(text, 1)
-            ic.setComposingRegion(newContent.composing)
+        var committed = false
+        try {
+            ic.finishComposingText()
+            if (activeInfo.isRawInputEditor) {
+                committed = ic.commitText(text, 1)
+            } else runBlocking {
+                val newSelection = EditorRange.cursor(selection.start + text.length)
+                val newContent = content.generateCopy(
+                    selection = newSelection,
+                    textBeforeSelection = buildString {
+                        append(content.textBeforeSelection)
+                        append(text)
+                    },
+                    selectedText = "",
+                )
+                committed = ic.commitText(text, 1)
+                if (committed) {
+                    expectedContentQueue.push(newContent)
+                    ic.setComposingRegion(newContent.composing)
+                }
+            }
+        } finally {
+            ic.endBatchEdit()
         }
-        ic.endBatchEdit()
-        return true
+        return committed
     }
 
     open fun finalizeComposingText(text: String): Boolean {

@@ -56,6 +56,7 @@ class TranslateBarController(
     private val cursor: MutableStateFlow<Int>,
     private val focused: MutableStateFlow<Boolean>,
     private val selection: MutableStateFlow<IntRange?>,
+    private val onFocusTransition: () -> Unit = {},
 ) {
     private val appContext = context.applicationContext
     private val prefs by FlorisPreferenceStore
@@ -219,6 +220,7 @@ class TranslateBarController(
     fun unfocus() {
         if (query.value == null || !focused.value) return
         focused.value = false
+        onFocusTransition()
         _state.update { it.copy(picking = null) }
         stopLive()
     }
@@ -241,6 +243,7 @@ class TranslateBarController(
         }
         if (focused.value) return
         focused.value = true
+        onFocusTransition()
         startLive()
     }
 

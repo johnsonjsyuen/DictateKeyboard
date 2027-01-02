@@ -366,8 +366,9 @@ fun DictateHistoryScreen() = FlorisScreen {
                 onExportAll = {
                     scope.launch {
                         bulkResult = null
-                        bulkProgress = 0 to entries.size
-                        bulkResult = DictateHistoryExporter.exportAll(context, entries) { done, total ->
+                        val snapshot = DictateHistoryStore.exportAll(context)
+                        bulkProgress = 0 to snapshot.size
+                        bulkResult = DictateHistoryExporter.exportAll(context, snapshot) { done, total ->
                             bulkProgress = done to total
                         }
                         bulkProgress = null

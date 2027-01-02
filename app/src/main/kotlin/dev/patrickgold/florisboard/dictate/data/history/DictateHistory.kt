@@ -26,13 +26,21 @@ import androidx.room.withTransaction
 import androidx.sqlite.db.SupportSQLiteDatabase
 import dev.patrickgold.florisboard.app.FlorisPreferenceModel
 import dev.patrickgold.florisboard.dictate.provider.AudioContainer
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.NonCancellable
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.Serializable
 import java.io.File
 
 private const val DICTATE_HISTORY_TABLE = "dictate_history"
+internal const val QUERY_ALL_PINNED_FIRST =
+    "SELECT * FROM $DICTATE_HISTORY_TABLE ORDER BY pinned DESC, createdAt DESC"
 
 /** Where a stored dictation originated — persisted verbatim in [DictateHistoryEntry.source]. */
 object DictateHistorySource {
@@ -98,8 +106,11 @@ data class DictateHistoryEntry(
 @Dao
 interface DictateHistoryDao {
     // Pinned entries float to the top; otherwise newest first.
-    @Query("SELECT * FROM $DICTATE_HISTORY_TABLE ORDER BY pinned DESC, createdAt DESC")
+    @Query(QUERY_ALL_PINNED_FIRST)
     fun getAllAsFlow(): Flow<List<DictateHistoryEntry>>
+
+    @Query(QUERY_ALL_PINNED_FIRST)
+    suspend fun getAllPinnedFirst(): List<DictateHistoryEntry>
 
     @Query("SELECT * FROM $DICTATE_HISTORY_TABLE ORDER BY createdAt DESC")
     suspend fun getAllNewestFirst(): List<DictateHistoryEntry>
@@ -213,19 +224,126 @@ object DictateHistoryStore {
      * history file up by extension, the path is stored per row — see [audioFileFor] for the one place
      * that had to reconstruct a name and now searches instead.
      */
+    private val uniqueAudioSeq = java.util.concurrent.atomic.AtomicLong(0L)
+
+    /**
+     * Serializes guarded history mutations ([recordFreshGuarded], [recordFailedGuarded],
+     * [recordWithStatus], [updateText], [completePending], [clearAll], [importEntries],
+     * [deleteById], [deletePendingPlaceholderById], [delete]) with snapshot readers ([exportAll],
+     * [flow], [totalAudioBytes]) and startup orphan reconciliation so reactive UI, backup, and
+     * bulk-export readers never observe an in-flight transaction or transient uncommitted state.
+     */
+    private val publishMutex = Mutex()
+
+    @Volatile
+    private var orphanedAudioReconciled = false
+
+    /**
+     * Deletes any regular file in [dir] not referenced by [referencedPaths].
+     * Returns `true` when [dir] does not exist or was listed and every unreferenced file was removed,
+     * or `false` if listing failed or any deletion failed so startup reconciliation can retry later.
+     */
+    internal fun reconcileOrphanedAudioFiles(
+        dir: File,
+        referencedPaths: Set<String>,
+        deleteFile: (File) -> Boolean = { file -> file.delete() || !file.exists() },
+    ): Boolean {
+        if (!dir.exists()) return true
+        val files = dir.listFiles() ?: return false
+        val canonicalReferenced = referencedPaths.mapTo(HashSet(referencedPaths.size * 2)) { path ->
+            runCatching { File(path).canonicalPath }.getOrElse { File(path).absolutePath }
+        }
+        var allCleaned = true
+        for (file in files) {
+            if (!file.isFile) continue
+            val key = runCatching { file.canonicalPath }.getOrElse { file.absolutePath }
+            if (key !in canonicalReferenced && file.absolutePath !in referencedPaths) {
+                val removed = runCatching { deleteFile(file) }.getOrDefault(false)
+                if (!removed) allCleaned = false
+            }
+        }
+        return allCleaned
+    }
+
+    /**
+     * One-time startup sweep (must run while [publishMutex] is held) that removes any orphaned
+     * audio files left in `filesDir/dictate_history/` after an abrupt process death between file
+     * publication/eviction and Room commit.
+     */
+    private suspend fun ensureOrphanedAudioReconciledLocked(context: Context) {
+        if (orphanedAudioReconciled) return
+        val dao = db(context).dao()
+        val all = try {
+            dao.getAllNewestFirst()
+        } catch (t: Throwable) {
+            if (t is CancellationException) throw t
+            return
+        }
+        val referenced = all.mapNotNullTo(HashSet()) { it.audioPath }
+        if (reconcileOrphanedAudioFiles(audioDir(context), referenced)) {
+            orphanedAudioReconciled = true
+        }
+    }
+
+    internal suspend fun executeGuardedClearAll(
+        publishLock: Mutex,
+        deleteDbRows: suspend () -> Unit,
+        deleteAudioFiles: () -> Unit,
+    ) {
+        publishLock.withLock {
+            deleteDbRows()
+            runCatching { deleteAudioFiles() }
+        }
+    }
+
+    internal fun guardedFlow(
+        invalidations: Flow<*>,
+        readSnapshot: suspend () -> List<DictateHistoryEntry>,
+    ): Flow<List<DictateHistoryEntry>> = invalidations.map { readSnapshot() }
+
     private fun audioFileName(id: Long, audio: File): String {
         val container = AudioContainer.of(audio)
         val extension = container.extension.ifEmpty { audio.extension.lowercase().ifEmpty { "bin" } }
         return "$id.$extension"
     }
 
-    /** An entry's retained audio in [dir], whatever extension it was stored under. */
-    private fun audioFileFor(dir: File, id: Long): File? =
-        dir.listFiles { file -> file.isFile && file.nameWithoutExtension == id.toString() }
-            ?.firstOrNull { it.length() > 0L }
+    /**
+     * Generates a unique per-attempt filename for [id] so rollback cleanup after a rolled-back
+     * SQLite AUTOINCREMENT id can never collide with or delete a concurrent writer's audio file.
+     */
+    internal fun uniqueAudioFileName(id: Long, audio: File): String {
+        val container = AudioContainer.of(audio)
+        val extension = container.extension.ifEmpty { audio.extension.lowercase().ifEmpty { "bin" } }
+        return "${id}_${System.nanoTime()}_${uniqueAudioSeq.incrementAndGet()}.$extension"
+    }
 
-    /** Reactive stream of all entries, newest first — for the settings screen and the in-keyboard panel. */
-    fun flow(context: Context): Flow<List<DictateHistoryEntry>> = db(context).dao().getAllAsFlow()
+    /** An entry's retained audio in [dir], whatever extension (or unique suffix) it was stored under. */
+    private fun audioFileFor(dir: File, id: Long): File? {
+        val prefix = "${id}_"
+        return dir.listFiles { file ->
+            file.isFile && (file.nameWithoutExtension == id.toString() || file.nameWithoutExtension.startsWith(prefix))
+        }?.firstOrNull { it.length() > 0L }
+    }
+
+    /**
+     * Reactive stream of all entries, pinned first then newest first — for the settings screen and
+     * the in-keyboard panel. Treats Room emissions as invalidation signals and reads a fresh snapshot
+     * under [publishMutex] so transient in-flight mutations are never exposed while preserving UI ordering.
+     */
+    fun flow(context: Context): Flow<List<DictateHistoryEntry>> =
+        flowFromDao(db(context).dao(), publishMutex) { ensureOrphanedAudioReconciledLocked(context) }
+
+    internal fun flowFromDao(
+        dao: DictateHistoryDao,
+        publishLock: Mutex = publishMutex,
+        onBeforeRead: suspend () -> Unit = {},
+    ): Flow<List<DictateHistoryEntry>> =
+        guardedFlow(dao.getAllAsFlow()) {
+            publishLock.withLock {
+                onBeforeRead()
+                dao.getAllPinnedFirst()
+            }
+        }
 
     suspend fun getById(context: Context, id: Long): DictateHistoryEntry? = db(context).dao().getById(id)
 
@@ -296,49 +414,52 @@ object DictateHistoryStore {
         val dao = db(context).dao()
         val shouldCopyAudio = (forceAudio || prefs.dictate.historyAudioRetention.get()) && audioFile != null &&
             audioFile.exists() && audioFile.length() > 0L
-        return executeGuardedRecord(
-            insertRow = {
-                dao.insert(
-                    DictateHistoryEntry(
-                        text = text,
-                        originalText = originalText,
-                        createdAt = nowMs,
-                        providerId = providerId,
-                        providerName = providerName.ifBlank { providerId },
-                        model = model,
-                        language = language,
-                        durationSecs = durationSecs.coerceAtLeast(0L),
-                        audioPath = null,
-                        audioBytes = 0L,
-                        source = source,
-                        reworded = reworded,
-                        failed = failed,
+        val result = publishMutex.withLock {
+            ensureOrphanedAudioReconciledLocked(context)
+            executeGuardedRecord(
+                insertRow = {
+                    dao.insert(
+                        DictateHistoryEntry(
+                            text = text,
+                            originalText = originalText,
+                            createdAt = nowMs,
+                            providerId = providerId,
+                            providerName = providerName.ifBlank { providerId },
+                            model = model,
+                            language = language,
+                            durationSecs = durationSecs.coerceAtLeast(0L),
+                            audioPath = null,
+                            audioBytes = 0L,
+                            source = source,
+                            reworded = reworded,
+                            failed = failed,
+                        )
                     )
-                )
-            },
-            copyAudio = if (shouldCopyAudio) {
-                { id ->
-                    val dest = File(audioDir(context).apply { mkdirs() }, audioFileName(id, audioFile!!))
-                    copyHistoryAudioSafely(audioFile, dest)
-                }
-            } else {
-                { null }
-            },
-            linkAudio = { id, dest -> dao.setAudio(id, dest.absolutePath, dest.length()) },
-            onPrune = if (!deferPruning) { { prune(context, prefs) } } else { {} },
-            readAudioKept = { id ->
-                dao.getById(id)?.audioPath?.let { path ->
-                    val file = File(path)
-                    file.exists() && file.length() > 0L
-                } == true
-            },
-            deleteRow = { id -> dao.delete(id) },
-            onSuccess = { id ->
-                // A failed row is a placeholder — either the "sent, no transcript yet" one from #358 or a genuine
-                // failure — and neither is something to hand a folder watcher (issue #379).
-                if (!failed) DictateHistoryExporter.enqueue(context, id)
-            },
-        )
+                },
+                copyAudio = if (shouldCopyAudio) {
+                    { id ->
+                        val dest = File(audioDir(context).apply { mkdirs() }, audioFileName(id, audioFile!!))
+                        copyHistoryAudioSafely(audioFile, dest)
+                    }
+                } else {
+                    { null }
+                },
+                linkAudio = { id, dest -> dao.setAudio(id, dest.absolutePath, dest.length()) },
+                onPrune = if (!deferPruning) { { prune(context, prefs) } } else { {} },
+                readAudioKept = { id ->
+                    dao.getById(id)?.audioPath?.let { path ->
+                        val file = File(path)
+                        file.exists() && file.length() > 0L
+                    } == true
+                },
+                deleteRow = { id -> dao.delete(id) },
+            )
+        }
+        // A failed row is a placeholder — either the "sent, no transcript yet" one from #358 or a genuine
+        // failure — and neither is something to hand a folder watcher (issue #379).
+        // When [deferPruning] is true, export is also deferred until post-prune privacy validation passes.
+        if (!failed && !deferPruning) DictateHistoryExporter.enqueue(context, result.id)
+        return result
     }
 
     /**
@@ -514,10 +635,183 @@ object DictateHistoryStore {
         val maxAgeMs = d.historyMaxAgeDays.get().toLong().coerceAtLeast(0L) * 86_400_000L
         val budgetBytes = d.historyAudioBudgetMb.get().toLong().coerceAtLeast(0L) * 1_000_000L
         val ageCutoff = if (maxAgeMs > 0L) nowMs - maxAgeMs else Long.MIN_VALUE
-        return executeGuardedPrune(
-            id = id,
+        return publishMutex.withLock {
+            ensureOrphanedAudioReconciledLocked(context)
+            executeGuardedPrune(
+                id = id,
+                isStillAllowed = isStillAllowed,
+                runInTransaction = { block -> database.withTransaction { block() } },
+                loadAll = { dao.getAllNewestFirst() },
+                maxEntries = maxEntries,
+                ageCutoff = ageCutoff,
+                budgetBytes = budgetBytes,
+                deleteRow = { rowId -> dao.delete(rowId) },
+                clearAudioRow = { rowId -> dao.clearAudio(rowId) },
+                getEntry = { rowId -> dao.getById(rowId) },
+                fileExistsNonEmpty = { path ->
+                    val file = File(path)
+                    file.exists() && file.length() > 0L
+                },
+                deleteFile = { path -> File(path).delete() },
+            )
+        }
+    }
+
+    /**
+     * Atomically records a fresh (successful) history entry, links its audio (staged in cache first),
+     * enforces retention caps, and seals the privacy decision ([trySealForCommit]) inside ONE Room
+     * transaction under [publishMutex].
+     */
+    suspend fun recordFreshGuarded(
+        context: Context,
+        prefs: FlorisPreferenceModel,
+        text: String,
+        originalText: String = "",
+        providerId: String,
+        providerName: String,
+        model: String,
+        language: String,
+        durationSecs: Long,
+        source: String,
+        reworded: Boolean,
+        audioFile: File? = null,
+        forceAudio: Boolean = false,
+        isStillAllowed: () -> Boolean = { true },
+        trySealForCommit: () -> Boolean = isStillAllowed,
+        nowMs: Long = System.currentTimeMillis(),
+    ): RecordResult? = recordGuardedAtomic(
+        context = context,
+        prefs = prefs,
+        text = text,
+        originalText = originalText,
+        providerId = providerId,
+        providerName = providerName,
+        model = model,
+        language = language,
+        durationSecs = durationSecs,
+        source = source,
+        reworded = reworded,
+        audioFile = audioFile,
+        failed = false,
+        forceAudio = forceAudio,
+        isStillAllowed = isStillAllowed,
+        trySealForCommit = trySealForCommit,
+        nowMs = nowMs,
+    )
+
+    /**
+     * Atomically records a failed/pending history placeholder with its retained audio (staged in
+     * private cache first) and retention pruning inside ONE Room transaction under [publishMutex],
+     * so unvalidated audio is never visible to concurrent backups or left behind on rollback/crash.
+     */
+    suspend fun recordFailedGuarded(
+        context: Context,
+        prefs: FlorisPreferenceModel,
+        text: String,
+        providerId: String,
+        providerName: String,
+        model: String,
+        language: String,
+        durationSecs: Long,
+        source: String,
+        audioFile: File,
+        isStillAllowed: () -> Boolean = { true },
+        trySealForCommit: () -> Boolean = isStillAllowed,
+        nowMs: Long = System.currentTimeMillis(),
+    ): RecordResult? = recordGuardedAtomic(
+        context = context,
+        prefs = prefs,
+        text = text,
+        originalText = "",
+        providerId = providerId,
+        providerName = providerName,
+        model = model,
+        language = language,
+        durationSecs = durationSecs,
+        source = source,
+        reworded = false,
+        audioFile = audioFile,
+        failed = true,
+        forceAudio = true,
+        isStillAllowed = isStillAllowed,
+        trySealForCommit = trySealForCommit,
+        nowMs = nowMs,
+    )
+
+    private suspend fun recordGuardedAtomic(
+        context: Context,
+        prefs: FlorisPreferenceModel,
+        text: String,
+        originalText: String,
+        providerId: String,
+        providerName: String,
+        model: String,
+        language: String,
+        durationSecs: Long,
+        source: String,
+        reworded: Boolean,
+        audioFile: File?,
+        failed: Boolean,
+        forceAudio: Boolean,
+        isStillAllowed: () -> Boolean,
+        trySealForCommit: () -> Boolean,
+        nowMs: Long,
+    ): RecordResult? {
+        if (text.isBlank()) return null
+        val d = prefs.dictate
+        if (!d.historyEnabled.get()) return null
+        val shouldCopyAudio = (d.historyAudioRetention.get() || forceAudio) &&
+            audioFile != null && audioFile.exists() && audioFile.length() > 0L
+        val maxEntries = d.historyMaxEntries.get().coerceAtLeast(1)
+        val maxAgeMs = d.historyMaxAgeDays.get().toLong().coerceAtLeast(0L) * 86_400_000L
+        val budgetBytes = d.historyAudioBudgetMb.get().toLong().coerceAtLeast(0L) * 1_000_000L
+        val ageCutoff = if (maxAgeMs > 0L) nowMs - maxAgeMs else Long.MIN_VALUE
+        val database = db(context)
+        val dao = database.dao()
+        return executeAtomicFreshRecord(
             isStillAllowed = isStillAllowed,
+            trySealForCommit = trySealForCommit,
+            allowExport = !failed,
+            publishLock = publishMutex,
+            onBeforeTransaction = { ensureOrphanedAudioReconciledLocked(context) },
+            stageAudio = if (shouldCopyAudio) {
+                {
+                    val ext = audioFile!!.extension.takeIf { it.isNotEmpty() && it.length <= 8 } ?: "wav"
+                    val stage = File(context.cacheDir, "dictate_hist_stage_${System.nanoTime()}.$ext")
+                    copyHistoryAudioSafely(audioFile, stage)
+                }
+            } else {
+                { null }
+            },
             runInTransaction = { block -> database.withTransaction { block() } },
+            insertRow = {
+                dao.insert(
+                    DictateHistoryEntry(
+                        text = text,
+                        originalText = originalText,
+                        createdAt = nowMs,
+                        providerId = providerId,
+                        providerName = providerName,
+                        model = model,
+                        language = language,
+                        durationSecs = durationSecs.coerceAtLeast(0L),
+                        audioPath = null,
+                        audioBytes = 0L,
+                        source = source,
+                        reworded = reworded,
+                        failed = failed,
+                    )
+                )
+            },
+            publishAudio = { id, staged ->
+                val dest = File(audioDir(context).apply { mkdirs() }, uniqueAudioFileName(id, staged))
+                if (staged.renameTo(dest)) {
+                    dest
+                } else {
+                    copyHistoryAudioSafely(staged, dest)
+                }
+            },
+            linkAudio = { id, dest -> dao.setAudio(id, dest.absolutePath, dest.length()) },
             loadAll = { dao.getAllNewestFirst() },
             maxEntries = maxEntries,
             ageCutoff = ageCutoff,
@@ -530,25 +824,222 @@ object DictateHistoryStore {
                 file.exists() && file.length() > 0L
             },
             deleteFile = { path -> File(path).delete() },
+            enqueueExport = { id -> DictateHistoryExporter.enqueue(context, id) },
         )
     }
 
-    /** Overwrites an existing entry's transcript in place (used when re-transcribing its audio). */
-    suspend fun updateText(context: Context, id: Long, text: String, originalText: String = "") {
-        if (text.isBlank()) return
-        db(context).dao().updateText(id, text, originalText)
-        // The file already in the export folder now says something this entry no longer does.
-        DictateHistoryExporter.enqueue(context, id)
+    internal suspend fun executeAtomicFreshRecord(
+        isStillAllowed: () -> Boolean,
+        trySealForCommit: () -> Boolean = isStillAllowed,
+        allowExport: Boolean = true,
+        publishLock: Mutex = Mutex(),
+        onBeforeTransaction: suspend () -> Unit = {},
+        stageAudio: () -> File?,
+        runInTransaction: suspend (suspend () -> RecordResult) -> RecordResult,
+        insertRow: suspend () -> Long,
+        publishAudio: (Long, File) -> File?,
+        linkAudio: suspend (Long, File) -> Unit,
+        loadAll: suspend () -> List<DictateHistoryEntry>,
+        maxEntries: Int,
+        ageCutoff: Long,
+        budgetBytes: Long,
+        deleteRow: suspend (Long) -> Unit,
+        clearAudioRow: suspend (Long) -> Unit,
+        getEntry: suspend (Long) -> DictateHistoryEntry?,
+        fileExistsNonEmpty: (String) -> Boolean,
+        deleteFile: (String) -> Unit,
+        enqueueExport: (Long) -> Unit,
+    ): RecordResult? {
+        if (!isStillAllowed()) return null
+        val stagedCacheFile = stageAudio()
+        if (!isStillAllowed()) {
+            stagedCacheFile?.let { runCatching { deleteFile(it.absolutePath) } }
+            return null
+        }
+        var publishedAudioPath: String? = null
+        val filesToDeleteAfterCommit = mutableListOf<String>()
+        var lockCleanupRan = false
+        val committed = try {
+            publishLock.withLock {
+                try {
+                    onBeforeTransaction()
+                    runInTransaction {
+                        if (!isStillAllowed()) throw PrivacyAbortedException()
+                        val id = insertRow()
+                        if (stagedCacheFile != null) {
+                            if (!isStillAllowed()) throw PrivacyAbortedException()
+                            // Provisionally record the staged file's size inside the uncommitted
+                            // transaction so audio-budget pruning accounts for it without writing
+                            // any unvalidated bytes to persistent history storage before sealing.
+                            linkAudio(id, stagedCacheFile)
+                        }
+                        if (!isStillAllowed()) throw PrivacyAbortedException()
+                        val all = loadAll()
+                        if (!isStillAllowed()) throw PrivacyAbortedException()
+                        val initialPlan = computePrunePlan(all, maxEntries, ageCutoff, budgetBytes)
+                        val idEvictedByEntryCap = initialPlan.entriesToDelete.any { it.id == id }
+                        val idAudioClearedByBudget = initialPlan.audioToClear.any { it.id == id }
+                        val shouldPublishAudio = stagedCacheFile != null &&
+                            !idEvictedByEntryCap &&
+                            !idAudioClearedByBudget &&
+                            getEntry(id)?.audioPath != null
+                        // Linearize and seal the history-publication decision atomically BEFORE
+                        // moving audio into persistent history storage or applying DB evictions:
+                        // if sensitivity already latched, abort so zero unvalidated audio ever
+                        // enters persistent storage and SQLite rolls back insert cleanly.
+                        if (!trySealForCommit()) throw PrivacyAbortedException()
+                        var audioKept = if (shouldPublishAudio) {
+                            val dest = publishAudio(id, stagedCacheFile!!)
+                            if (dest != null && fileExistsNonEmpty(dest.absolutePath)) {
+                                publishedAudioPath = dest.absolutePath
+                                linkAudio(id, dest)
+                                true
+                            } else {
+                                dest?.let { runCatching { deleteFile(it.absolutePath) } }
+                                clearAudioRow(id)
+                                false
+                            }
+                        } else {
+                            false
+                        }
+                        // Recompute the prune plan after audio publication succeeds or fails so
+                        // a failed publication NEVER evicts older recordings to make room for an
+                        // audio file that was not saved.
+                        val finalPlan = if (shouldPublishAudio) {
+                            computePrunePlan(loadAll(), maxEntries, ageCutoff, budgetBytes)
+                        } else {
+                            initialPlan
+                        }
+                        val stagedEvicted = mutableListOf<String>()
+                        for (entry in finalPlan.entriesToDelete) {
+                            deleteRow(entry.id)
+                            if (entry.id != id) {
+                                entry.audioPath?.let { stagedEvicted.add(it) }
+                            } else if (publishedAudioPath != null) {
+                                stagedEvicted.add(publishedAudioPath!!)
+                                publishedAudioPath = null
+                                audioKept = false
+                            }
+                        }
+                        for (entry in finalPlan.audioToClear) {
+                            clearAudioRow(entry.id)
+                            if (entry.id != id) {
+                                entry.audioPath?.let { stagedEvicted.add(it) }
+                            } else if (publishedAudioPath != null) {
+                                stagedEvicted.add(publishedAudioPath!!)
+                                publishedAudioPath = null
+                                audioKept = false
+                            }
+                        }
+                        filesToDeleteAfterCommit.addAll(stagedEvicted)
+                        RecordResult(id = id, audioKept = audioKept)
+                    }
+                } catch (_: PrivacyAbortedException) {
+                    lockCleanupRan = true
+                    filesToDeleteAfterCommit.clear()
+                    stagedCacheFile?.let { runCatching { deleteFile(it.absolutePath) } }
+                    publishedAudioPath?.let { runCatching { deleteFile(it) } }
+                    return@withLock null
+                } catch (t: Throwable) {
+                    lockCleanupRan = true
+                    filesToDeleteAfterCommit.clear()
+                    stagedCacheFile?.let { runCatching { deleteFile(it.absolutePath) } }
+                    publishedAudioPath?.let { runCatching { deleteFile(it) } }
+                    throw t
+                }
+            }
+        } catch (t: Throwable) {
+            if (!lockCleanupRan) {
+                stagedCacheFile?.let { runCatching { deleteFile(it.absolutePath) } }
+            }
+            throw t
+        } ?: return null
+        stagedCacheFile?.let {
+            if (it.absolutePath != publishedAudioPath) runCatching { deleteFile(it.absolutePath) }
+        }
+        for (path in filesToDeleteAfterCommit) {
+            runCatching { deleteFile(path) }
+        }
+        // Re-check sensitivity immediately before enqueuing export so a latch during filesystem
+        // cleanup never hands the entry to the external exporter. Failed placeholders are never exported.
+        if (allowExport && isStillAllowed()) {
+            enqueueExport(committed.id)
+        }
+        return committed
+    }
+
+    /**
+     * Overwrites an existing entry's transcript in place (used when re-transcribing its audio),
+     * serialized under [publishMutex] and [NonCancellable] with a single SQLite transaction sealed
+     * via [trySealForCommit] so readers never see rejected text and cancellation never leaves a
+     * sensitive update committed.
+     */
+    suspend fun updateText(
+        context: Context,
+        id: Long,
+        text: String,
+        originalText: String = "",
+        isStillAllowed: () -> Boolean = { true },
+        trySealForCommit: () -> Boolean = isStillAllowed,
+    ): Boolean {
+        val database = db(context)
+        val dao = database.dao()
+        return executeGuardedUpdateText(
+            text = text,
+            isStillAllowed = isStillAllowed,
+            trySealForCommit = trySealForCommit,
+            publishLock = publishMutex,
+            onBeforeTransaction = { ensureOrphanedAudioReconciledLocked(context) },
+            runInTransaction = { block -> database.withTransaction { block() } },
+            updateRow = { dao.updateText(id, text, originalText) },
+            enqueueExport = { DictateHistoryExporter.enqueue(context, id) },
+        )
+    }
+
+    internal suspend fun executeGuardedUpdateText(
+        text: String,
+        isStillAllowed: () -> Boolean,
+        trySealForCommit: () -> Boolean = isStillAllowed,
+        publishLock: Mutex = Mutex(),
+        onBeforeTransaction: suspend () -> Unit = {},
+        runInTransaction: suspend (suspend () -> Boolean) -> Boolean,
+        updateRow: suspend () -> Unit,
+        enqueueExport: () -> Unit,
+    ): Boolean {
+        if (text.isBlank() || !isStillAllowed()) return false
+        val succeeded = withContext(NonCancellable) {
+            publishLock.withLock {
+                onBeforeTransaction()
+                if (!isStillAllowed()) return@withLock false
+                val committed = try {
+                    runInTransaction {
+                        if (!isStillAllowed()) throw PrivacyAbortedException()
+                        updateRow()
+                        if (!trySealForCommit()) throw PrivacyAbortedException()
+                        true
+                    }
+                } catch (_: PrivacyAbortedException) {
+                    false
+                }
+                if (!committed) return@withLock false
+                if (isStillAllowed()) {
+                    // The file already in the export folder now says something this entry no longer does.
+                    enqueueExport()
+                }
+                true
+            }
+        }
+        currentCoroutineContext().ensureActive()
+        return succeeded
     }
 
     /**
      * Turns the placeholder row written when the audio was sent (issue #358) into the finished dictation:
      * the transcript replaces the placeholder and [DictateHistoryDao.updateText] clears the failed flag.
      *
-     * [keepAudio] is the audio-retention preference. The placeholder had to force the WAV in — a
-     * dictation that never comes back has nothing else to recover from — but retention governs
-     * *successful* dictations, so a success with retention off drops it again here. Without this the
-     * change would quietly start keeping everyone's audio.
+     * Serialized under [publishMutex] and [NonCancellable] with a single SQLite transaction sealed
+     * via [trySealForCommit]: if sensitivity latches before sealing, SQLite rolls back the update and
+     * the pending row + audio are deleted under [publishMutex] before any reader can observe it.
      */
     suspend fun completePending(
         context: Context,
@@ -556,27 +1047,143 @@ object DictateHistoryStore {
         text: String,
         originalText: String = "",
         keepAudio: Boolean,
-    ) {
-        if (text.isBlank()) return
-        val dao = db(context).dao()
-        dao.updateText(id, text, originalText)
-        if (!keepAudio) {
-            dao.getById(id)?.audioPath?.let { runCatching { File(it).delete() } }
-            dao.clearAudio(id)
+        isStillAllowed: () -> Boolean = { true },
+        trySealForCommit: () -> Boolean = isStillAllowed,
+    ): Boolean {
+        val database = db(context)
+        val dao = database.dao()
+        return executeCompletePending(
+            text = text,
+            keepAudio = keepAudio,
+            isStillAllowed = isStillAllowed,
+            trySealForCommit = trySealForCommit,
+            publishLock = publishMutex,
+            onBeforeTransaction = { ensureOrphanedAudioReconciledLocked(context) },
+            runInTransaction = { block -> database.withTransaction { block() } },
+            updateText = { dao.updateText(id, text, originalText) },
+            readAudioPath = { dao.getById(id)?.audioPath },
+            clearAudioRow = { dao.clearAudio(id) },
+            deleteFile = { path -> File(path).delete() },
+            deleteRowLocked = { deletePendingPlaceholderByIdLocked(context, dao, id) },
+            enqueueExport = { DictateHistoryExporter.enqueue(context, id) },
+        )
+    }
+
+    internal suspend fun executeCompletePending(
+        text: String,
+        keepAudio: Boolean,
+        isStillAllowed: () -> Boolean,
+        trySealForCommit: () -> Boolean = isStillAllowed,
+        publishLock: Mutex = Mutex(),
+        onBeforeTransaction: suspend () -> Unit = {},
+        runInTransaction: suspend (suspend () -> String?) -> String?,
+        updateText: suspend () -> Unit,
+        readAudioPath: suspend () -> String?,
+        clearAudioRow: suspend () -> Unit,
+        deleteFile: (String) -> Unit,
+        deleteRowLocked: suspend () -> Unit,
+        enqueueExport: () -> Unit,
+    ): Boolean {
+        val audioToDelete: String?
+        val committed = withContext(NonCancellable) {
+            publishLock.withLock {
+                onBeforeTransaction()
+                if (text.isBlank() || !isStillAllowed()) {
+                    runCatching { deleteRowLocked() }
+                    audioToDelete = null
+                    return@withLock false
+                }
+                var stagedAudioToDelete: String? = null
+                val ok = try {
+                    stagedAudioToDelete = runInTransaction {
+                        if (!isStillAllowed()) throw PrivacyAbortedException()
+                        updateText()
+                        val clearedPath = if (!keepAudio) {
+                            val path = readAudioPath()
+                            clearAudioRow()
+                            path
+                        } else {
+                            null
+                        }
+                        if (!trySealForCommit()) throw PrivacyAbortedException()
+                        clearedPath
+                    }
+                    true
+                } catch (_: PrivacyAbortedException) {
+                    runCatching { deleteRowLocked() }
+                    false
+                }
+                audioToDelete = if (ok) stagedAudioToDelete else null
+                ok
+            }
         }
-        // Only now is there a transcript to export (issue #379) — the placeholder written when the audio
-        // was sent carried a caption, not a dictation. Queued after the audio decision above, so an entry
-        // whose recording is about to be dropped cannot have it copied into the folder on the way out.
-        DictateHistoryExporter.enqueue(context, id)
+        if (!committed) {
+            currentCoroutineContext().ensureActive()
+            return false
+        }
+        audioToDelete?.let { path -> runCatching { deleteFile(path) } }
+        if (isStillAllowed()) {
+            // Only now is there a transcript to export (issue #379) — the placeholder written when the audio
+            // was sent carried a caption, not a dictation. Queued after the audio and sensitivity checks above,
+            // so a sensitive session or dropped recording cannot be exported on the way out.
+            enqueueExport()
+        }
+        currentCoroutineContext().ensureActive()
+        return true
     }
 
     /**
      * Drops the placeholder row again (issue #358) for an attempt that ended in neither a transcript nor
-     * a failure — silence, or a model echoing the style prompt back. Neither logs anything today, and a
-     * red "failed" entry for a recording that simply had no words in it would be a lie with a retry
-     * button on it.
+     * a failure — silence, or a model echoing the style prompt back.
      */
     suspend fun deleteById(context: Context, id: Long) {
+        publishMutex.withLock {
+            ensureOrphanedAudioReconciledLocked(context)
+            deleteByIdLocked(context, id)
+        }
+    }
+
+    /**
+     * Deletes [id] under [publishMutex] ONLY if the stored row is still an uncompleted failed
+     * placeholder (`entry.failed == true`). Protects already-sealed, completed transcripts and their
+     * retained audio from late post-seal sensitivity cleanup, racing stop calls, or cloud-to-local
+     * handoffs where cloud committed before local returned silence/echo.
+     */
+    suspend fun deletePendingPlaceholderById(context: Context, id: Long): Boolean {
+        val dao = db(context).dao()
+        return executeDeletePendingPlaceholderById(
+            publishLock = publishMutex,
+            onBeforeLookup = { ensureOrphanedAudioReconciledLocked(context) },
+            lookupEntry = { dao.getById(id) },
+            deleteRowLocked = { deleteByIdLocked(context, id) },
+        )
+    }
+
+    private suspend fun deletePendingPlaceholderByIdLocked(
+        context: Context,
+        dao: DictateHistoryDao,
+        id: Long,
+    ): Boolean {
+        val entry = dao.getById(id) ?: return false
+        if (!entry.failed) return false
+        deleteByIdLocked(context, id)
+        return true
+    }
+
+    internal suspend fun executeDeletePendingPlaceholderById(
+        publishLock: Mutex = Mutex(),
+        onBeforeLookup: suspend () -> Unit = {},
+        lookupEntry: suspend () -> DictateHistoryEntry?,
+        deleteRowLocked: suspend () -> Unit,
+    ): Boolean = publishLock.withLock {
+        onBeforeLookup()
+        val entry = lookupEntry() ?: return@withLock false
+        if (!entry.failed) return@withLock false
+        deleteRowLocked()
+        true
+    }
+
+    private suspend fun deleteByIdLocked(context: Context, id: Long) {
         val dao = db(context).dao()
         executeDeleteById(
             id = id,
@@ -614,20 +1221,33 @@ object DictateHistoryStore {
         db(context).dao().setPinned(id, pinned)
     }
 
-    /** Deletes one entry and its retained audio file (if any). */
+    /** Deletes one entry and its retained audio file (if any), serialized under [publishMutex]. */
     suspend fun delete(context: Context, entry: DictateHistoryEntry) {
-        entry.audioPath?.let { runCatching { File(it).delete() } }
-        db(context).dao().delete(entry.id)
+        publishMutex.withLock {
+            ensureOrphanedAudioReconciledLocked(context)
+            entry.audioPath?.let { runCatching { File(it).delete() } }
+            db(context).dao().delete(entry.id)
+        }
     }
 
-    /** Clears the whole history and every retained audio file. */
+    /** Clears the whole history and every retained audio file, serialized under [publishMutex]. */
     suspend fun clearAll(context: Context) {
-        db(context).dao().deleteAll()
-        runCatching { audioDir(context).deleteRecursively() }
+        executeGuardedClearAll(
+            publishLock = publishMutex,
+            deleteDbRows = { db(context).dao().deleteAll() },
+            deleteAudioFiles = {
+                val dir = audioDir(context)
+                dir.deleteRecursively()
+                if (!dir.exists()) orphanedAudioReconciled = true
+            },
+        )
     }
 
-    /** All entries (newest first) — for a backup export. */
-    suspend fun exportAll(context: Context): List<DictateHistoryEntry> = db(context).dao().getAllNewestFirst()
+    /** All entries (newest first) — for backup and bulk export, serialized under [publishMutex]. */
+    suspend fun exportAll(context: Context): List<DictateHistoryEntry> = publishMutex.withLock {
+        ensureOrphanedAudioReconciledLocked(context)
+        db(context).dao().getAllNewestFirst()
+    }
 
     /**
      * Restores backed-up [entries] (backup/restore). Each is re-inserted with a fresh id; when
@@ -645,10 +1265,16 @@ object DictateHistoryStore {
         entries: List<DictateHistoryEntry>,
         backupAudioDir: File?,
         replace: Boolean,
-    ) {
+    ) = publishMutex.withLock {
         val dao = db(context).dao()
-        if (replace) clearAll(context)
         val destDir = audioDir(context)
+        if (replace) {
+            dao.deleteAll()
+            runCatching { destDir.deleteRecursively() }
+            if (!destDir.exists()) orphanedAudioReconciled = true
+        } else {
+            ensureOrphanedAudioReconciledLocked(context)
+        }
         val toImport = if (replace) entries else historyEntriesMissingFrom(dao.getAllNewestFirst(), entries)
         for (entry in toImport) {
             if (entry.text.isBlank()) continue
@@ -665,8 +1291,10 @@ object DictateHistoryStore {
     }
 
     /** Total bytes currently used by retained audio (for the settings-screen disk-usage readout). */
-    suspend fun totalAudioBytes(context: Context): Long =
+    suspend fun totalAudioBytes(context: Context): Long = publishMutex.withLock {
+        ensureOrphanedAudioReconciledLocked(context)
         db(context).dao().getAllNewestFirst().sumOf { it.audioBytes }
+    }
 
     /**
      * Enforces the three caps, newest-first: drop entries beyond [historyMaxEntries] or older than

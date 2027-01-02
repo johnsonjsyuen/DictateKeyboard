@@ -21,6 +21,7 @@ import android.net.Uri
 import android.content.ContentUris
 import android.content.Context
 import android.view.KeyEvent
+import android.view.inputmethod.ExtractedTextRequest
 import androidx.core.content.FileProvider
 import androidx.core.view.inputmethod.InputConnectionCompat
 import androidx.core.view.inputmethod.InputContentInfoCompat
@@ -222,6 +223,18 @@ internal fun materializedSpaceSurvives(next: String, symbolsFollowingPhantomSpac
     if (next.isEmpty()) return true
     return next.first().isLetterOrDigit() || symbolsFollowingPhantomSpace.contains(next.first())
 }
+
+/**
+ * Whether a field shows the text that is written into it (issue #525), so that a live preview can be revised
+ * there and checked for edits by the user.
+ *
+ * A terminal does not. It hands a commit on to a program and keeps nothing, so it always reads as empty, and
+ * a delete is a row of key presses that may arrive after the text meant to replace what they delete (Termux).
+ * It says so itself by being a raw editor, or by giving no [signs] of a text: nothing around the cursor,
+ * nothing selected, and no answer to a request for its content, which an ordinary field gives even when empty.
+ */
+internal fun showsItsText(isRaw: Boolean, vararg signs: () -> CharSequence?): Boolean =
+    !isRaw && signs.any { !it().isNullOrEmpty() }
 
 class EditorInstance(context: Context) : AbstractEditorInstance(context) {
     companion object {
@@ -540,13 +553,17 @@ class EditorInstance(context: Context) : AbstractEditorInstance(context) {
      */
     fun replaceTextBeforeCursor(deleteBefore: Int, text: String): Boolean {
         val ic = currentInputConnection() ?: return false
-        ic.beginBatchEdit()
-        ic.finishComposingText()
-        if (deleteBefore > 0) ic.deleteSurroundingText(deleteBefore, 0)
-        if (text.isNotEmpty()) ic.commitText(text, 1)
-        ic.endBatchEdit()
-        updateLastCommitPosition()
-        return true
+        val ok = replaceBeforeCursorOnConnection(
+            deleteBefore = deleteBefore,
+            text = text,
+            beginBatchEdit = { ic.beginBatchEdit() },
+            finishComposingText = { ic.finishComposingText() },
+            deleteSurroundingText = { before, after -> ic.deleteSurroundingText(before, after) },
+            commitText = { value, pos -> ic.commitText(value, pos) },
+            endBatchEdit = { ic.endBatchEdit() },
+        )
+        if (ok) updateLastCommitPosition()
+        return ok
     }
 
     /**
@@ -556,11 +573,25 @@ class EditorInstance(context: Context) : AbstractEditorInstance(context) {
      * [activeContent] is no answer for a caller that has just written through [replaceTextBeforeCursor]:
      * that write leaves the content to catch up on the next selection update, and until then it still
      * reads as before. The editor answers in order, after every edit sent ahead of the question. It is
-     * also not limited to the 256 characters the content keeps.
+     * also not limited to the 256 characters the content keeps. A raw editor has no text of its own: empty.
      */
     fun textBeforeCursorFromEditor(n: Int): String? {
-        if (n < 1 || activeInfo.isRawInputEditor) return null
-        return currentInputConnection()?.getTextBeforeCursor(n, 0)?.toString()
+        val ic = currentInputConnection() ?: return null
+        if (n < 1) return null
+        return if (activeInfo.isRawInputEditor) "" else ic.getTextBeforeCursor(n, 0)?.toString()
+    }
+
+    /** Whether the active field shows what is written into it, see [showsItsText]. True without a connection. */
+    fun activeFieldShowsItsText(): Boolean {
+        val ic = currentInputConnection() ?: return true
+        return showsItsText(
+            isRaw = activeInfo.isRawInputEditor,
+            { ic.getTextBeforeCursor(1, 0) },
+            { ic.getTextAfterCursor(1, 0) },
+            { ic.getSelectedText(0) },
+            // Not its text but the answer itself: an empty field gives one, a terminal gives none.
+            { if (ic.getExtractedText(ExtractedTextRequest(), 0) != null) "field" else null },
+        )
     }
 
     /**
@@ -1002,6 +1033,40 @@ class EditorInstance(context: Context) : AbstractEditorInstance(context) {
         }
     }
 
+    /**
+     * Inserts a literal line break (`\n`) without sending [KeyEvent.KEYCODE_ENTER], even in raw input
+     * editors. Used by the Enter popup's line-break action while `enterSendsKeyPress` is enabled so
+     * choosing a line break in a terminal never submits the command line.
+     */
+    fun performEnterLineBreak(): Boolean {
+        dropPendingMaterializedSpace()
+        autoSpace.setInactive()
+        phantomSpace.setInactive()
+        return commitText("\n")
+    }
+
+    /**
+     * Sends Enter as a key press, whatever the field — the variant offered on a long press of Enter.
+     *
+     * [performEnter] types a line break into every field that is not raw input, and a terminal tells the
+     * two apart: the key press reaches it as a carriage return and runs the line, while the typed "\n"
+     * arrives as a line feed (Ctrl+J), which many command-line programs take for "new line, don't send
+     * yet" — "like Shift+Enter on my desktop", as a user put it (e-mail, 2026-10-20). Termux escapes this
+     * by asking for raw input (TYPE_NULL), and where it does not, by turning "\n" into "\r" itself
+     * (termux-app TerminalView, read 2026-10-20); terminals that do neither had no way to submit a line
+     * from this keyboard.
+     *
+     * @return True on success, false if an error occurred or the input connection is invalid.
+     */
+    fun performEnterKeyPress(): Boolean {
+        dropPendingMaterializedSpace()
+        autoSpace.setInactive()
+        phantomSpace.setInactive()
+        // A word still being composed is the app's text before the key arrives, as with a typed Enter.
+        currentInputConnection()?.finishComposingText()
+        return sendDownUpKeyEvent(KeyEvent.KEYCODE_ENTER)
+    }
+
     fun tryPerformEnterCommitRaw(): Boolean {
         return if (subtypeManager.activeSubtype.primaryLocale.language.startsWith("zh") && activeContent.composing.length > 0) {
             finalizeComposingText(activeContent.composingText)
@@ -1213,4 +1278,34 @@ class EditorInstance(context: Context) : AbstractEditorInstance(context) {
             state.set(0)
         }
     }
+}
+
+/**
+ * Executes an atomic delete-then-commit replacement on an InputConnection, propagating real mutation
+ * outcomes: if [deleteSurroundingText] is refused, [commitText] is skipped (preventing duplicate text),
+ * [endBatchEdit] always runs in `finally`, and the true Boolean success is returned to the caller.
+ */
+internal fun replaceBeforeCursorOnConnection(
+    deleteBefore: Int,
+    text: String,
+    beginBatchEdit: () -> Boolean,
+    finishComposingText: () -> Boolean,
+    deleteSurroundingText: (Int, Int) -> Boolean,
+    commitText: (CharSequence, Int) -> Boolean,
+    endBatchEdit: () -> Boolean,
+): Boolean {
+    beginBatchEdit()
+    var ok = true
+    try {
+        finishComposingText()
+        if (deleteBefore > 0) {
+            ok = deleteSurroundingText(deleteBefore, 0)
+        }
+        if (ok && text.isNotEmpty()) {
+            ok = commitText(text, 1)
+        }
+    } finally {
+        endBatchEdit()
+    }
+    return ok
 }

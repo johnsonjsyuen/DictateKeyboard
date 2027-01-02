@@ -145,9 +145,30 @@ class DictateAccessibilityService : AccessibilityService() {
         dropLeftoverForeground()
         createNotificationChannel()
         registerScreenReceiver()
+        registerClipboardListener()
         refreshScreenState()
         bubble = DictateBubbleController(this).also { it.start() }
         updateEditableFocus()
+    }
+
+    private val primaryClipChangedListener = ClipboardManager.OnPrimaryClipChangedListener {
+        val clipboard = getSystemService(ClipboardManager::class.java) ?: return@OnPrimaryClipChangedListener
+        val observed = observedClipToken(clipboard) ?: 0L
+        clipboardOwnership.onClipboardChanged(observed)
+    }
+
+    private fun registerClipboardListener() {
+        runCatching {
+            getSystemService(ClipboardManager::class.java)
+                ?.addPrimaryClipChangedListener(primaryClipChangedListener)
+        }
+    }
+
+    private fun unregisterClipboardListener() {
+        runCatching {
+            getSystemService(ClipboardManager::class.java)
+                ?.removePrimaryClipChangedListener(primaryClipChangedListener)
+        }
     }
 
     /**
@@ -573,21 +594,51 @@ class DictateAccessibilityService : AccessibilityService() {
             //    dictations so secrets never touch the system clipboard.
             val pasteWriteAt = SystemClock.uptimeMillis()
             observeTargetSensitivity(target)
+            val nodeIsPassword = target != null && runCatching { target.isPassword }.getOrDefault(false)
             if (target != null &&
                 DictateController.shouldAllowOverlayClipboardPaste(
                     capturedSensitive = !allowClipboardFallback || DictateController.isOverlayFieldSensitive(),
-                    nodeIsPassword = target.isPassword,
-                ) &&
-                pasteIntoFocused(target, text)
+                    nodeIsPassword = nodeIsPassword,
+                )
             ) {
-                if (!verify ||
-                    landedInField(target, beforeText, null, text.length, pasteWriteAt, commitDeadline)
-                ) {
-                    logCommit("paste", content?.source ?: "unknown", text.length)
-                    clearOwnClipboardAfterPaste(text)
-                    return true
+                val (pasted, pasteToken) = pasteIntoFocused(target, text)
+                try {
+                    val landed = pasted && (
+                        !verify ||
+                            landedInField(target, beforeText, null, text.length, pasteWriteAt, commitDeadline)
+                        )
+                    observeTargetSensitivity(target)
+                    val sensitiveNow = !allowClipboardFallback ||
+                        DictateController.isOverlayFieldSensitive() ||
+                        runCatching { target.isPassword }.getOrDefault(false)
+                    if (landed) {
+                        logCommit("paste", content?.source ?: "unknown", text.length)
+                        if (sensitiveNow) {
+                            clearOwnedClipboardForToken(this, pasteToken, text)
+                        } else {
+                            clearOwnClipboardAfterPaste(
+                                token = pasteToken,
+                                text = text,
+                                allowKeepClipboard = allowClipboardFallback && !DictateController.isOverlayFieldSensitive(),
+                            )
+                        }
+                        return true
+                    }
+                    if (shouldClearOwnedClipboardAfterPaste(
+                            pasteLanded = false,
+                            allowClipboardFallback = allowClipboardFallback,
+                            overlaySensitive = sensitiveNow,
+                            alwaysCopyEnabled = prefs.dictate.floatingButtonCopyToClipboard.get(),
+                        )
+                    ) {
+                        clearOwnedClipboardForToken(this, pasteToken, text)
+                    }
+                    if (pasted) {
+                        flogDebug { "paste accepted but changed nothing len=${text.length}" }
+                    }
+                } finally {
+                    clipboardOwnership.endActivePaste(pasteToken)
                 }
-                flogDebug { "paste accepted but changed nothing len=${text.length}" }
             }
             // 4. Last resort: rebuild around what the node merely claims. Only reached when the field
             //    refuses everything else, and there a possible prepend still beats no insert at all.
@@ -596,11 +647,17 @@ class DictateAccessibilityService : AccessibilityService() {
                 if (!verify ||
                     landedInField(target, beforeText, null, text.length, lastResortWriteAt, commitDeadline)
                 ) {
+                    if (!allowClipboardFallback || DictateController.isOverlayFieldSensitive()) {
+                        clearActivePasteClipboardIfOwned(this)
+                    }
                     logCommit("setText", "unproven", text.length)
                     return true
                 }
             }
             if (attempt < COMMIT_ATTEMPTS - 1) SystemClock.sleep(COMMIT_RETRY_DELAY_MS)
+        }
+        if (!allowClipboardFallback || DictateController.isOverlayFieldSensitive()) {
+            clearActivePasteClipboardIfOwned(this)
         }
         flogDebug { "commit FAILED after $COMMIT_ATTEMPTS attempts len=${text.length}" }
         logCommit("none", lastSource, text.length)
@@ -770,6 +827,7 @@ class DictateAccessibilityService : AccessibilityService() {
     private fun observeTargetSensitivity(node: AccessibilityNodeInfo?) {
         if (node?.isPassword == true) {
             DictateController.noteOverlayFieldSensitive(true)
+            clearActivePasteClipboardIfOwned(this)
         }
     }
 
@@ -863,6 +921,35 @@ class DictateAccessibilityService : AccessibilityService() {
             val caret = minOf(node.textSelectionStart, node.textSelectionEnd)
             if (caret < 0 || caret > text.length) return null
             text.substring(0, caret).takeLast(length)
+        }.getOrNull()
+    }
+
+    /** Behind the selection, through the input connection when it is usable — see [readBeforeSelection]. */
+    private fun readAfterSelection(length: Int): String? {
+        if (!inputConnectionUsable()) return null
+        val connection = inputMethod?.currentInputConnection ?: return null
+        return runCatching {
+            val window = connection.getSurroundingText(0, length, 0) ?: return null
+            val text = window.text ?: return null
+            text.subSequence(window.selectionEnd.coerceIn(0, text.length), text.length).toString()
+        }.getOrNull()
+    }
+
+    /**
+     * Up to [length] characters behind the cursor of the field a dictation would go into, or null when they
+     * cannot be told — what a dictation into the middle of a sentence ends against (#476). The same
+     * precedence and the same caution as [textBeforeCursorOfFocused].
+     */
+    private fun textAfterCursorOfFocused(length: Int): String? {
+        readAfterSelection(length)?.let { return it }
+        val node = dictationTarget() ?: return null
+        return runCatching {
+            if (!node.refresh()) return null
+            val text = node.editableText()
+            if (text.isEmpty()) return ""
+            val caret = maxOf(node.textSelectionStart, node.textSelectionEnd)
+            if (caret < 0 || caret > text.length) return null
+            text.substring(caret).take(length)
         }.getOrNull()
     }
 
@@ -1031,21 +1118,23 @@ class DictateAccessibilityService : AccessibilityService() {
      * The action is attempted rather than looked up in `actionList` first: `performAction` reports a
      * refusal by itself, and a field that takes a paste without advertising it is one we used to lose.
      */
-    private fun pasteIntoFocused(node: AccessibilityNodeInfo, text: String): Boolean {
-        val clipboard = getSystemService(ClipboardManager::class.java) ?: return false
-        if (lastClipText != text) {
-            val clip = ClipData.newPlainText("dictate", text)
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-                clip.description.extras = PersistableBundle().apply {
-                    putBoolean(ClipDescription.EXTRA_IS_SENSITIVE, true)
-                }
-            }
-            if (runCatching { clipboard.setPrimaryClip(clip) }.isFailure) return false
-            lastClipText = text
+    private fun pasteIntoFocused(node: AccessibilityNodeInfo, text: String): Pair<Boolean, Long> {
+        val clipboard = getSystemService(ClipboardManager::class.java) ?: return false to 0L
+        val existingToken = clipboardOwnership.attachActivePasteIfOwned(
+            text = text,
+            observedClipToken = observedClipToken(clipboard),
+        )
+        val pasteToken = if (existingToken != 0L) {
+            existingToken
+        } else {
+            val writtenToken = writeOwnedClipboard(this, text, markSensitive = true, forActivePaste = true)
+            if (writtenToken == 0L) return false to 0L
+            writtenToken
         }
-        return runCatching {
+        val pasted = runCatching {
             node.performAction(AccessibilityNodeInfo.ACTION_PASTE)
         }.getOrDefault(false)
+        return pasted to pasteToken
     }
 
     /**
@@ -1058,25 +1147,23 @@ class DictateAccessibilityService : AccessibilityService() {
      *
      * Skipped when the user asked for every dictation to be copied (#214) — there it belongs there.
      */
-    private fun clearOwnClipboardAfterPaste(text: String) {
-        if (lastClipText != text) {
+    private fun clearOwnClipboardAfterPaste(token: Long, text: String, allowKeepClipboard: Boolean = true) {
+        if (token == 0L || !clipboardOwnership.isOwned(token, text)) {
             flogDebug { "clipboard: not ours to clear" }
             return
         }
-        if (prefs.dictate.floatingButtonCopyToClipboard.get()) {
+        if (!shouldClearOwnedClipboardAfterPaste(
+                pasteLanded = true,
+                allowClipboardFallback = allowKeepClipboard,
+                overlaySensitive = DictateController.isOverlayFieldSensitive(),
+                alwaysCopyEnabled = prefs.dictate.floatingButtonCopyToClipboard.get(),
+            )
+        ) {
             flogDebug { "clipboard: kept, the always-copy setting wants it there" }
             return
         }
-        val clipboard = getSystemService(ClipboardManager::class.java) ?: return
         mainHandler.postDelayed({
-            val cleared = runCatching {
-                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
-                    clipboard.clearPrimaryClip()
-                } else {
-                    clipboard.setPrimaryClip(ClipData.newPlainText("", ""))
-                }
-                lastClipText = null
-            }.isSuccess
+            val cleared = clearOwnedClipboardForToken(this, token, text)
             // Says whether the call went through, not whether the phone forgot: an OEM clipboard
             // history is a second store, and no app can delete another app's entries from it.
             flogDebug { "clipboard: clear attempted, ok=$cleared" }
@@ -1330,6 +1417,8 @@ class DictateAccessibilityService : AccessibilityService() {
             // window closing no longer does (#293). Before the bubble and the microphone foreground go,
             // so the recorder closes cleanly and the audio is kept rather than lost.
             DictateController.stashRecordingOnOverlayGone(applicationContext)
+            unregisterClipboardListener()
+            clipboardOwnership.revokeAll()
             unregisterScreenReceiver()
             _editableFocused.value = false
             _dictateKeyboardActive.value = false
@@ -1490,13 +1579,49 @@ class DictateAccessibilityService : AccessibilityService() {
             return index.takeIf { it > 0 }
         }
 
+        private const val EXTRA_DICTATE_CLIP_TOKEN = "dev.patrickgold.florisboard.dictate.CLIP_TOKEN"
+
+        /** Per-write ownership tracker so Dictate only ever clears clipboard entries it still owns. */
+        internal val clipboardOwnership = OverlayClipboardOwnership()
+
+        internal fun observedClipToken(clipboard: ClipboardManager): Long? =
+            runCatching {
+                clipboard.primaryClipDescription?.let { desc ->
+                    desc.extras?.getLong(EXTRA_DICTATE_CLIP_TOKEN, 0L) ?: 0L
+                }
+            }.getOrNull()
+
         /**
-         * The text we ourselves last put on the clipboard, so a second identical write — and the second
-         * system clipboard notice it would raise — can be skipped. Best-effort by design: a background
-         * app may not read the clipboard back (Android 10+), so remembering is the only way to know.
+         * Writes [text] to the system clipboard tagged with a unique per-write ownership token.
+         * Returns the new token (or the existing token if the identical clip is already owned), or
+         * `0L` if writing failed.
          */
-        @Volatile
-        internal var lastClipText: String? = null
+        internal fun writeOwnedClipboard(
+            context: Context,
+            text: String,
+            markSensitive: Boolean = false,
+            forActivePaste: Boolean = false,
+        ): Long {
+            val clipboard = context.getSystemService(ClipboardManager::class.java) ?: return 0L
+            val observed = observedClipToken(clipboard)
+            val existing = clipboardOwnership.existingOwnedTokenFor(text, observed)
+            if (existing != 0L) {
+                if (forActivePaste) clipboardOwnership.attachActivePasteIfOwned(text, observed)
+                return existing
+            }
+            val token = clipboardOwnership.allocateToken()
+            val clip = ClipData.newPlainText("Dictate", text)
+            clip.description.extras = PersistableBundle().apply {
+                putLong(EXTRA_DICTATE_CLIP_TOKEN, token)
+                if (markSensitive && Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                    putBoolean(ClipDescription.EXTRA_IS_SENSITIVE, true)
+                }
+            }
+            val ok = runCatching { clipboard.setPrimaryClip(clip) }.isSuccess
+            if (!ok) return 0L
+            clipboardOwnership.commitOwnedWrite(token, text, forActivePaste)
+            return token
+        }
 
         /**
          * Whether a write is judged to have reached the field, given the text before the cursor as it was
@@ -1644,6 +1769,9 @@ class DictateAccessibilityService : AccessibilityService() {
         /** Text in front of the focused field's cursor; null when it cannot be read or there is no service. */
         fun textBeforeCursor(length: Int): String? = instance?.textBeforeCursorOfFocused(length)
 
+        /** Up to [length] characters behind the focused field's cursor; null when unknown (#476). */
+        fun textAfterCursor(length: Int): String? = instance?.textAfterCursorOfFocused(length)
+
         /** Presses Enter / the editor action on the focused field; false when unavailable. */
         fun performEnter(): Boolean = instance?.performEnterOnFocused() ?: false
 
@@ -1662,7 +1790,159 @@ class DictateAccessibilityService : AccessibilityService() {
 
         /** Remove the live preview entirely (recording cancelled). */
         fun clearPreview() { instance?.clearPreviewOnFocused() }
+
+        /**
+         * Immediately clears the system clipboard ONLY if the specific per-insertion [token] still owns
+         * the live system clip (verified against both [clipboardOwnership] and `primaryClipDescription`),
+         * so unrelated user clipboard content can never be erased.
+         */
+        internal fun clearOwnedClipboardForToken(context: Context, token: Long, text: String): Boolean {
+            if (token == 0L || text.isEmpty()) return false
+            val clipboard = context.getSystemService(ClipboardManager::class.java) ?: return false
+            val observed = observedClipToken(clipboard)
+            if (!clipboardOwnership.canClear(token, text, observed)) return false
+            val cleared = runCatching {
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+                    clipboard.clearPrimaryClip()
+                } else {
+                    clipboard.setPrimaryClip(ClipData.newPlainText("", ""))
+                }
+            }.isSuccess
+            if (cleared) clipboardOwnership.markCleared(token)
+            return cleared
+        }
+
+        /**
+         * Clears the currently active in-flight paste fallback clip (if any) when sensitivity latches
+         * during paste verification. Never clears an unrelated earlier dictation or user clip.
+         */
+        internal fun clearActivePasteClipboardIfOwned(context: Context): Boolean {
+            val (token, text) = clipboardOwnership.activePasteSnapshot() ?: return false
+            return clearOwnedClipboardForToken(context, token, text)
+        }
+
+        /**
+         * Clears an owned clip matching [text] ONLY if the live system clipboard still carries our
+         * matching ownership token (never erasing unrelated user clipboard content).
+         */
+        internal fun clearOwnedClipboardIfMatching(context: Context, text: String): Boolean {
+            if (text.isEmpty()) return false
+            val clipboard = context.getSystemService(ClipboardManager::class.java) ?: return false
+            val observed = observedClipToken(clipboard)
+            val token = clipboardOwnership.existingOwnedTokenFor(text, observed)
+            if (token == 0L) return false
+            return clearOwnedClipboardForToken(context, token, text)
+        }
     }
+}
+
+/**
+ * Tracks per-write clipboard ownership so Dictate only ever clears clips that it wrote and that
+ * have not been replaced by unrelated user copies.
+ */
+internal class OverlayClipboardOwnership {
+    private var nextToken: Long = 0L
+    @Volatile
+    private var ownedToken: Long = 0L
+    @Volatile
+    private var ownedText: String? = null
+    @Volatile
+    private var activePasteToken: Long = 0L
+
+    @Synchronized
+    fun allocateToken(): Long = ++nextToken
+
+    @Synchronized
+    fun commitOwnedWrite(token: Long, text: String, forActivePaste: Boolean) {
+        ownedToken = token
+        ownedText = text
+        if (forActivePaste) activePasteToken = token
+    }
+
+    @Synchronized
+    fun existingOwnedTokenFor(text: String, observedClipToken: Long?): Long {
+        val token = ownedToken
+        if (token == 0L || ownedText != text) return 0L
+        if (observedClipToken != token) {
+            if (observedClipToken != null) revokeAll()
+            return 0L
+        }
+        return token
+    }
+
+    @Synchronized
+    fun attachActivePasteIfOwned(text: String, observedClipToken: Long?): Long {
+        val token = existingOwnedTokenFor(text, observedClipToken)
+        if (token != 0L) activePasteToken = token
+        return token
+    }
+
+    @Synchronized
+    fun endActivePaste(token: Long) {
+        if (token != 0L && activePasteToken == token) activePasteToken = 0L
+    }
+
+    @Synchronized
+    fun activePasteSnapshot(): Pair<Long, String>? {
+        val token = activePasteToken
+        val text = ownedText
+        if (token == 0L || token != ownedToken || text.isNullOrEmpty()) return null
+        return token to text
+    }
+
+    @Synchronized
+    fun isOwned(token: Long, text: String): Boolean =
+        token != 0L && token == ownedToken && ownedText == text
+
+    @Synchronized
+    fun onClipboardChanged(observedClipToken: Long) {
+        if (ownedToken != 0L && observedClipToken != ownedToken) {
+            revokeAll()
+        }
+    }
+
+    @Synchronized
+    fun canClear(token: Long, expectedText: String, observedClipToken: Long?): Boolean {
+        if (token == 0L || token != ownedToken || ownedText != expectedText) return false
+        if (observedClipToken != token) {
+            if (observedClipToken != null) revokeAll()
+            return false
+        }
+        return true
+    }
+
+    @Synchronized
+    fun markCleared(token: Long) {
+        if (token == 0L || ownedToken == token) {
+            revokeAll()
+        } else if (activePasteToken == token) {
+            activePasteToken = 0L
+        }
+    }
+
+    @Synchronized
+    internal fun revokeAll() {
+        ownedToken = 0L
+        ownedText = null
+        activePasteToken = 0L
+    }
+}
+
+/**
+ * Decides whether an overlay-owned clipboard entry written for paste fallback must be cleared:
+ * - If sensitivity latched (`overlaySensitive`) or clipboard fallback was disallowed, ALWAYS clear
+ *   — even when paste failed — so sensitive text never lingers on the clipboard.
+ * - For ordinary non-sensitive dictations, keep on paste failure (recovery route) and respect the
+ *   always-copy preference on confirmed paste.
+ */
+internal fun shouldClearOwnedClipboardAfterPaste(
+    pasteLanded: Boolean,
+    allowClipboardFallback: Boolean,
+    overlaySensitive: Boolean,
+    alwaysCopyEnabled: Boolean,
+): Boolean {
+    if (!allowClipboardFallback || overlaySensitive) return true
+    return pasteLanded && !alwaysCopyEnabled
 }
 
 /**

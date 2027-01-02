@@ -23,7 +23,7 @@ import dev.patrickgold.florisboard.dictate.DictationSink
  */
 class RecognitionSink : DictationSink {
 
-    override fun commitText(text: String, verify: Boolean): Boolean {
+    override fun commitText(text: String, verify: Boolean, allowClipboardFallback: Boolean): Boolean {
         RecognitionBridge.appendResult(text)
         return true
     }
@@ -37,18 +37,21 @@ class RecognitionSink : DictationSink {
     // The calling app owns its field and joins our result into it itself.
     override fun textBeforeCursor(length: Int): String? = null
 
+    override fun textAfterCursor(length: Int): String? = null
+
     override fun performEnter(): Boolean = true
 
     override fun deleteLastText(text: String): Boolean = false
 
-    override fun setDictationPreview(newText: String, prevText: String) {
+    override fun setDictationPreview(newText: String, prevText: String): Boolean {
         RecognitionBridge.deliverPartial(newText)
+        return true
     }
 
-    override fun commitDictationFinal(finalText: String, prevText: String): Boolean {
+    override fun commitDictationFinal(finalText: String, prevText: String, allowClipboardFallback: Boolean): Boolean {
         RecognitionBridge.appendResult(finalText)
         return true
     }
 
-    override fun clearDictationPreview(prevText: String) = Unit
+    override fun clearDictationPreview(prevText: String): Boolean = true
 }

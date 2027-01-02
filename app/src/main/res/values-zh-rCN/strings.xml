@@ -146,6 +146,8 @@
     <string name="settings__search__keywords__text_expansion" comment="NOT SHOWN ANYWHERE — extra search terms that lead to the typing-shortcut setting, which lets a short trigger expand into a saved block of text. Translate as the words people in your language would actually type when looking for that feature, separated by spaces. Do not translate word for word; add or drop terms as makes sense.">文本扩展 短语 缩写 快捷短语 宏 自动文本 模板 snippet text expansion</string>
     <string name="settings__search__keywords__selection_metrics" comment="NOT SHOWN ANYWHERE — extra search terms that lead to the setting which shows how many words and characters are selected. Translate as the words people in your language would actually type when looking for it, separated by spaces. Do not translate word for word.">字数 词数 统计 字符数</string>
     <string name="settings__search__keywords__trim_on_copy" comment="NOT SHOWN ANYWHERE — extra search terms that lead to the setting which removes spaces and line breaks at the ends of copied text. Translate as the words people in your language would actually type when looking for it, separated by spaces. Do not translate word for word.">去除空格 空白 修剪 复制 剪切</string>
+    <string name="settings__search__keywords__seam_case" comment="NOT SHOWN ANYWHERE — extra search terms that lead to the setting which writes a dictation's first letter small inside a sentence and as a capital after its end. Translate as the words people in your language would actually type when looking for it, separated by spaces. Do not translate word for word.">大写 小写 大小写 首字母</string>
+    <string name="settings__search__keywords__final_full_stop" comment="NOT SHOWN ANYWHERE — extra search terms that lead to the setting which leaves the full stop off a dictation of one sentence. Translate as the words people in your language would actually type when looking for it, separated by spaces. Do not translate word for word.">句号 句点 标点 句末 不加句号</string>
     <string name="settings__search__keywords__clear_cache">缓存 存储 空间 临时文件 释放 删除 清理</string>
     <string name="settings__search__keywords__momentary_layer">长按 滑动 符号 层 临时 瞬时 标点 123 iphone</string>
     <string name="settings__search__keywords__emoji_row">表情 emoji 行 栏 最近 使用 键盘 上方 快捷</string>
@@ -495,6 +497,9 @@
     <string name="pref__keyboard__long_press_delay__label" comment="Preference title">长按延迟</string>
     <string name="pref__keyboard__space_bar_switches_to_characters__label" comment="Preference title">空格键返回字母</string>
     <string name="pref__keyboard__space_bar_switches_to_characters__summary" comment="Preference summary">在符号或数字布局中，空格键返回字母键盘。</string>
+    <string name="pref__keyboard__enter_sends_key_press__label">回车键作为按键发送</string>
+    <string name="pref__keyboard__enter_sends_key_press__summary">适用于终端：回车键执行当前行。长按可换行。</string>
+    <string name="settings__search__keywords__enter_key_press">终端 Termius Termux SSH 命令行 控制台 回车键 Enter Return 执行 发送</string>
     <string name="pref__keyboard__incognito_indicator__label" comment="Preference title">无痕模式指示器</string>
     <!-- Smartbar strings -->
     <string name="settings__smartbar__title" comment="Title of Smartbar screen">智能栏</string>
@@ -1485,6 +1490,10 @@
     <string name="dictate__paragraph_split_title">分段</string>
     <string name="dictate__paragraph_split_off">关闭</string>
     <string name="dictate__paragraph_split_value">{n} 个词后</string>
+    <string name="dictate__drop_final_full_stop_title">省略句末句号</string>
+    <string name="dictate__seam_case_title">根据句子调整首字母大小写</string>
+    <string name="dictate__seam_case_summary">句中小写，句子结束后大写</string>
+    <string name="dictate__drop_final_full_stop_summary">仅在听写只有一句话时生效；多句话会保留所有标点</string>
     <string name="dictate__realtime_title">实时转录</string>
     <string name="dictate__realtime_summary">在您说话时即时转写，而不是停止后才开始，适用于支持此功能的提供商</string>
     <string name="dictate__realtime_mode_off">关闭</string>

@@ -213,7 +213,14 @@ class KeyboardManager(context: Context) : InputKeyEventReceiver {
      */
     val fieldSelection = MutableStateFlow<IntRange?>(null)
     val translateBar by lazy {
-        TranslateBarController(appContext, translateQuery, fieldCursor, translateFocused, fieldSelection)
+        TranslateBarController(
+            appContext,
+            translateQuery,
+            fieldCursor,
+            translateFocused,
+            fieldSelection,
+            onFocusTransition = { onInternalFieldTransition() },
+        )
     }
 
     /** Whether keystrokes currently belong to the translate bar. */
@@ -270,8 +277,23 @@ class KeyboardManager(context: Context) : InputKeyEventReceiver {
         reevaluateInputShiftState()
     }
 
+    /**
+     * Monotonic generation incremented on every internal keyboard field open, close, or focus change
+     * so reopening the same internal field (e.g. emoji search) without changing the underlying app
+     * editor still receives a distinct field identity token and invalidates prior preview/punctuation state.
+     */
+    private val internalFieldSession = InternalFieldSessionTracker()
+
+    fun activeInternalFieldGeneration(): Long = internalFieldSession.generation()
+
+    private fun onInternalFieldTransition() {
+        internalFieldSession.nextGeneration()
+        dev.patrickgold.florisboard.dictate.DictateController.onImeFieldChanged()
+    }
+
     /** A field opening with nothing typed yet: empty, the cursor at its start, the shift of a new field. */
     private fun startField(query: MutableStateFlow<String?>) {
+        onInternalFieldTransition()
         fieldSelection.value = null
         fieldCursor.value = 0
         fieldAutoCorrection = null
@@ -1282,7 +1304,16 @@ class KeyboardManager(context: Context) : InputKeyEventReceiver {
         if (editorInstance.tryPerformEnterCommitRaw()) {
             return
         }
+        // "Enter as a key press" (a second terminal user, e-mail 2026-12-15): where Enter would type a line
+        // break, it presses the key instead, as the long-press ↵ does. A field's own action (send, search, go)
+        // is untouched, and Shift held still types the line break. No snippet expands, for the reason the
+        // long-press variant gives: this Enter runs the line, and would run an expansion unread.
+        val asKeyPress = prefs.keyboard.enterSendsKeyPress.get() && !isShiftPressed
         if (info.imeOptions.flagNoEnterAction || info.inputAttributes.flagTextMultiLine && isShiftPressed) {
+            if (asKeyPress) {
+                editorInstance.performEnterKeyPress()
+                return
+            }
             if (expandSnippet("\n")) return
             editorInstance.performEnter()
         } else {
@@ -1298,11 +1329,40 @@ class KeyboardManager(context: Context) : InputKeyEventReceiver {
                     editorInstance.performEnterAction(action)
                 }
                 else -> {
+                    if (asKeyPress) {
+                        editorInstance.performEnterKeyPress()
+                        return
+                    }
                     if (expandSnippet("\n")) return
                     editorInstance.performEnter()
                 }
             }
         }
+    }
+
+    /**
+     * The long-press entry of Enter while "Enter as a key press" is on: the line break that a plain Enter no
+     * longer types. Commits a literal `\n` via [EditorInstance.performEnterLineBreak] so raw terminals never
+     * receive [KeyEvent.KEYCODE_ENTER] (which would submit the command) when the user explicitly chooses a
+     * line break, and skips snippet expansion in raw editors.
+     */
+    private fun handleEnterLineBreak() {
+        if (pendingSnippetTrigger() == null) offerFinishedWordForLearning()
+        TouchTrace.reset() // word boundary (issue #242)
+        if (editorInstance.tryPerformEnterCommitRaw()) return
+        if (shouldExpandSnippetOnLineBreak(editorInstance.activeInfo.isRawInputEditor) && expandSnippet("\n")) return
+        editorInstance.performEnterLineBreak()
+    }
+
+    /**
+     * Handles a [KeyCode.ENTER_KEY_PRESS] event: Enter as a key press, never as a typed line break or the
+     * field's IME action (see [EditorInstance.performEnterKeyPress]). The word before it is offered for
+     * learning as [handleEnter] does; no snippet expands, since this Enter is meant to run the line.
+     */
+    private fun handleEnterKeyPress() {
+        if (pendingSnippetTrigger() == null) offerFinishedWordForLearning()
+        TouchTrace.reset() // word boundary (issue #242)
+        editorInstance.performEnterKeyPress()
     }
 
     /**
@@ -1663,6 +1723,7 @@ class KeyboardManager(context: Context) : InputKeyEventReceiver {
         closeClipboardSearch(returnToPanel = false)
         activeState.imeUiMode = ImeUiMode.TEXT
         translateBar.open()
+        onInternalFieldTransition()
         reevaluateInputShiftState()
     }
 
@@ -1670,6 +1731,7 @@ class KeyboardManager(context: Context) : InputKeyEventReceiver {
     fun closeTranslate(finish: Boolean = true) {
         if (translateQuery.value == null) return
         translateBar.close(finish)
+        onInternalFieldTransition()
         reevaluateInputShiftState()
     }
 
@@ -1710,7 +1772,8 @@ class KeyboardManager(context: Context) : InputKeyEventReceiver {
         }
         when (data.code) {
             KeyCode.SPACE -> if (!translating || !autoCorrectTranslateWord()) setFieldText(field, current.insert(" "))
-            KeyCode.ENTER -> {
+            // The key-press variant is for the app's field; in one of ours it is simply Enter.
+            KeyCode.ENTER, KeyCode.ENTER_KEY_PRESS -> {
                 when {
                     field == InternalField.TRANSLATE && translateKeepsLineBreaks() -> {
                         setFieldText(field, current.insert("\n"))
@@ -1923,6 +1986,7 @@ class KeyboardManager(context: Context) : InputKeyEventReceiver {
     fun closeEmojiSearch(returnToMedia: Boolean = true) {
         if (emojiSearchQuery.value == null) return
         emojiSearchQuery.value = null
+        onInternalFieldTransition()
         if (returnToMedia) activeState.imeUiMode = ImeUiMode.MEDIA
     }
 
@@ -1965,6 +2029,7 @@ class KeyboardManager(context: Context) : InputKeyEventReceiver {
     fun closeClipboardSearch(returnToPanel: Boolean = true) {
         if (clipboardSearchQuery.value == null) return
         clipboardSearchQuery.value = null
+        onInternalFieldTransition()
         if (returnToPanel) activeState.imeUiMode = ImeUiMode.CLIPBOARD
     }
 
@@ -1983,6 +2048,7 @@ class KeyboardManager(context: Context) : InputKeyEventReceiver {
     fun closeStickerSearch(returnToPanel: Boolean = true) {
         if (stickerSearchQuery.value == null) return
         stickerSearchQuery.value = null
+        onInternalFieldTransition()
         if (returnToPanel) activeState.imeUiMode = ImeUiMode.STICKER
     }
 
@@ -1999,7 +2065,10 @@ class KeyboardManager(context: Context) : InputKeyEventReceiver {
      */
     fun submitGifSearch(query: String) {
         val q = query.trim()
-        gifSearchQuery.value = null
+        if (gifSearchQuery.value != null) {
+            gifSearchQuery.value = null
+            onInternalFieldTransition()
+        }
         gifSearchSubmit.value = q.ifBlank { null }
         activeState.imeUiMode = ImeUiMode.GIF
     }
@@ -2011,6 +2080,7 @@ class KeyboardManager(context: Context) : InputKeyEventReceiver {
     fun closeGifSearch(returnToPanel: Boolean = true) {
         if (gifSearchQuery.value == null) return
         gifSearchQuery.value = null
+        onInternalFieldTransition()
         if (returnToPanel) activeState.imeUiMode = ImeUiMode.GIF
     }
 
@@ -2090,6 +2160,10 @@ class KeyboardManager(context: Context) : InputKeyEventReceiver {
             KeyCode.DELETE -> handleBackwardDelete(OperationUnit.CHARACTERS)
             KeyCode.DELETE_WORD -> handleBackwardDelete(OperationUnit.WORDS)
             KeyCode.ENTER -> handleEnter()
+            KeyCode.ENTER_KEY_PRESS -> when (resolveEnterPopupAction(prefs.keyboard.enterSendsKeyPress.get())) {
+                EnterPopupAction.LITERAL_LINE_BREAK -> handleEnterLineBreak()
+                EnterPopupAction.KEY_PRESS -> handleEnterKeyPress()
+            }
             KeyCode.FORWARD_DELETE -> handleForwardDelete(OperationUnit.CHARACTERS)
             KeyCode.FORWARD_DELETE_WORD -> handleForwardDelete(OperationUnit.WORDS)
             KeyCode.IME_SHOW_UI -> FlorisImeService.showUi()
@@ -2458,6 +2532,8 @@ class KeyboardManager(context: Context) : InputKeyEventReceiver {
             return prefs.localization.displayLanguageNamesIn.get()
         }
 
+        override fun enterSendsKeyPress(): Boolean = prefs.keyboard.enterSendsKeyPress.get()
+
         override fun evaluateEnabled(data: KeyData): Boolean {
             return when (data.code) {
                 KeyCode.CLIPBOARD_COPY,
@@ -2568,4 +2644,32 @@ class KeyboardManager(context: Context) : InputKeyEventReceiver {
             )
         }
     }
+}
+
+internal enum class EnterPopupAction {
+    /** Sends [android.view.KeyEvent.KEYCODE_ENTER]. */
+    KEY_PRESS,
+    /** Commits a literal `\n` without sending [android.view.KeyEvent.KEYCODE_ENTER]. */
+    LITERAL_LINE_BREAK,
+}
+
+internal fun resolveEnterPopupAction(enterSendsKeyPress: Boolean): EnterPopupAction =
+    if (enterSendsKeyPress) EnterPopupAction.LITERAL_LINE_BREAK else EnterPopupAction.KEY_PRESS
+
+internal fun shouldExpandSnippetOnLineBreak(isRawInputEditor: Boolean): Boolean = !isRawInputEditor
+
+/**
+ * Tracks a monotonic generation for internal keyboard fields (translate bar, emoji/GIF/sticker/clipboard
+ * search) so closing and reopening the same field without changing the host app editor still produces a
+ * distinct field identity token.
+ */
+internal class InternalFieldSessionTracker {
+    private val gen = java.util.concurrent.atomic.AtomicLong(0L)
+
+    fun generation(): Long = gen.get()
+
+    fun nextGeneration(): Long = gen.incrementAndGet()
+
+    fun formatToken(imeFieldGen: Long, field: KeyboardManager.InternalField): String =
+        "ime-internal:$imeFieldGen:${gen.get()}:${field.name}"
 }

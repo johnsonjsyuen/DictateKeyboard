@@ -20,11 +20,11 @@ import dev.patrickgold.florisboard.dictate.DictationSink
  * service is not running or no editable field is focused.
  */
 class AccessibilitySink : DictationSink {
-    override fun commitText(text: String, verify: Boolean): Boolean =
+    override fun commitText(text: String, verify: Boolean, allowClipboardFallback: Boolean): Boolean =
         DictateAccessibilityService.injectText(
             text = text,
             verify = verify,
-            allowClipboardFallback = !DictateController.isOverlayFieldSensitive(),
+            allowClipboardFallback = allowClipboardFallback && !DictateController.isOverlayFieldSensitive(),
         )
 
     override fun selectedText(): String = DictateAccessibilityService.selectedText()
@@ -37,6 +37,8 @@ class AccessibilitySink : DictationSink {
 
     override fun textBeforeCursor(length: Int): String? = DictateAccessibilityService.textBeforeCursor(length)
 
+    override fun textAfterCursor(length: Int): String? = DictateAccessibilityService.textAfterCursor(length)
+
     override fun performEnter(): Boolean = DictateAccessibilityService.performEnter()
 
     override fun deleteLastText(text: String): Boolean =
@@ -45,17 +47,19 @@ class AccessibilitySink : DictationSink {
     // Real-time overlay preview (#128): the service tracks what it injected and applies a throttled minimal
     // diff (so live streaming into another app doesn't flood the accessibility channel). It keeps its own
     // shown-text state, so the sink's prevText is unused here.
-    override fun setDictationPreview(newText: String, prevText: String) {
+    override fun setDictationPreview(newText: String, prevText: String): Boolean {
         DictateAccessibilityService.setPreview(newText)
+        return true
     }
 
-    override fun commitDictationFinal(finalText: String, prevText: String): Boolean =
+    override fun commitDictationFinal(finalText: String, prevText: String, allowClipboardFallback: Boolean): Boolean =
         DictateAccessibilityService.commitPreviewFinal(
             finalText = finalText,
-            allowClipboardFallback = !DictateController.isOverlayFieldSensitive(),
+            allowClipboardFallback = allowClipboardFallback && !DictateController.isOverlayFieldSensitive(),
         )
 
-    override fun clearDictationPreview(prevText: String) {
+    override fun clearDictationPreview(prevText: String): Boolean {
         DictateAccessibilityService.clearPreview()
+        return true
     }
 }

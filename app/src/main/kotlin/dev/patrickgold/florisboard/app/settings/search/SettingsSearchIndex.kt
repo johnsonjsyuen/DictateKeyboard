@@ -220,6 +220,13 @@ object SettingsSearchIndex {
         SettingsSearchEntry(R.string.dictate__instant_output_title, R.string.dictate__output_group, Routes.Settings.DictateOutput, parentRes = R.string.dictate__title, anchor = "dictate__instant_output_title"),
         SettingsSearchEntry(R.string.dictate__output_speed_title, R.string.dictate__output_group, Routes.Settings.DictateOutput, parentRes = R.string.dictate__title, anchor = "dictate__output_speed_title"),
         SettingsSearchEntry(R.string.dictate__paragraph_split_title, R.string.dictate__output_group, Routes.Settings.DictateOutput, parentRes = R.string.dictate__title, anchor = "dictate__paragraph_split_title"),
+        // Hand-added (issue #468): a rerun of the generator no longer compiles. "Period" is what half the
+        // English speakers call the mark the title names.
+        SettingsSearchEntry(R.string.dictate__drop_final_full_stop_title, R.string.dictate__output_group, Routes.Settings.DictateOutput, parentRes = R.string.dictate__title, anchor = "dictate__drop_final_full_stop_title",
+            keywordsRes = R.string.settings__search__keywords__final_full_stop),
+        // Hand-added (issue #476), for the same reason. People look for it as "capital" or "lowercase".
+        SettingsSearchEntry(R.string.dictate__seam_case_title, R.string.dictate__output_group, Routes.Settings.DictateOutput, parentRes = R.string.dictate__title, anchor = "dictate__seam_case_title",
+            keywordsRes = R.string.settings__search__keywords__seam_case),
         SettingsSearchEntry(R.string.dictate__resend_button_title, R.string.dictate__output_group, Routes.Settings.DictateOutput, parentRes = R.string.dictate__title, anchor = "dictate__resend_button_title"),
         SettingsSearchEntry(R.string.dictate__haptic_feedback_title, R.string.dictate__output_group, Routes.Settings.DictateOutput, parentRes = R.string.dictate__title, anchor = "dictate__haptic_feedback_title"),
         SettingsSearchEntry(R.string.dictate__remember_last_dictation_title, R.string.dictate__output_group, Routes.Settings.DictateOutput, parentRes = R.string.dictate__title, anchor = "dictate__remember_last_dictation_title"),
@@ -302,6 +309,9 @@ object SettingsSearchIndex {
         SettingsSearchEntry(R.string.pref__keyboard__merge_hint_popups_enabled__label, R.string.settings__keyboard__title, Routes.Settings.Keyboard, anchor = "pref__keyboard__merge_hint_popups_enabled__label"),
         SettingsSearchEntry(R.string.pref__keyboard__long_press_delay__label, R.string.settings__keyboard__title, Routes.Settings.Keyboard, anchor = "pref__keyboard__long_press_delay__label"),
         SettingsSearchEntry(R.string.pref__keyboard__space_bar_switches_to_characters__label, R.string.settings__keyboard__title, Routes.Settings.Keyboard, anchor = "pref__keyboard__space_bar_switches_to_characters__label"),
+        // Hand-added: a rerun of the generator no longer compiles (see the #395 note above).
+        SettingsSearchEntry(R.string.pref__keyboard__enter_sends_key_press__label, R.string.settings__keyboard__title, Routes.Settings.Keyboard, anchor = "pref__keyboard__enter_sends_key_press__label",
+            keywordsRes = R.string.settings__search__keywords__enter_key_press),
         SettingsSearchEntry(R.string.settings__localization__display_language_names_in__label, R.string.settings__localization__title, Routes.Settings.Localization, anchor = "settings__localization__display_language_names_in__label"),
         SettingsSearchEntry(R.string.settings__localization__display_keyboard_labels_in_subtype_language, R.string.settings__localization__title, Routes.Settings.Localization, anchor = "settings__localization__display_keyboard_labels_in_subtype_language"),
         SettingsSearchEntry(R.string.settings__localization__language_pack_title, R.string.settings__localization__title, Routes.Settings.Localization, anchor = "settings__localization__language_pack_title"),
