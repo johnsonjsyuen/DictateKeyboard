@@ -995,6 +995,7 @@ class DictationSeamAndPreviewTest {
         }
         yield()
 
+        var case1PublishAudioCalled = false
         val writeJob = launch {
             val rejected = store.executeAtomicFreshRecord(
                 isStillAllowed = { !tracker.sensitive },
@@ -1027,7 +1028,10 @@ class DictationSeamAndPreviewTest {
                     readerAttempted.await()
                     3L
                 },
-                publishAudio = { _, _ -> publishedFile },
+                publishAudio = { _, _ ->
+                    case1PublishAudioCalled = true
+                    publishedFile
+                },
                 linkAudio = { id, dest ->
                     val idx = committedDb.indexOfFirst { it.id == id }
                     if (idx >= 0) committedDb[idx] = committedDb[idx].copy(audioPath = dest.absolutePath, audioBytes = 1024L)
@@ -1038,12 +1042,12 @@ class DictationSeamAndPreviewTest {
                 budgetBytes = 10_000L,
                 deleteRow = { rowId -> committedDb.removeAll { it.id == rowId } },
                 clearAudioRow = { },
-                getEntry = { rowId -> committedDb.firstOrNull { it.id == rowId } },
-                fileExistsNonEmpty = { path ->
-                    // Sensitivity latches before trySealForHistoryCommit()!
+                getEntry = { rowId ->
+                    // Sensitivity latches right before trySealForHistoryCommit()!
                     tracker.onFocusChanged(isPassword = true) {}
-                    path == publishedFile.absolutePath
+                    committedDb.firstOrNull { it.id == rowId }
                 },
+                fileExistsNonEmpty = { path -> path == publishedFile.absolutePath },
                 deleteFile = { path -> deletedFiles.add(path) },
                 enqueueExport = { id -> exportedIds.add(id) },
             )
@@ -1059,13 +1063,14 @@ class DictationSeamAndPreviewTest {
         collector.cancel()
 
         assertFalse(tracker.historyCommitSealed)
+        assertFalse(case1PublishAudioCalled)
         assertTrue(observedSnapshots.isNotEmpty())
         // Pinned entry (id=1) stays ahead of newer unpinned entry (id=2), and rejected id=3 NEVER appeared!
         assertEquals(listOf(listOf(1L, 2L)), observedSnapshots)
         assertEquals(listOf(pinnedOlder, existingEntry), committedDb)
         assertFalse("/history/2.wav" in deletedFiles)
         assertTrue(stagedFile.absolutePath in deletedFiles)
-        assertTrue(publishedFile.absolutePath in deletedFiles)
+        assertFalse(publishedFile.absolutePath in deletedFiles)
         assertTrue(exportedIds.isEmpty())
 
         // Unique per-attempt audio filenames never collide even for identical SQLite row IDs.
@@ -1282,7 +1287,10 @@ class DictationSeamAndPreviewTest {
         val stagedFile = java.io.File("/cache/failed_stage.wav")
         val publishedFile = java.io.File("/history/99_unique.wav")
 
-        // Case 1: sensitivity latches while staging/writing failed placeholder -> rolled back atomically, audio cleaned up.
+        // Case 1: sensitivity latches before trySealForCommit -> rolled back atomically,
+        // publishAudio is NEVER invoked (zero unvalidated bytes ever enter persistent storage),
+        // and the staged cache copy is deleted.
+        var failedPlaceholderPublished = false
         val rejected = store.executeAtomicFreshRecord(
             isStillAllowed = { !tracker.sensitive },
             trySealForCommit = { tracker.trySealForHistoryCommit() },
@@ -1322,15 +1330,18 @@ class DictationSeamAndPreviewTest {
                 99L
             },
             publishAudio = { _, _ ->
-                // Sensitivity latches while copying audio inside transaction -> must abort and never expose audio!
-                tracker.onFocusChanged(isPassword = true) {}
+                failedPlaceholderPublished = true
                 publishedFile
             },
             linkAudio = { id, dest ->
                 val idx = committedDb.indexOfFirst { it.id == id }
                 if (idx >= 0) committedDb[idx] = committedDb[idx].copy(audioPath = dest.absolutePath, audioBytes = 1024L)
             },
-            loadAll = { committedDb.toList() },
+            loadAll = {
+                // Sensitivity latches inside transaction before sealing -> must abort before publishAudio!
+                tracker.onFocusChanged(isPassword = true) {}
+                committedDb.toList()
+            },
             maxEntries = 10,
             ageCutoff = 0L,
             budgetBytes = 10_000L,
@@ -1342,9 +1353,10 @@ class DictationSeamAndPreviewTest {
             enqueueExport = { exported = true },
         )
         assertNull(rejected)
+        assertFalse(failedPlaceholderPublished)
         assertTrue(committedDb.isEmpty())
         assertTrue(stagedFile.absolutePath in deletedFiles)
-        assertTrue(publishedFile.absolutePath in deletedFiles)
+        assertFalse(publishedFile.absolutePath in deletedFiles)
         assertFalse(exported)
 
         // Case 2: accepted failed placeholder commits atomically and NEVER enqueues external export (allowExport = false).
@@ -1429,6 +1441,9 @@ class DictationSeamAndPreviewTest {
             override suspend fun delete(id: Long) {}
             override suspend fun deleteAll() {}
         }
+        // Hold publishLock across invalidation to deterministically verify flowFromDao acquires
+        // publishLock and blocks getAllPinnedFirst() until the lock is released.
+        publishLock.lock()
         val received = CompletableDeferred<List<Long>>()
         val collectJob = launch {
             store.flowFromDao(fakeDao, publishLock).collect { list ->
@@ -1436,11 +1451,114 @@ class DictationSeamAndPreviewTest {
             }
         }
         yield()
-        daoInvalidations.tryEmit(emptyList())
+        assertTrue(daoInvalidations.tryEmit(emptyList()))
+        repeat(5) { yield() }
+        assertEquals(0, pinnedFirstCalled)
+        assertFalse(received.isCompleted)
+
+        publishLock.unlock()
         assertEquals(listOf(1L, 2L), received.await())
         assertEquals(1, pinnedFirstCalled)
         assertEquals(0, newestFirstCalled)
         collectJob.cancel()
+    }
+
+    @Test
+    fun `cloud-to-local handoff silence or prompt echo preserves cloud-completed row and startup reconciliation removes orphaned history audio`() = runBlocking {
+        val store = dev.patrickgold.florisboard.dictate.data.history.DictateHistoryStore
+        val publishLock = Mutex()
+        val tracker = DictateController.OverlaySensitivityTracker()
+
+        // 1. Cloud starts with pending placeholder row id=77; user triggers cloud-to-local handoff
+        //    which captures pendingHistoryId=77 and cancels the cloud job.
+        val pendingRow = dev.patrickgold.florisboard.dictate.data.history.DictateHistoryEntry(
+            id = 77L,
+            text = "uploading placeholder",
+            originalText = "",
+            createdAt = 100L,
+            providerId = "openai",
+            providerName = "OpenAI",
+            model = "whisper-1",
+            language = "en",
+            durationSecs = 5L,
+            audioPath = "/history/77_cloud.wav",
+            audioBytes = 2048L,
+            source = "keyboard",
+            reworded = false,
+            pinned = false,
+            failed = true,
+        )
+        val dbRows = mutableListOf(pendingRow)
+        val deletedAudio = mutableListOf<String>()
+
+        // 2. While local waits for cloud to unwind, cloud's NonCancellable completePending commits (failed -> false).
+        val cloudCommitted = store.executeCompletePending(
+            text = "cloud completed transcript",
+            keepAudio = true,
+            isStillAllowed = { !tracker.sensitive },
+            trySealForCommit = { tracker.trySealForHistoryCommit() },
+            publishLock = publishLock,
+            runInTransaction = { block -> block() },
+            updateText = { dbRows[0] = dbRows[0].copy(text = "cloud completed transcript", failed = false) },
+            readAudioPath = { dbRows.firstOrNull()?.audioPath },
+            clearAudioRow = { },
+            deleteFile = { deletedAudio.add(it) },
+            deleteRowLocked = {
+                if (dbRows.firstOrNull()?.failed == true) {
+                    dbRows.firstOrNull()?.audioPath?.let(deletedAudio::add)
+                    dbRows.clear()
+                }
+            },
+            enqueueExport = { },
+        )
+        assertTrue(cloudCommitted)
+        assertFalse(dbRows.single().failed)
+
+        // 3. Local recognition returns silence / prompt echo and runs guarded placeholder cleanup
+        //    on the adopted pendingHistoryId=77 -> MUST preserve the completed cloud row and audio.
+        val deletedByLocalSilence = store.executeDeletePendingPlaceholderById(
+            publishLock = publishLock,
+            lookupEntry = { dbRows.firstOrNull { it.id == 77L } },
+            deleteRowLocked = {
+                dbRows.firstOrNull { it.id == 77L }?.audioPath?.let(deletedAudio::add)
+                dbRows.removeAll { it.id == 77L }
+            },
+        )
+        assertFalse(deletedByLocalSilence)
+        assertEquals("cloud completed transcript", dbRows.single().text)
+        assertEquals("/history/77_cloud.wav", dbRows.single().audioPath)
+        assertTrue(deletedAudio.isEmpty())
+
+        // 4. Startup orphan reconciliation removes unreferenced audio files left by abrupt process
+        //    death while preserving referenced files and subdirectories, and returns false to retry
+        //    when a deletion fails.
+        val historyDir = java.nio.file.Files.createTempDirectory("dictate_history_reconcile_test").toFile()
+        try {
+            val referenced = java.io.File(historyDir, "77_cloud.wav").apply { writeBytes(byteArrayOf(1, 2, 3)) }
+            val orphaned = java.io.File(historyDir, "88_orphan.wav").apply { writeBytes(byteArrayOf(4, 5, 6)) }
+            val subdir = java.io.File(historyDir, "nested").apply { mkdirs() }
+
+            // Simulated deletion failure returns false so reconciliation retries later.
+            val failedPass = store.reconcileOrphanedAudioFiles(
+                dir = historyDir,
+                referencedPaths = setOf(referenced.absolutePath),
+                deleteFile = { false },
+            )
+            assertFalse(failedPass)
+            assertTrue(orphaned.exists())
+
+            // Normal pass deletes only the orphaned file while preserving referenced audio & subdir.
+            val cleanPass = store.reconcileOrphanedAudioFiles(
+                dir = historyDir,
+                referencedPaths = setOf(referenced.absolutePath),
+            )
+            assertTrue(cleanPass)
+            assertTrue(referenced.exists())
+            assertFalse(orphaned.exists())
+            assertTrue(subdir.exists() && subdir.isDirectory)
+        } finally {
+            historyDir.deleteRecursively()
+        }
     }
 
     @Test

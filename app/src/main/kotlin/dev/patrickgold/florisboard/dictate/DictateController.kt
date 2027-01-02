@@ -3287,8 +3287,10 @@ object DictateController {
                 ) {
                     outcome = if (nothingHeard) "noSpeech" else "promptEcho"
                     // Nothing was said, so nothing failed: take the placeholder (#358) back out rather
-                    // than leaving a red row offering to re-transcribe silence.
-                    pendingHistoryId?.let { DictateHistoryStore.deleteById(appContext, it) }
+                    // than leaving a red row offering to re-transcribe silence. Guard against deleting
+                    // an already-completed transcript if a cloud-to-local handoff finished committing
+                    // the shared row while the local job waited for it to unwind.
+                    pendingHistoryId?.let { DictateHistoryStore.deletePendingPlaceholderById(appContext, it) }
                     _state.value = UiState.Error(
                         message = appContext.getString(R.string.dictate__no_speech_detected),
                         action = ErrorAction.NONE,
