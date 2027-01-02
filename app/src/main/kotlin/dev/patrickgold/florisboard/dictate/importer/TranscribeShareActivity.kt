@@ -17,6 +17,7 @@ import android.net.Uri
 import android.os.Bundle
 import android.provider.OpenableColumns
 import androidx.activity.ComponentActivity
+import androidx.activity.enableEdgeToEdge
 import androidx.activity.compose.setContent
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.material3.MaterialTheme
@@ -61,6 +62,9 @@ class TranscribeShareActivity : ComponentActivity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        // Edge to edge on every Android version, as Android 15 does it anyway for an app targeting 35 (6.5.1).
+        // Its screen pads itself with safeDrawingPadding.
+        enableEdgeToEdge()
 
         // Only what another app can honestly share: not a file:// path and not one of our own Uris (#383).
         val incoming = incomingUris(intent).filter { acceptsSharedUri(it) }
@@ -110,11 +114,14 @@ class TranscribeShareActivity : ComponentActivity() {
 
         val MIME_TYPES = arrayOf("audio/*", "video/*")
 
-        /** Launches the screen for a file the user picked inside the app. */
+        /**
+         * Launches the screen for a file the user picked inside the app. In a task of its own, like every other
+         * way here (see the manifest): on top of the settings, opening them from here would close it.
+         */
         fun intentFor(context: Context, uri: Uri): Intent =
             Intent(context, TranscribeShareActivity::class.java)
                 .putExtra(EXTRA_PICKED_URI, uri)
-                .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_ACTIVITY_NEW_TASK)
 
         /**
          * Launches the screen with no file yet, for a caller that cannot run a picker of its own: the

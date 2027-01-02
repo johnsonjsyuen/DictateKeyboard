@@ -2257,4 +2257,5 @@
     <string name="translate__missing">Не завантажено: {language}</string>
     <string name="translate__failed">Не вдалося перекласти</string>
     <string name="translate__unsupported">Переклад недоступний на цьому пристрої</string>
+    <string name="quick_action__forward_delete__tooltip">Видалити символ після курсора</string>
 </resources>

@@ -39,7 +39,6 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
@@ -53,10 +52,11 @@ import dev.patrickgold.jetpref.datastore.model.collectAsState
 import dev.patrickgold.jetpref.datastore.ui.Preference
 import kotlinx.coroutines.launch
 import org.florisboard.lib.compose.FlorisIconButton
+import org.florisboard.lib.compose.resourcesContext
 import org.florisboard.lib.compose.stringRes
 
 /** Title resources shown as quick "Popular" shortcuts when the search box is still empty. */
-private val POPULAR_TITLES = setOf(
+internal val POPULAR_TITLES = listOf(
     R.string.dictate__rewording_title,
     R.string.dictate__providers_title,
     R.string.dictate__realtime_title,
@@ -64,6 +64,43 @@ private val POPULAR_TITLES = setOf(
     R.string.settings__typing__title,
     R.string.pref__glide__enabled__label,
 )
+
+/**
+ * One entry per popular title, in the order of [titles]. A screen is indexed twice — as itself, and as the
+ * row that leads to it on its parent — and both carry its title, so filtering by title listed "AI
+ * providers" and "Rewording (AI)" twice each. The screen's own entry wins: it opens the screen rather than
+ * the parent with a row flashing on it.
+ */
+internal fun popularEntries(
+    entries: List<SettingsSearchEntry>,
+    titles: List<Int> = POPULAR_TITLES,
+): List<SettingsSearchEntry> = titles.mapNotNull { title ->
+    val matches = entries.filter { it.titleRes == title }
+    matches.firstOrNull { it.sectionRes == title } ?: matches.firstOrNull()
+}
+
+/**
+ * Filters [entries] against [query] using [resolveString] (backed by the app's chosen language context,
+ * not the system locale) and clusters hits under their top-level section.
+ */
+internal fun searchSettingsEntries(
+    query: String,
+    entries: List<SettingsSearchEntry> = SettingsSearchIndex.entries,
+    resolveString: (Int) -> String,
+): List<SettingsSearchEntry> {
+    val q = query.trim()
+    if (q.isEmpty()) return emptyList()
+    return entries.filter { e ->
+        resolveString(e.titleRes).contains(q, ignoreCase = true) ||
+            resolveString(e.sectionRes).contains(q, ignoreCase = true) ||
+            (e.parentRes != null && resolveString(e.parentRes).contains(q, ignoreCase = true)) ||
+            // Synonyms for a setting whose own name nobody would guess (issue #333). Matched,
+            // never shown — the row still reads as the setting's real name.
+            (e.keywordsRes != null && resolveString(e.keywordsRes).contains(q, ignoreCase = true))
+    }
+        // Cluster the hits under their top-level section (the breadcrumb root).
+        .sortedBy { resolveString(it.parentRes ?: it.sectionRes) }
+}
 
 /**
  * A search across every indexed settings entry (issue #187). Type to filter by localized title,
@@ -77,7 +114,9 @@ fun SettingsSearchScreen() = FlorisScreen {
     previewFieldVisible = false
 
     val navController = LocalNavController.current
-    val context = LocalContext.current
+    // Not LocalContext, which speaks the system's language: with another language set for the app, the search
+    // found nothing under the names on the screen.
+    val context = resourcesContext()
     val prefs by FlorisPreferenceStore
     val scope = rememberCoroutineScope()
     val keyboardController = LocalSoftwareKeyboardController.current
@@ -120,21 +159,8 @@ fun SettingsSearchScreen() = FlorisScreen {
 
     content {
         val q = query.trim()
-        val results = remember(q) {
-            if (q.isEmpty()) {
-                emptyList()
-            } else {
-                SettingsSearchIndex.entries.filter { e ->
-                    context.getString(e.titleRes).contains(q, ignoreCase = true) ||
-                        context.getString(e.sectionRes).contains(q, ignoreCase = true) ||
-                        (e.parentRes != null && context.getString(e.parentRes).contains(q, ignoreCase = true)) ||
-                        // Synonyms for a setting whose own name nobody would guess (issue #333). Matched,
-                        // never shown — the row still reads as the setting's real name.
-                        (e.keywordsRes != null && context.getString(e.keywordsRes).contains(q, ignoreCase = true))
-                }
-                    // Cluster the hits under their top-level section (the breadcrumb root).
-                    .sortedBy { context.getString(it.parentRes ?: it.sectionRes) }
-            }
+        val results = remember(q, context) {
+            searchSettingsEntries(q, SettingsSearchIndex.entries) { context.getString(it) }
         }
 
         fun open(entry: SettingsSearchEntry) {
@@ -174,7 +200,7 @@ fun SettingsSearchScreen() = FlorisScreen {
             }
             // Popular shortcuts.
             SectionHeader(stringRes(R.string.settings__search__popular))
-            SettingsSearchIndex.entries.filter { it.titleRes in POPULAR_TITLES }.forEach { entry ->
+            popularEntries(SettingsSearchIndex.entries).forEach { entry ->
                 ResultRow(entry, onClick = { open(entry) })
             }
         } else if (results.isEmpty()) {

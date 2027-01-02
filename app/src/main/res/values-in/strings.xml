@@ -2364,4 +2364,5 @@ Klik di sini untuk menyelesaikan masalah ini.</string>
     <string name="translate__missing">{language} belum diunduh</string>
     <string name="translate__failed">Terjemahan gagal</string>
     <string name="translate__unsupported">Terjemahan tidak tersedia di perangkat ini</string>
+    <string name="quick_action__forward_delete__tooltip">Hapus karakter setelah kursor</string>
 </resources>

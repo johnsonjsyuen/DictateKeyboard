@@ -119,6 +119,7 @@ import kotlinx.coroutines.launch
 import org.florisboard.lib.android.stringRes
 import org.florisboard.lib.compose.florisDialogScroll
 import org.florisboard.lib.compose.persistentVerticalScrollbar
+import org.florisboard.lib.compose.resourcesContext
 import org.florisboard.lib.compose.stringRes
 
 /**
@@ -1390,6 +1391,8 @@ private fun ProviderCheckSection(
 ) {
     val scope = rememberCoroutineScope()
     val context = LocalContext.current
+    // For the verdict, which has to speak the language of the dialog around it.
+    val textContext = resourcesContext()
     val prefs by FlorisPreferenceStore
     var running by remember { mutableStateOf(false) }
     var result by remember { mutableStateOf<CheckOutcome?>(null) }
@@ -1411,7 +1414,7 @@ private fun ProviderCheckSection(
 
     fun startCheck(transcription: Boolean, check: suspend (OpenAiCompatibleClient) -> ConnectionCheck) {
         if (needsKey) {
-            result = CheckOutcome(false, context.stringRes(R.string.dictate__providers_check_no_key), null)
+            result = CheckOutcome(false, textContext.stringRes(R.string.dictate__providers_check_no_key), null)
             return
         }
         running = true
@@ -1428,9 +1431,9 @@ private fun ProviderCheckSection(
                     useChatAudio = transcriptionViaChat,
                     trustUserCerts = trustUserCerts,
                 )
-                checkOutcome(context, check(client))
+                checkOutcome(textContext, check(client))
             } catch (e: Exception) {
-                failureOutcome(context, e, transcription)
+                failureOutcome(textContext, e, transcription)
             } finally {
                 running = false
             }
