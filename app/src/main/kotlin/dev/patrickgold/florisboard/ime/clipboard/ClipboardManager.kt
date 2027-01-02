@@ -211,6 +211,7 @@ internal suspend fun <T> runSerializedClipboardMutation(
  */
 internal suspend fun <D> initializeClipboardDbGuarded(
     ready: kotlinx.coroutines.CompletableDeferred<D>,
+    mutex: Mutex,
     openDb: () -> D,
     reconcile: suspend (D) -> Unit,
     publish: (D) -> Unit,
@@ -221,8 +222,10 @@ internal suspend fun <D> initializeClipboardDbGuarded(
     return try {
         val db = openDb()
         opened = db
-        reconcile(db)
-        publish(db)
+        mutex.withLock {
+            reconcile(db)
+            publish(db)
+        }
         ready.complete(db)
         db
     } catch (c: kotlinx.coroutines.CancellationException) {
@@ -235,6 +238,42 @@ internal suspend fun <D> initializeClipboardDbGuarded(
         onFailure(t)
         null
     }
+}
+
+/**
+ * Production size-limit enforcement executed under [mutex] against live DB rows ([readAllRows]):
+ * skips while preferences are still loading or a restore is active, preserves [CancellationException],
+ * and reports non-cancellation DB failures via [onError] instead of crashing standalone background jobs.
+ */
+internal suspend fun enforceHistoryLimitWithLock(
+    mutex: Mutex,
+    canPrune: () -> Boolean,
+    sizeLimitEnabled: () -> Boolean,
+    sizeLimit: () -> Int,
+    readAllRows: () -> List<ClipboardItem>,
+    deleteRows: (List<ClipboardItem>) -> Unit,
+    closeItem: (ClipboardItem) -> Unit,
+    onError: (Throwable) -> Unit = {},
+): Boolean = try {
+    mutex.withLock {
+        if (!canPrune() || !sizeLimitEnabled()) return@withLock false
+        val liveHistory = ClipboardHistory(readAllRows().sortedByDescending { it.creationTimestampMs })
+        val liveNonPinned = liveHistory.recent + liveHistory.other
+        val nToRemove = liveNonPinned.size - sizeLimit()
+        if (nToRemove <= 0) return@withLock false
+        val itemsToRemove = liveNonPinned.asReversed().take(nToRemove)
+        deleteRows(itemsToRemove)
+        val remaining = readAllRows()
+        for (item in unreferencedMediaToDelete(itemsToRemove, remaining)) {
+            closeItem(item)
+        }
+        true
+    }
+} catch (c: kotlinx.coroutines.CancellationException) {
+    throw c
+} catch (t: Throwable) {
+    onError(t)
+    false
 }
 
 /**
@@ -500,12 +539,11 @@ class ClipboardManager(
         ioScope.launch {
             val db = initializeClipboardDbGuarded(
                 ready = dbReady,
+                mutex = restoreMutex,
                 openDb = { ClipboardHistoryDatabase.new(appCtx) },
                 reconcile = { opened ->
-                    restoreMutex.withLock {
-                        val committedRows = opened.clipboardItemDao().getAll()
-                        ensureAbandonedRestoreFilesReconciled(appCtx, committedRows)
-                    }
+                    val committedRows = opened.clipboardItemDao().getAll()
+                    ensureAbandonedRestoreFilesReconciled(appCtx, committedRows)
                 },
                 publish = { opened -> clipHistoryDb = opened },
                 closeDb = { opened -> opened.close() },
@@ -777,21 +815,16 @@ class ClipboardManager(
     }
 
     private suspend fun enforceHistoryLimitLocked(dao: ClipboardHistoryDao) {
-        restoreMutex.withLock {
-            if (!canRunAutomaticClipboardPruning(appContext.preferenceStoreLoaded.value, restoringClipboard) ||
-                !prefs.clipboard.historySizeLimitEnabled.get()
-            ) return@withLock
-            val liveHistory = ClipboardHistory(dao.getAll().sortedByDescending { it.creationTimestampMs })
-            val liveNonPinned = liveHistory.recent + liveHistory.other
-            val nToRemove = liveNonPinned.size - prefs.clipboard.historySizeLimit.get()
-            if (nToRemove <= 0) return@withLock
-            val itemsToRemove = liveNonPinned.asReversed().take(nToRemove)
-            dao.delete(itemsToRemove)
-            val remaining = dao.getAll()
-            for (item in unreferencedMediaToDelete(itemsToRemove, remaining)) {
-                item.close(appContext)
-            }
-        }
+        enforceHistoryLimitWithLock(
+            mutex = restoreMutex,
+            canPrune = { canRunAutomaticClipboardPruning(appContext.preferenceStoreLoaded.value, restoringClipboard) },
+            sizeLimitEnabled = { prefs.clipboard.historySizeLimitEnabled.get() },
+            sizeLimit = { prefs.clipboard.historySizeLimit.get() },
+            readAllRows = { dao.getAll() },
+            deleteRows = { rows -> dao.delete(rows) },
+            closeItem = { item -> item.close(appContext) },
+            onError = { t -> flogError { "Failed to enforce clipboard history limit: ${t.message}" } },
+        )
     }
 
     private fun enforceExpiryDate(clipHistory: ClipboardHistory) {
@@ -806,27 +839,36 @@ class ClipboardManager(
     }
 
     private suspend fun enforceExpiryDateLocked(dao: ClipboardHistoryDao) {
-        restoreMutex.withLock {
-            if (!canRunAutomaticClipboardPruning(appContext.preferenceStoreLoaded.value, restoringClipboard)) return@withLock
-            val liveHistory = ClipboardHistory(dao.getAll().sortedByDescending { it.creationTimestampMs })
-            val itemsToRemove = mutableSetOf<ClipboardItem>()
-            if (prefs.clipboard.historyAutoCleanOldEnabled.get()) {
-                val nonPinnedItems = liveHistory.recent + liveHistory.other
-                val expiryTime = System.currentTimeMillis() - (prefs.clipboard.historyAutoCleanOldAfter.get() * 60 * 1000)
-                itemsToRemove.addAll(nonPinnedItems.filter { it.creationTimestampMs < expiryTime })
+        try {
+            restoreMutex.withLock {
+                if (!canRunAutomaticClipboardPruning(appContext.preferenceStoreLoaded.value, restoringClipboard)) return@withLock
+                val cleanOld = prefs.clipboard.historyAutoCleanOldEnabled.get()
+                val cleanSensitive = prefs.clipboard.historyAutoCleanSensitiveEnabled.get()
+                if (!cleanOld && !cleanSensitive) return@withLock
+                val liveHistory = ClipboardHistory(dao.getAll().sortedByDescending { it.creationTimestampMs })
+                val itemsToRemove = mutableSetOf<ClipboardItem>()
+                if (cleanOld) {
+                    val nonPinnedItems = liveHistory.recent + liveHistory.other
+                    val expiryTime = System.currentTimeMillis() - (prefs.clipboard.historyAutoCleanOldAfter.get() * 60 * 1000)
+                    itemsToRemove.addAll(nonPinnedItems.filter { it.creationTimestampMs < expiryTime })
+                }
+                if (cleanSensitive) {
+                    val sensitiveData = liveHistory.all.filter { it.isSensitive }
+                    val expiryTime = System.currentTimeMillis() - (prefs.clipboard.historyAutoCleanSensitiveAfter.get() * 1000)
+                    itemsToRemove.addAll(sensitiveData.filter { it.creationTimestampMs < expiryTime })
+                }
+                if (itemsToRemove.isEmpty()) return@withLock
+                val list = itemsToRemove.toList()
+                dao.delete(list)
+                val remaining = dao.getAll()
+                for (item in unreferencedMediaToDelete(list, remaining)) {
+                    item.close(appContext)
+                }
             }
-            if (prefs.clipboard.historyAutoCleanSensitiveEnabled.get()) {
-                val sensitiveData = liveHistory.all.filter { it.isSensitive }
-                val expiryTime = System.currentTimeMillis() - (prefs.clipboard.historyAutoCleanSensitiveAfter.get() * 1000)
-                itemsToRemove.addAll(sensitiveData.filter { it.creationTimestampMs < expiryTime })
-            }
-            if (itemsToRemove.isEmpty()) return@withLock
-            val list = itemsToRemove.toList()
-            dao.delete(list)
-            val remaining = dao.getAll()
-            for (item in unreferencedMediaToDelete(list, remaining)) {
-                item.close(appContext)
-            }
+        } catch (c: kotlinx.coroutines.CancellationException) {
+            throw c
+        } catch (t: Throwable) {
+            flogError { "Failed to enforce clipboard expiry cleanup: ${t.message}" }
         }
     }
 

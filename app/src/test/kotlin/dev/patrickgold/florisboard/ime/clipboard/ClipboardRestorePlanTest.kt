@@ -720,70 +720,113 @@ class ClipboardRestorePlanTest : FunSpec({
         }
     }
 
-    test("startup automatic pruning stays gated until preferences finish loading and post-load DB reconciliation catches early emissions") {
-        // Delayed preference initialization: Room emits 35 rows before JetPref finishes loading (default 20).
-        canRunAutomaticClipboardPruning(prefsLoaded = false, restoringClipboard = false) shouldBe false
-        // Active restore session suppresses automatic pruning even after preferences are loaded.
-        canRunAutomaticClipboardPruning(prefsLoaded = true, restoringClipboard = true) shouldBe false
-        // Once preferences are loaded and no restore is running, pruning is permitted with real limit.
-        canRunAutomaticClipboardPruning(prefsLoaded = true, restoringClipboard = false) shouldBe true
-
-        // Deterministic interleaving: Room has 35 rows while historyFlow is still empty and prefs finish loading.
+    test("production enforceHistoryLimitWithLock skips before preference load, prunes live rows after load, and guards DB errors") {
         val mutex = kotlinx.coroutines.sync.Mutex()
         val dbRows = (1..35).map { textItem(it.toLong(), "row-$it", ts = it.toLong()) }.toMutableList()
-        var historyFlowSnapshot = emptyList<ClipboardItem>()
         var prefsLoaded = false
-        var persistedLimit = 20 // default before prefs load
+        var persistedLimit = 20
 
-        // Step 1: Early Room emission sees prefsLoaded=false -> does not prune against default 20.
-        if (canRunAutomaticClipboardPruning(prefsLoaded, restoringClipboard = false)) {
-            dbRows.removeAll(dbRows.take(dbRows.size - persistedLimit))
-        }
+        // Step 1: Early Room emission sees prefsLoaded=false -> production helper does NOT prune.
+        val prunedEarly = enforceHistoryLimitWithLock(
+            mutex = mutex,
+            canPrune = { canRunAutomaticClipboardPruning(prefsLoaded, restoringClipboard = false) },
+            sizeLimitEnabled = { true },
+            sizeLimit = { persistedLimit },
+            readAllRows = { dbRows.toList() },
+            deleteRows = { toRemove -> dbRows.removeAll(toRemove.toSet()) },
+            closeItem = {},
+        )
+        prunedEarly shouldBe false
         dbRows.size shouldBe 35
 
-        // Step 2: Preferences finish loading (limit=20) BEFORE historyFlowSnapshot is updated!
+        // Step 2: Preferences finish loading (limit=20) -> production helper queries live dbRows and trims to 20.
         prefsLoaded = true
-        persistedLimit = 20
-        // Post-load reconciliation reads LIVE dbRows under mutex (not the still-empty historyFlowSnapshot!).
-        historyFlowSnapshot.shouldBeEmpty()
-        runSerializedClipboardMutation(mutex) {
-            if (canRunAutomaticClipboardPruning(prefsLoaded, restoringClipboard = false)) {
-                val excess = dbRows.size - persistedLimit
-                if (excess > 0) {
-                    val toRemove = dbRows.sortedByDescending { it.creationTimestampMs }.asReversed().take(excess)
-                    dbRows.removeAll(toRemove)
-                }
-            }
-        }
-        // Step 3: Even though historyFlowSnapshot was still empty at step 2, live DB reconciliation trimmed to 20.
-        historyFlowSnapshot = dbRows.toList()
+        val prunedAfterLoad = enforceHistoryLimitWithLock(
+            mutex = mutex,
+            canPrune = { canRunAutomaticClipboardPruning(prefsLoaded, restoringClipboard = false) },
+            sizeLimitEnabled = { true },
+            sizeLimit = { persistedLimit },
+            readAllRows = { dbRows.toList() },
+            deleteRows = { toRemove -> dbRows.removeAll(toRemove.toSet()) },
+            closeItem = {},
+        )
+        prunedAfterLoad shouldBe true
         dbRows.size shouldBe 20
-        historyFlowSnapshot.size shouldBe 20
+
+        // Step 3: DB failure during post-load pruning is reported via onError instead of crashing standalone launch.
+        var caughtError: Throwable? = null
+        val prunedOnError = enforceHistoryLimitWithLock(
+            mutex = mutex,
+            canPrune = { true },
+            sizeLimitEnabled = { true },
+            sizeLimit = { 5 },
+            readAllRows = { error("SQLite I/O error during pruning") },
+            deleteRows = {},
+            closeItem = {},
+            onError = { caughtError = it },
+        )
+        prunedOnError shouldBe false
+        (caughtError?.message == "SQLite I/O error during pruning") shouldBe true
     }
 
-    test("initializeClipboardDbGuarded closes failed handle without publishing it and delivers error to awaiting restore") {
+    test("initializeClipboardDbGuarded publishes handle before releasing mutex so queued mutations never see null, and closes failed handles") {
+        val mutex = kotlinx.coroutines.sync.Mutex()
         val ready = kotlinx.coroutines.CompletableDeferred<String>()
+        val reconcileEntered = kotlinx.coroutines.CompletableDeferred<Unit>()
+        val releaseReconcile = kotlinx.coroutines.CompletableDeferred<Unit>()
         var publishedDb: String? = null
+        var observedByQueuedMutation: String? = null
+
+        withTimeout(5_000) {
+            val initJob = launch(start = CoroutineStart.UNDISPATCHED) {
+                initializeClipboardDbGuarded(
+                    ready = ready,
+                    mutex = mutex,
+                    openDb = { "live-db-handle" },
+                    reconcile = {
+                        reconcileEntered.complete(Unit)
+                        releaseReconcile.await()
+                    },
+                    publish = { publishedDb = it },
+                    closeDb = {},
+                )
+            }
+            try {
+                reconcileEntered.await()
+                val queuedMutation = launch(start = CoroutineStart.UNDISPATCHED) {
+                    runSerializedClipboardMutation(mutex) {
+                        observedByQueuedMutation = publishedDb
+                    }
+                }
+                observedByQueuedMutation shouldBe null
+                releaseReconcile.complete(Unit)
+                initJob.join()
+                queuedMutation.join()
+            } finally {
+                releaseReconcile.complete(Unit)
+            }
+        }
+        observedByQueuedMutation shouldBe "live-db-handle"
+
+        // Failure case: handle constructs, reconcile throws -> never published, handle closed, ready fails cleanly.
+        val failReady = kotlinx.coroutines.CompletableDeferred<String>()
+        var failPublished: String? = null
         var closedDb: String? = null
         var loggedError: Throwable? = null
-
-        // Handle constructs cleanly, then initial getAll()/reconciliation fails -> must NOT publish handle,
-        // MUST close candidate handle, MUST NOT crash standalone launcher, and MUST fail ready.await().
         val opened = initializeClipboardDbGuarded(
-            ready = ready,
+            ready = failReady,
+            mutex = mutex,
             openDb = { "candidate-db-handle" },
             reconcile = { error("SQLite initial getAll failed") },
-            publish = { publishedDb = it },
+            publish = { failPublished = it },
             closeDb = { closedDb = it },
             onFailure = { loggedError = it },
         )
         opened shouldBe null
-        publishedDb shouldBe null
+        failPublished shouldBe null
         closedDb shouldBe "candidate-db-handle"
         (loggedError?.message == "SQLite initial getAll failed") shouldBe true
-
-        // Restore caller awaiting dbReady receives the initialization failure explicitly.
-        val awaitedErr = runCatching { ready.await() }.exceptionOrNull()
+        val awaitedErr = runCatching { failReady.await() }.exceptionOrNull()
         (awaitedErr?.message == "SQLite initial getAll failed") shouldBe true
     }
 
