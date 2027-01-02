@@ -332,8 +332,34 @@ object DictateController {
      * someone who keeps the stream out of sight until stop (`prefs.dictate.realtimeHidePreview`, #345).
      * The field never sees the words before stop, whatever this says.
      */
-    fun overlayPreviewWanted(): Boolean =
-        outputTarget == OutputTarget.OVERLAY && !livePromptArmed && !prefs.dictate.realtimeHidePreview.get()
+    fun overlayPreviewWanted(): Boolean = shouldShowOverlayPreview(
+        target = outputTarget,
+        livePromptArmed = livePromptArmed,
+        hidePreviewPref = prefs.dictate.realtimeHidePreview.get(),
+        sensitive = overlayFieldSensitive,
+    )
+
+    internal fun shouldShowOverlayPreview(
+        target: OutputTarget,
+        livePromptArmed: Boolean,
+        hidePreviewPref: Boolean,
+        sensitive: Boolean,
+    ): Boolean = target == OutputTarget.OVERLAY && !livePromptArmed && !hidePreviewPref && !sensitive
+
+    internal fun isOverlayFieldSensitive(): Boolean = overlayFieldSensitive
+
+    internal fun shouldAllowOverlayClipboardPaste(
+        capturedSensitive: Boolean,
+        nodeIsPassword: Boolean,
+    ): Boolean = !capturedSensitive && !nodeIsPassword
+
+    internal fun shouldKeepAudioForSegmentedEnd(
+        keepAudio: Boolean,
+        incomplete: Boolean,
+        spokenCommandWillReword: Boolean,
+        sensitive: Boolean,
+        resendEnabled: Boolean,
+    ): Boolean = keepAudio || incomplete || (spokenCommandWillReword && !sensitive && resendEnabled)
 
     private var realtimeSession: RealtimeSession? = null
     private val realtimeFinal = StringBuilder()      // accumulated finalized segments
@@ -662,6 +688,8 @@ object DictateController {
          * the same recording. Null for an interrupted recording, which was never sent and has no row.
          */
         val historyId: Long? = null,
+        /** Original dictation/import provenance so resending an oversized import still transcodes it. */
+        val source: String = DictateHistorySource.KEYBOARD,
     )
 
     /** The currently kept audio (failed or interrupted), or null when there is nothing to re-send. */
@@ -2187,6 +2215,10 @@ object DictateController {
             // Set only when the container had to be changed for this provider (#322) — same bookkeeping
             // as packedFrom, kept separate because the two can in principle both run.
             var convertedFrom: File? = null
+            // Derived temp files registered before their suspending step runs so cancellation during
+            // dispatcher return never leaves a completed output orphaned in cache.
+            val derivedTempFiles = mutableListOf<File>()
+            val tempStamp = SystemClock.elapsedRealtimeNanos()
             try {
                 // Suspend immediately while already inside try/finally so cancelling before the first
                 // dispatched continuation still runs cleanup (preserving async execution while never
@@ -2202,6 +2234,7 @@ object DictateController {
                     inFlightResend = RetainedAudio(
                         audioFile, RetainReason.FAILED, live, recordedSeconds,
                         historyId = pendingHistoryId ?: replayHistoryId,
+                        source = source,
                     )
                 }
                 reconcileActiveLanguage() // correct a stale active language before it's read for the request
@@ -2219,9 +2252,22 @@ object DictateController {
                     val gateStartedNanos = SystemClock.elapsedRealtimeNanos()
                     if (trimGaps) {
                         // One VAD pass yields both the speech decision and the segment map for trimming.
-                        val analysis = SpeechGate.analyze(appContext, audioFile)
-                        logLatency(latencyTrace, "speechGateCompleted", gateStartedNanos)
-                        if (skipSilent && analysis != null && !analysis.hasSpeech) {
+                        val hasSpeech = SpeechGate.withAnalysis(appContext, audioFile) { analysis ->
+                            logLatency(latencyTrace, "speechGateCompleted", gateStartedNanos)
+                            if (analysis == null) return@withAnalysis null
+                            if (analysis.hasSpeech) {
+                                val trimmedTarget = File(appContext.cacheDir, "dictate_trimmed_${tempStamp}.wav")
+                                derivedTempFiles.add(trimmedTarget)
+                                SpeechGate.writeTrimmedWav(
+                                    analysis,
+                                    trimmedTarget,
+                                    TRIM_MAX_SILENCE_MS,
+                                    TRIM_KEEP_SILENCE_MS,
+                                )?.let { trimmed -> uploadFile = trimmed }
+                            }
+                            analysis.hasSpeech
+                        }
+                        if (skipSilent && hasSpeech == false) {
                             outcome = "noSpeech"
                             _state.value = UiState.Error(
                                 message = appContext.getString(R.string.dictate__no_speech_detected),
@@ -2229,14 +2275,6 @@ object DictateController {
                                 neutral = true, // informational, not a failure → white/themed, not red
                             )
                             return@launch // audio is dropped by the finally block
-                        }
-                        if (analysis != null && analysis.hasSpeech) {
-                            SpeechGate.writeTrimmedWav(
-                                analysis,
-                                File(appContext.cacheDir, TRIMMED_AUDIO_NAME),
-                                TRIM_MAX_SILENCE_MS,
-                                TRIM_KEEP_SILENCE_MS,
-                            )?.let { uploadFile = it }
                         }
                     } else {
                         // Gate only: the cheaper early-exit check (returns as soon as the first speech closes).
@@ -2284,9 +2322,11 @@ object DictateController {
                     source != DictateHistorySource.IMPORT &&
                     preset.transcriptionApi != TranscriptionApi.LOCAL_ONDEVICE
                 ) {
+                    val spedTarget = File(appContext.cacheDir, "dictate_sped_${tempStamp}.wav")
+                    derivedTempFiles.add(spedTarget)
                     val spedUp = AudioSpeedUp.process(
                         uploadFile,
-                        File(appContext.cacheDir, SPED_UP_AUDIO_NAME),
+                        spedTarget,
                         speedPercent / 100f,
                     )
                     if (spedUp != null) {
@@ -2304,14 +2344,20 @@ object DictateController {
                 // Pack it for the wire (issue #281). Recording stays WAV — the raw PCM is what feeds
                 // realtime, the silence gate and Smart Turn — but WAV is 32 kB per second, so a 25 MB
                 // provider limit arrives after 13½ minutes and a 14-minute dictation is simply refused.
-                // Skipped where WAV is the point (chat-audio only accepts wav/mp3), where nothing is
-                // uploaded (on-device), and for picked files, which are the user's own and stay untouched.
+                // Skipped where WAV is the point (chat-audio only accepts wav/mp3) and where nothing is
+                // uploaded (on-device). Picked files are the user's own and stay untouched, unless they are
+                // certain to be refused for their size (#537): speech at our bitrate is usually much smaller.
+                val uploadLimit = ProviderRegistry.maxUploadBytes(preset.id)
+                val picked = source == DictateHistorySource.IMPORT
                 if (!chatAudio &&
                     preset.transcriptionApi != TranscriptionApi.LOCAL_ONDEVICE &&
-                    source != DictateHistorySource.IMPORT &&
-                    shouldPack(uploadFile.length(), ProviderRegistry.maxUploadBytes(preset.id))
+                    (!picked || (uploadLimit > 0L && uploadFile.length() > uploadLimit)) &&
+                    shouldPack(uploadFile.length(), uploadLimit)
                 ) {
-                    val packed = AudioEncode.toM4a(uploadFile, File(appContext.cacheDir, PACKED_AUDIO_NAME))
+                    val target = File(appContext.cacheDir, "dictate_packed_${tempStamp}.m4a")
+                    derivedTempFiles.add(target)
+                    val packed =
+                        if (picked) AudioEncode.transcodeToM4a(uploadFile, target) else AudioEncode.toM4a(uploadFile, target)
                     if (packed != null) {
                         packedFrom = uploadFile
                         // The on-device fallback below wants PCM, not a re-decode of what we just encoded.
@@ -2328,7 +2374,12 @@ object DictateController {
                 if (preset.transcriptionApi != TranscriptionApi.LOCAL_ONDEVICE) {
                     val accepted =
                         if (chatAudio) AudioContainer.CHAT_AUDIO_INPUT else preset.acceptedAudioContainers
-                    AudioConvert.toAccepted(appContext.cacheDir, uploadFile, accepted)?.let { converted ->
+                    AudioConvert.toAccepted(
+                        appContext.cacheDir,
+                        uploadFile,
+                        accepted,
+                        onTargetSelected = { derivedTempFiles.add(it) },
+                    )?.let { converted ->
                         convertedFrom = uploadFile
                         // The on-device fallback wants the original, not a re-decode of our own encode.
                         if (localFallbackFile == null) localFallbackFile = uploadFile
@@ -2472,6 +2523,7 @@ object DictateController {
                     audioFile, live, recordedSeconds,
                     historyId = pendingHistoryId ?: replayHistoryId,
                     force = e.kind in EXPORTABLE_ERROR_KINDS,
+                    source = source,
                 )
                 _state.value = apiError(
                     e, appContext, canResend = keepAudio,
@@ -2489,6 +2541,7 @@ object DictateController {
                 keepAudio = retainFailedAudio(
                     audioFile, live, recordedSeconds,
                     historyId = pendingHistoryId ?: replayHistoryId,
+                    source = source,
                 )
                 _state.value = UiState.Error(
                     message = appContext.getString(errorMessageRes(DictateApiException.Kind.UNKNOWN, stage)),
@@ -2522,6 +2575,10 @@ object DictateController {
                 convertedFrom?.takeIf {
                     it !== audioFile && it !== uploadFile && it !== localFallbackFile && it !== packedFrom
                 }?.let { runCatching { it.delete() } }
+                // Clean up any pre-registered derived temp outputs (e.g. cancelled mid-encode/return).
+                for (derived in derivedTempFiles) {
+                    if (derived !== audioFile) runCatching { derived.delete() }
+                }
                 // System voice input (#67): hand the terminal outcome back to the RecognitionService so it
                 // delivers results / an error to the calling app. Guarded by [recognitionSessionId] so a
                 // cancelled job unwinding late can never terminate a replacement session.
@@ -3585,9 +3642,22 @@ object DictateController {
         val audioFiles = sortedFiles.values.filter { it.exists() && it.length() > 0L }
         val failedFiles = segmentFailedIndices.mapNotNull { sortedFiles[it] }.toSet()
         resetSegmentedState(incrementGeneration = false)
-        // A gap keeps the whole recording, retention or not: the text that came through is in the field, and
-        // the recording is the only way to the part that did not. Preserve originals until concat succeeds so
-        // low storage never destroys the only recovery audio.
+        // Capture sensitivity up front so recovery audio decisions and spoken-command rewording
+        // share the same privacy classification even if focus or service state changes.
+        val sensitive = isSensitiveDictationField(appContext)
+        val spokenCommandWillReword = assembled.isNotEmpty() &&
+            commandTrigger().takeIf { it.isNotEmpty() }
+                ?.let { CommandTrigger.instructionFor(assembled, it) != null } == true &&
+            rewordingHasCredential()
+        val needRecoveryAudio = shouldKeepAudioForSegmentedEnd(
+            keepAudio = keepAudio,
+            incomplete = incomplete,
+            spokenCommandWillReword = spokenCommandWillReword,
+            sensitive = sensitive,
+            resendEnabled = prefs.dictate.resendButton.get(),
+        )
+        // A gap or potentially fatal spoken-command rewording keeps temporary recovery audio until
+        // finalization succeeds; on success without history retention, finally deletes the merged WAV.
         val mergedTarget = File(appContext.cacheDir, "dictate_seg_merged_${SystemClock.elapsedRealtimeNanos()}.wav")
         val recoveryWavRef = java.util.concurrent.atomic.AtomicReference<File?>(null)
         var retainedForResend = false
@@ -3595,7 +3665,7 @@ object DictateController {
             val mergeOutcome = withContext(NonCancellable + Dispatchers.IO) {
                 LongformRecovery.mergeSegmentsForRecovery(
                     audioFiles = audioFiles,
-                    needAudio = keepAudio || incomplete,
+                    needAudio = needRecoveryAudio,
                     mergedDest = mergedTarget,
                     failedFiles = failedFiles,
                 ).also { recoveryWavRef.set(it.file) }
@@ -3657,7 +3727,6 @@ object DictateController {
                     }
                 }
             }
-            val sensitive = isSensitiveDictationField(appContext)
             val capture = HistoryCapture(
                 audioFile = recoveryWav, // the merged (or fallback) segment audio, or null when unneeded
                 providerId = account.providerId,
@@ -3817,29 +3886,35 @@ object DictateController {
         // too — this is where a long dictation's duration actually adds up. Segments are transcribed
         // concurrently, hence a cache file per segment; the segment itself is left alone because it is
         // merged into the retained history audio afterwards.
-        val speedPercent = prefs.dictate.audioSpeedUpPercent.get()
-        val spedUp = if (speedPercent > AudioSpeedUp.MIN_PERCENT &&
-            preset.transcriptionApi != TranscriptionApi.LOCAL_ONDEVICE
-        ) {
-            AudioSpeedUp.process(wav, File(appContext.cacheDir, "spd_${wav.name}"), speedPercent / 100f)
-        } else {
-            null
-        }
-        // Pack it for the wire (issue #281), same rule as the single-shot path — a long dictation is
-        // exactly where the segments add up. The WAV stays on disk: it is merged into the history audio.
-        val toUpload = spedUp ?: wav
-        val packed = if (preset.transcriptionApi != TranscriptionApi.LOCAL_ONDEVICE &&
-            shouldPack(toUpload.length(), ProviderRegistry.maxUploadBytes(preset.id))
-        ) {
-            AudioEncode.toM4a(toUpload, File(appContext.cacheDir, "pak_${wav.nameWithoutExtension}.m4a"))
-        } else {
-            null
-        }
-        val request = TranscriptionRequest(
-            audioFile = packed ?: toUpload, model = model, language = language, prompt = prompt,
-            expectedLanguages = expectedLanguages(),
-        )
+        val derivedSegFiles = mutableListOf<File>()
+        val segStamp = SystemClock.elapsedRealtimeNanos()
         return try {
+            val speedPercent = prefs.dictate.audioSpeedUpPercent.get()
+            val spedUp = if (speedPercent > AudioSpeedUp.MIN_PERCENT &&
+                preset.transcriptionApi != TranscriptionApi.LOCAL_ONDEVICE
+            ) {
+                val spedTarget = File(appContext.cacheDir, "spd_${segStamp}_${wav.name}")
+                derivedSegFiles.add(spedTarget)
+                AudioSpeedUp.process(wav, spedTarget, speedPercent / 100f)
+            } else {
+                null
+            }
+            // Pack it for the wire (issue #281), same rule as the single-shot path — a long dictation is
+            // exactly where the segments add up. The WAV stays on disk: it is merged into the history audio.
+            val toUpload = spedUp ?: wav
+            val packed = if (preset.transcriptionApi != TranscriptionApi.LOCAL_ONDEVICE &&
+                shouldPack(toUpload.length(), ProviderRegistry.maxUploadBytes(preset.id))
+            ) {
+                val packedTarget = File(appContext.cacheDir, "pak_${segStamp}_${wav.nameWithoutExtension}.m4a")
+                derivedSegFiles.add(packedTarget)
+                AudioEncode.toM4a(toUpload, packedTarget)
+            } else {
+                null
+            }
+            val request = TranscriptionRequest(
+                audioFile = packed ?: toUpload, model = model, language = language, prompt = prompt,
+                expectedLanguages = expectedLanguages(),
+            )
             val result = if (preset.transcriptionApi == TranscriptionApi.LOCAL_ONDEVICE) {
                 if (!LocalModelManager.isInstalled(appContext, model)) return null
                 withContext(Dispatchers.IO) {
@@ -3899,8 +3974,7 @@ object DictateController {
             segmentFailureKind = (t as? DictateApiException)?.kind ?: DictateApiException.Kind.UNKNOWN
             null
         } finally {
-            spedUp?.let { runCatching { it.delete() } }
-            packed?.let { runCatching { it.delete() } }
+            for (derived in derivedSegFiles) if (derived != wav) runCatching { derived.delete() }
         }
     }
 
@@ -4060,11 +4134,12 @@ object DictateController {
         // Keep even when the resend button is off — used for exportable failures so the recording can be
         // saved (issue #144); otherwise retention is gated on the resend-button preference.
         force: Boolean = false,
+        source: String = DictateHistorySource.KEYBOARD,
     ): Boolean {
         if (!force && !prefs.dictate.resendButton.get()) return false
         if (!audioFile.exists() || audioFile.length() == 0L) return false
         if (retained?.file != audioFile) discardRetainedAudio()
-        retained = RetainedAudio(audioFile, RetainReason.FAILED, wasLive, recordedSeconds, historyId)
+        retained = RetainedAudio(audioFile, RetainReason.FAILED, wasLive, recordedSeconds, historyId, source)
         return true
     }
 
@@ -4104,7 +4179,7 @@ object DictateController {
         // The failure it is retrying already has a history row, so this rewrites that one (#358) rather
         // than filing a second entry for the same recording — the chip and the ↻ in the History panel are
         // the same button on the same audio, and they were disagreeing about that.
-        return transcribe(context, r.file, r.seconds, gate = false, replayHistoryId = r.historyId)
+        return transcribe(context, r.file, r.seconds, gate = false, replayHistoryId = r.historyId, source = r.source)
     }
 
     /**

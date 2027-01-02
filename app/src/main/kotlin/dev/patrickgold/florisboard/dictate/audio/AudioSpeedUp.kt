@@ -11,7 +11,9 @@
 package dev.patrickgold.florisboard.dictate.audio
 
 import android.util.Log
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.withContext
 import java.io.File
 import kotlin.math.cos
@@ -87,28 +89,50 @@ object AudioSpeedUp {
      * worth sending: the rate is 1.0×, the audio is too short, it cannot be decoded, or the whole exercise
      * would save less than [MIN_SAVED_MS]. A null answer means "upload what you already have".
      *
-     * Output is 16 kHz mono PCM16 WAV — the format the recorder itself produces.
+     * Output is 16 kHz mono PCM16 WAV — the format the recorder itself produces. A long recording is worked
+     * through five minutes at a time (issue #537). [stretch] keeps the first and last samples it is given
+     * as they are, so two stretches in a row meet without a step.
      */
     suspend fun process(input: File, output: File, rate: Float): File? = withContext(Dispatchers.Default) {
         if (rate <= 1f) return@withContext null
         val startedNanos = System.nanoTime()
-        val samples = runCatching { AudioDecode.decodeToMono16k(input) }.getOrNull() ?: return@withContext null
-        if (samples.size < MIN_SAMPLES) return@withContext null
-        val sped = stretch(samples, rate)
         val rateHz = AudioDecode.TARGET_SAMPLE_RATE
-        val savedMs = (samples.size - sped.size).toLong() * 1000L / rateHz
-        if (savedMs < MIN_SAVED_MS) return@withContext null
-        val written = runCatching { writeWav(sped, rateHz, output) }.getOrElse {
+        var before = 0L
+        var after = 0L
+        val written = runCatching {
+            AudioDecode.decode(input) { ensureActive() }.use { audio ->
+                audio.size >= MIN_SAMPLES && AudioWav.write(output, rateHz, checkpoint = { ensureActive() }) { append ->
+                    var start = 0
+                    while (start < audio.size) {
+                        ensureActive()
+                        val count = minOf(DecodedAudio.MEMORY_SAMPLES, audio.size - start)
+                        val samples = audio.slice(start, start + count)
+                        val sped = stretch(samples, rate)
+                        append(sped)
+                        before += samples.size
+                        after += sped.size
+                        start += count
+                    }
+                }
+            }
+        }.getOrElse { error ->
+            runCatching { output.delete() }
+            if (error is CancellationException) throw error
+            false
+        }
+        if (!written) return@withContext null
+        val savedMs = (before - after) * 1000L / rateHz
+        if (savedMs < MIN_SAVED_MS) {
             runCatching { output.delete() }
             return@withContext null
         }
         Log.i(
             LOG_TAG,
-            "speedUp rate=$rate inMs=${samples.size.toLong() * 1000L / rateHz} " +
-                "outMs=${sped.size.toLong() * 1000L / rateHz} savedMs=$savedMs " +
+            "speedUp rate=$rate inMs=${before * 1000L / rateHz} " +
+                "outMs=${after * 1000L / rateHz} savedMs=$savedMs " +
                 "tookMs=${(System.nanoTime() - startedNanos) / 1_000_000L}",
         )
-        written
+        output
     }
 
     /**
@@ -197,11 +221,5 @@ object AudioSpeedUp {
             energy += v * v
         }
         return dot / sqrt(energy + 1e-9f)
-    }
-
-    /** Writes [samples] as 16 kHz mono PCM16 WAV. */
-    private fun writeWav(samples: FloatArray, sampleRate: Int, output: File): File {
-        check(AudioWav.write(samples, sampleRate, output)) { "could not write ${output.name}" }
-        return output
     }
 }

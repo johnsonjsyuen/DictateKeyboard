@@ -25,6 +25,7 @@ import com.k2fsa.sherpa.onnx.Vad
 import com.k2fsa.sherpa.onnx.VadModelConfig
 import dev.patrickgold.florisboard.dictate.TranscriptJoin
 import dev.patrickgold.florisboard.dictate.audio.AudioDecode
+import dev.patrickgold.florisboard.dictate.audio.DecodedAudio
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
@@ -133,6 +134,9 @@ class LocalTranscriptionProvider(
      *
      * Compares elapsed time rather than a precomputed deadline: `nanoTime`'s origin is arbitrary, so
      * adding to it is the one form of this that can overflow.
+     *
+     * Also where a job that was cancelled in the meantime ends. For a dictation that hardly matters, but a
+     * shared recording can be hours long and would go on using the processor for minutes (#537).
      */
     private fun throwTimeout(): Nothing {
         throw DictateApiException(
@@ -187,7 +191,11 @@ class LocalTranscriptionProvider(
         val streaming = LocalModelCatalog.isStreaming(modelDir.name)
 
         val decoded = try {
-            AudioDecode.decodeToMono16k(request.audioFile)
+            AudioDecode.decode(request.audioFile) { checkDeadline() }
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: DictateApiException) {
+            throw e
         } catch (t: Throwable) {
             throw DictateApiException(
                 DictateApiException.Kind.FORMAT_NOT_SUPPORTED,
@@ -195,55 +203,68 @@ class LocalTranscriptionProvider(
                 t,
             )
         }
-        // Before the VAD sees it, for the models that need it: in a whisper-quiet recording the VAD
-        // finds too little speech to cut it properly. Track the gain already applied so any per-piece
-        // normalization stays within the overall RecognizerInput.MAX_GAIN ceiling.
-        val (samples, wholeGain) = if (raisesQuietAudio) {
-            RecognizerInput.raiseQuietWithGain(decoded)
-        } else {
-            decoded to 1f
-        }
-        val remainingPieceMaxGain = if (raisesQuietAudio) RecognizerInput.MAX_GAIN / wholeGain else 1f
-
-        val language = recognizerLanguage(request.language)
-
-        if (streaming) {
-            return TranscriptionResult(tightened(transcribeStreaming(samples)))
-        }
-
-        val text = try {
-            OnlineRecognizerCache.unload()
-            val recognizer = RecognizerCache.acquire(modelDir, selection(), language)
-            // Return the recognizer to the cache when done so a memory-pressure / idle unload can free
-            // it safely (never mid-decode) — see [RecognizerCache].
-            try {
-                val vadFile = File(modelDir, VAD)
-                // Past what this model takes in one go, segment at speech pauses (VAD) so the tail
-                // isn't dropped. Anything shorter takes the single-pass path — no VAD overhead, and
-                // no seam for punctuation to fall through. See [maxSegmentSeconds].
-                if (vadFile.exists() && samples.size > singlePassSamples) {
-                    transcribeSegmented(recognizer, vadFile, samples, remainingPieceMaxGain)
-                } else {
-                    val parts = StringBuilder()
-                    appendDecoded(recognizer, samples, parts, remainingPieceMaxGain)
-                    parts.toString()
-                }
-            } finally {
-                RecognizerCache.endUse()
+        return decoded.use {
+            // Before the VAD sees it, for the models that need it: in a whisper-quiet recording the VAD
+            // finds too little speech to cut it properly. Track the gain already applied so any per-piece
+            // normalization stays within the overall RecognizerInput.MAX_GAIN ceiling.
+            val wholeGain = if (raisesQuietAudio) RecognizerInput.gainFor(decoded.peak { checkDeadline() }) else 1f
+            val remainingPieceMaxGain = if (raisesQuietAudio) RecognizerInput.remainingMaxGain(wholeGain) else 1f
+            val input = Input(decoded, wholeGain)
+            val text = if (streaming) {
+                transcribeStreaming(input)
+            } else {
+                transcribeOffline(input, recognizerLanguage(request.language), remainingPieceMaxGain)
             }
-        } catch (e: CancellationException) {
-            throw e
-        } catch (e: DictateApiException) {
-            throw e
-        } catch (t: Throwable) {
-            throw DictateApiException(
-                DictateApiException.Kind.UNKNOWN,
-                "On-device transcription failed",
-                t,
-            )
+            TranscriptionResult(tightened(text))
         }
+    }
 
-        return TranscriptionResult(tightened(text))
+    /** The recording as the recognizer is to hear it, read piece by piece: it may be hours long (#537). */
+    private class Input(private val audio: DecodedAudio, private val gain: Float) {
+        val size: Int get() = audio.size
+        val isLong: Boolean get() = audio.isLong
+
+        fun slice(from: Int, to: Int): FloatArray {
+            val samples = audio.slice(from, to)
+            if (gain != 1f) for (i in samples.indices) samples[i] *= gain
+            return samples
+        }
+    }
+
+    private fun transcribeOffline(
+        input: Input,
+        language: String,
+        remainingPieceMaxGain: Float,
+    ): String = try {
+        OnlineRecognizerCache.unload()
+        val recognizer = RecognizerCache.acquire(modelDir, selection(), language)
+        // Return the recognizer to the cache when done so a memory-pressure / idle unload can free
+        // it safely (never mid-decode) — see [RecognizerCache].
+        try {
+            val vadFile = File(modelDir, VAD)
+            // Past what this model takes in one go, segment at speech pauses (VAD) so the tail
+            // isn't dropped. Anything shorter takes the single-pass path — no VAD overhead, and
+            // no seam for punctuation to fall through. See [maxSegmentSeconds].
+            if (vadFile.exists() && input.size > singlePassSamples) {
+                transcribeSegmented(recognizer, vadFile, input, remainingPieceMaxGain)
+            } else {
+                val parts = StringBuilder()
+                appendDecodedInput(recognizer, input, parts, remainingPieceMaxGain)
+                parts.toString()
+            }
+        } finally {
+            RecognizerCache.endUse()
+        }
+    } catch (e: CancellationException) {
+        throw e
+    } catch (e: DictateApiException) {
+        throw e
+    } catch (t: Throwable) {
+        throw DictateApiException(
+            DictateApiException.Kind.UNKNOWN,
+            "On-device transcription failed",
+            t,
+        )
     }
 
     private fun selection() = numThreads?.let {
@@ -300,7 +321,7 @@ class LocalTranscriptionProvider(
      * 30 s window to work around here, so this needs neither the VAD nor a length cap — the recognizer
      * consumes audio incrementally by construction.
      */
-    private fun transcribeStreaming(samples: FloatArray): String {
+    private fun transcribeStreaming(input: Input): String {
         RecognizerCache.unload()
         val recognizer = OnlineRecognizerCache.acquire(modelDir, numThreads ?: 2)
         try {
@@ -311,11 +332,12 @@ class LocalTranscriptionProvider(
             }
             try {
                 var offset = 0
-                while (offset < samples.size) {
+                while (offset < input.size) {
                     checkDeadline()
-                    val end = minOf(offset + STREAM_CHUNK, samples.size)
-                    stream.acceptWaveform(samples.copyOfRange(offset, end), AudioDecode.TARGET_SAMPLE_RATE)
-                    offset = end
+                    val count = minOf(STREAM_CHUNK, input.size - offset)
+                    val chunk = input.slice(offset, offset + count)
+                    stream.acceptWaveform(chunk, AudioDecode.TARGET_SAMPLE_RATE)
+                    offset += chunk.size
                     while (recognizer.isReady(stream)) recognizer.decode(stream)
                     if (recognizer.isEndpoint(stream)) {
                         collect()
@@ -362,12 +384,12 @@ class LocalTranscriptionProvider(
     /**
      * Long-audio path: a Silero VAD splits the waveform into speech segments (each capped well under
      * Whisper's 30 s window), every segment is transcribed and the texts are joined in order. Falls back
-     * to a single pass if the VAD detects no speech at all.
+     * to a single pass if the VAD detects no speech at all, except in a recording too long for one.
      */
     private fun transcribeSegmented(
         recognizer: LocalBatchRecognizer,
         vadFile: File,
-        samples: FloatArray,
+        input: Input,
         remainingMaxGain: Float,
     ): String {
         val vad = Vad(
@@ -387,19 +409,13 @@ class LocalTranscriptionProvider(
         )
         val parts = StringBuilder()
         try {
-            val window = FloatArray(VAD_WINDOW)
             var i = 0
-            while (i < samples.size) {
+            while (i < input.size) {
                 checkDeadline()
-                val end = minOf(i + VAD_WINDOW, samples.size)
-                val chunk = if (end - i == VAD_WINDOW) {
-                    samples.copyInto(window, destinationOffset = 0, startIndex = i, endIndex = end)
-                    window
-                } else {
-                    samples.copyOfRange(i, end)
-                }
-                vad.acceptWaveform(chunk)
-                i = end
+                val count = minOf(VAD_WINDOW, input.size - i)
+                val window = input.slice(i, i + count)
+                vad.acceptWaveform(window)
+                i += window.size
                 drainSegments(vad, recognizer, parts, remainingMaxGain)
             }
             vad.flush()
@@ -407,10 +423,13 @@ class LocalTranscriptionProvider(
         } finally {
             vad.release()
         }
-        return parts.toString().trim().ifBlank {
+        val text = parts.toString().trim()
+        return if (text.isBlank() && !input.isLong) {
             val fallback = StringBuilder()
-            appendDecoded(recognizer, samples, fallback, remainingMaxGain)
+            appendDecodedInput(recognizer, input, fallback, remainingMaxGain)
             fallback.toString()
+        } else {
+            text
         }
     }
 
@@ -423,6 +442,26 @@ class LocalTranscriptionProvider(
         while (!vad.empty()) {
             appendDecoded(recognizer, vad.front().samples, out, remainingMaxGain)
             vad.pop()
+        }
+    }
+
+    /**
+     * Decodes [input] in pieces bounded by [maxSegmentSamples], reading lazily through [Input] so even
+     * a recording without a VAD never needs to be materialized as one array in memory.
+     */
+    private fun appendDecodedInput(
+        recognizer: LocalBatchRecognizer,
+        input: Input,
+        out: StringBuilder,
+        remainingMaxGain: Float = 1f,
+    ) {
+        var offset = 0
+        while (offset < input.size) {
+            checkDeadline()
+            val end = offset + minOf(maxSegmentSamples, input.size - offset)
+            val piece = input.slice(offset, end)
+            TranscriptJoin.appendPiece(out, decodeOnce(recognizer, piece, remainingMaxGain), tighteningSymbols)
+            offset = end
         }
     }
 
@@ -440,7 +479,7 @@ class LocalTranscriptionProvider(
         var offset = 0
         while (offset < samples.size) {
             checkDeadline()
-            val end = minOf(offset + maxSegmentSamples, samples.size)
+            val end = offset + minOf(maxSegmentSamples, samples.size - offset)
             val piece = if (offset == 0 && end == samples.size) samples else samples.copyOfRange(offset, end)
             TranscriptJoin.appendPiece(out, decodeOnce(recognizer, piece, remainingMaxGain), tighteningSymbols)
             offset = end

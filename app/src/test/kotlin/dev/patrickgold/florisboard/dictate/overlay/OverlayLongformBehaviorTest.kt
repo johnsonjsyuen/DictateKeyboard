@@ -96,4 +96,76 @@ class OverlayLongformBehaviorTest {
         assertTrue(DictateController.resolveOverlayInsertFailureNotice(nonResendNotice, insertError) === insertError)
         assertTrue(DictateController.resolveOverlayInsertFailureNotice(null, insertError) === insertError)
     }
+
+    @Test
+    fun `sensitive overlay sessions suppress live captions and clipboard paste fallback`() {
+        assertTrue(
+            DictateController.shouldShowOverlayPreview(
+                target = OutputTarget.OVERLAY,
+                livePromptArmed = false,
+                hidePreviewPref = false,
+                sensitive = false,
+            ),
+        )
+        assertFalse(
+            DictateController.shouldShowOverlayPreview(
+                target = OutputTarget.OVERLAY,
+                livePromptArmed = false,
+                hidePreviewPref = false,
+                sensitive = true,
+            ),
+        )
+        assertTrue(
+            DictateController.shouldAllowOverlayClipboardPaste(
+                capturedSensitive = false,
+                nodeIsPassword = false,
+            ),
+        )
+        assertFalse(
+            DictateController.shouldAllowOverlayClipboardPaste(
+                capturedSensitive = true,
+                nodeIsPassword = false,
+            ),
+        )
+        assertFalse(
+            DictateController.shouldAllowOverlayClipboardPaste(
+                capturedSensitive = false,
+                nodeIsPassword = true,
+            ),
+        )
+    }
+
+    @Test
+    fun `complete segmented recordings retain temporary recovery audio for spoken-command rewording`() {
+        // History retention OFF and all segments succeeded, but spoken command will run requestReword().
+        assertTrue(
+            DictateController.shouldKeepAudioForSegmentedEnd(
+                keepAudio = false,
+                incomplete = false,
+                spokenCommandWillReword = true,
+                sensitive = false,
+                resendEnabled = true,
+            ),
+        )
+        // Never keep recovery audio for sensitive/password dictations even on spoken command.
+        assertFalse(
+            DictateController.shouldKeepAudioForSegmentedEnd(
+                keepAudio = false,
+                incomplete = false,
+                spokenCommandWillReword = true,
+                sensitive = true,
+                resendEnabled = true,
+            ),
+        )
+        // Normal complete dictation without history retention or spoken command needs no merge.
+        assertFalse(
+            DictateController.shouldKeepAudioForSegmentedEnd(
+                keepAudio = false,
+                incomplete = false,
+                spokenCommandWillReword = false,
+                sensitive = false,
+                resendEnabled = true,
+            ),
+        )
+    }
 }
