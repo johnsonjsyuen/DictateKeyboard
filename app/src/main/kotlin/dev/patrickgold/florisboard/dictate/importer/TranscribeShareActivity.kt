@@ -54,7 +54,24 @@ class TranscribeShareActivity : ComponentActivity() {
     private val picked = mutableStateOf<List<Uri>?>(null)
 
     /** Share copies owned by this screen instance, deleted individually when this screen finishes. */
-    private val ownedShareFiles = java.util.Collections.synchronizedList(mutableListOf<File>())
+    private val shareFilesLock = Any()
+    private var finishedForCleanup = false
+    private val ownedShareFiles = mutableListOf<File>()
+
+    private fun registerOwnedShareFile(file: File) {
+        val deleteNow = synchronized(shareFilesLock) {
+            if (finishedForCleanup) {
+                true
+            } else {
+                ownedShareFiles.add(file)
+                false
+            }
+        }
+        if (deleteNow) {
+            ImportTranscriber.clearUnfinishedFor(file)
+            runCatching { file.parentFile?.deleteRecursively() }
+        }
+    }
 
     private val picker = registerForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
         // Backing out of the picker means backing out of the whole screen: it was opened to transcribe
@@ -88,7 +105,7 @@ class TranscribeShareActivity : ComponentActivity() {
                             TranscribeShareScreen(
                                 uris = uris,
                                 onClose = { finish() },
-                                onShareFileOwned = { ownedShareFiles.add(it) },
+                                onShareFileOwned = ::registerOwnedShareFile,
                             )
                         }
                     }
@@ -104,7 +121,8 @@ class TranscribeShareActivity : ComponentActivity() {
         // keeps its audio untouched. When the last screen closes, sweep any leftover cache directories.
         openScreens--
         if (isFinishing) {
-            val files = synchronized(ownedShareFiles) {
+            val files = synchronized(shareFilesLock) {
+                finishedForCleanup = true
                 ownedShareFiles.toList().also { ownedShareFiles.clear() }
             }
             for (file in files) {
@@ -229,6 +247,8 @@ fun copySharedFile(
     context: Context,
     uri: Uri,
     header: SharedFileHeader? = null,
+    onTargetCreated: (File) -> Unit = {},
+    checkpoint: () -> Unit = {},
     onProgress: (copied: Long, total: Long) -> Unit = { _, _ -> },
 ): Pair<File, SharedFileInfo>? {
     val resolved = header ?: readSharedFileHeader(context, uri)
@@ -237,13 +257,17 @@ fun copySharedFile(
     val shareRoot = File(context.cacheDir, ImportTranscriber.SHARE_DIR)
     val dir = File(shareRoot, "share_${System.nanoTime()}_${shareCopySeq.incrementAndGet()}").apply { mkdirs() }
     val target = File(dir, safeName)
-    val copied = runCatching {
+    // Register ownership before bytes are written so cancellation during copy or dispatcher return
+    // can never orphan the copied file even while another share screen keeps openScreens > 0.
+    onTargetCreated(target)
+    val copied = try {
         context.contentResolver.openInputStream(uri)?.use { input ->
             target.outputStream().use { output ->
                 val buffer = ByteArray(64 * 1024)
                 var moved = 0L
                 var reportedAtNanos = 0L
                 while (true) {
+                    checkpoint()
                     val read = input.read(buffer)
                     if (read < 0) break
                     output.write(buffer, 0, read)
@@ -259,9 +283,13 @@ fun copySharedFile(
                 }
                 onProgress(moved, if (size > 0L) size else moved)
             }
-        } ?: return@runCatching false
-        true
-    }.getOrDefault(false)
+        } != null
+    } catch (e: kotlinx.coroutines.CancellationException) {
+        runCatching { dir.deleteRecursively() }
+        throw e
+    } catch (_: Throwable) {
+        false
+    }
     if (!copied || !target.exists() || target.length() == 0L) {
         runCatching { dir.deleteRecursively() }
         return null

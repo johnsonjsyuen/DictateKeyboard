@@ -97,6 +97,7 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import org.florisboard.lib.compose.stringRes
@@ -282,7 +283,13 @@ fun TranscribeShareScreen(
         fromVideo = ImportStages.looksLikeVideo(header.displayName)
         progress = ImportProgress(ImportStage.COPY, fraction = 0f)
         val copied = withContext(Dispatchers.IO) {
-            copySharedFile(context, uri, header) { moved, total ->
+            copySharedFile(
+                context = context,
+                uri = uri,
+                header = header,
+                onTargetCreated = onShareFileOwned,
+                checkpoint = { ensureActive() },
+            ) { moved, total ->
                 report(
                     ImportProgress(
                         stage = ImportStage.COPY,
@@ -304,7 +311,6 @@ fun TranscribeShareScreen(
             error = context.getString(R.string.dictate__import_not_audio)
             return@LaunchedEffect
         }
-        onShareFileOwned(copied.first)
         audio = copied.first
         info = copied.second
         prompts.value = withContext(Dispatchers.IO) {

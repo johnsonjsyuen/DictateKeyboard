@@ -2087,7 +2087,7 @@ object DictateController {
                     inFlightResend = RetainedAudio(
                         audioFile, RetainReason.FAILED, live, recordedSeconds,
                         historyId = pendingHistoryId ?: replayHistoryId,
-                        source = historySource,
+                        source = source,
                     )
                 }
                 reconcileActiveLanguage() // correct a stale active language before it's read for the request
@@ -2376,7 +2376,7 @@ object DictateController {
                     audioFile, live, recordedSeconds,
                     historyId = pendingHistoryId ?: replayHistoryId,
                     force = e.kind in EXPORTABLE_ERROR_KINDS,
-                    source = historySource,
+                    source = source,
                 )
                 _state.value = apiError(
                     e, appContext, canResend = keepAudio,
@@ -2394,7 +2394,7 @@ object DictateController {
                 keepAudio = retainFailedAudio(
                     audioFile, live, recordedSeconds,
                     historyId = pendingHistoryId ?: replayHistoryId,
-                    source = historySource,
+                    source = source,
                 )
                 _state.value = UiState.Error(
                     message = appContext.getString(errorMessageRes(DictateApiException.Kind.UNKNOWN, stage)),
