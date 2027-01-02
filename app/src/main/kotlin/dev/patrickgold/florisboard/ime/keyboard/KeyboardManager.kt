@@ -269,8 +269,23 @@ class KeyboardManager(context: Context) : InputKeyEventReceiver {
         reevaluateInputShiftState()
     }
 
+    /**
+     * Monotonic generation incremented on every internal keyboard field open, close, or focus change
+     * so reopening the same internal field (e.g. emoji search) without changing the underlying app
+     * editor still receives a distinct field identity token and invalidates prior preview/punctuation state.
+     */
+    private val internalFieldSession = InternalFieldSessionTracker()
+
+    fun activeInternalFieldGeneration(): Long = internalFieldSession.generation()
+
+    private fun onInternalFieldTransition() {
+        internalFieldSession.nextGeneration()
+        dev.patrickgold.florisboard.dictate.DictateController.onImeFieldChanged()
+    }
+
     /** A field opening with nothing typed yet: empty, the cursor at its start, the shift of a new field. */
     private fun startField(query: MutableStateFlow<String?>) {
+        onInternalFieldTransition()
         fieldSelection.value = null
         fieldCursor.value = 0
         fieldAutoCorrection = null
@@ -516,6 +531,17 @@ class KeyboardManager(context: Context) : InputKeyEventReceiver {
             }
             clipboardManager.primaryClipFlow.collectLatestIn(scope) {
                 updateActiveEvaluators()
+            }
+            scope.launch {
+                var lastFocused = translateFocused.value
+                translateFocused.collect { focused ->
+                    if (focused != lastFocused) {
+                        lastFocused = focused
+                        if (translateQuery.value != null) {
+                            onInternalFieldTransition()
+                        }
+                    }
+                }
             }
             scope.launch {
                 combine(
@@ -1685,6 +1711,7 @@ class KeyboardManager(context: Context) : InputKeyEventReceiver {
         closeClipboardSearch(returnToPanel = false)
         activeState.imeUiMode = ImeUiMode.TEXT
         translateBar.open()
+        onInternalFieldTransition()
         reevaluateInputShiftState()
     }
 
@@ -1692,6 +1719,7 @@ class KeyboardManager(context: Context) : InputKeyEventReceiver {
     fun closeTranslate(finish: Boolean = true) {
         if (translateQuery.value == null) return
         translateBar.close(finish)
+        onInternalFieldTransition()
         reevaluateInputShiftState()
     }
 
@@ -1946,6 +1974,7 @@ class KeyboardManager(context: Context) : InputKeyEventReceiver {
     fun closeEmojiSearch(returnToMedia: Boolean = true) {
         if (emojiSearchQuery.value == null) return
         emojiSearchQuery.value = null
+        onInternalFieldTransition()
         if (returnToMedia) activeState.imeUiMode = ImeUiMode.MEDIA
     }
 
@@ -1988,6 +2017,7 @@ class KeyboardManager(context: Context) : InputKeyEventReceiver {
     fun closeClipboardSearch(returnToPanel: Boolean = true) {
         if (clipboardSearchQuery.value == null) return
         clipboardSearchQuery.value = null
+        onInternalFieldTransition()
         if (returnToPanel) activeState.imeUiMode = ImeUiMode.CLIPBOARD
     }
 
@@ -2006,6 +2036,7 @@ class KeyboardManager(context: Context) : InputKeyEventReceiver {
     fun closeStickerSearch(returnToPanel: Boolean = true) {
         if (stickerSearchQuery.value == null) return
         stickerSearchQuery.value = null
+        onInternalFieldTransition()
         if (returnToPanel) activeState.imeUiMode = ImeUiMode.STICKER
     }
 
@@ -2034,6 +2065,7 @@ class KeyboardManager(context: Context) : InputKeyEventReceiver {
     fun closeGifSearch(returnToPanel: Boolean = true) {
         if (gifSearchQuery.value == null) return
         gifSearchQuery.value = null
+        onInternalFieldTransition()
         if (returnToPanel) activeState.imeUiMode = ImeUiMode.GIF
     }
 
@@ -2598,3 +2630,19 @@ internal fun resolveEnterPopupAction(enterSendsKeyPress: Boolean): EnterPopupAct
     if (enterSendsKeyPress) EnterPopupAction.LITERAL_LINE_BREAK else EnterPopupAction.KEY_PRESS
 
 internal fun shouldExpandSnippetOnLineBreak(isRawInputEditor: Boolean): Boolean = !isRawInputEditor
+
+/**
+ * Tracks a monotonic generation for internal keyboard fields (translate bar, emoji/GIF/sticker/clipboard
+ * search) so closing and reopening the same field without changing the host app editor still produces a
+ * distinct field identity token.
+ */
+internal class InternalFieldSessionTracker {
+    private val gen = java.util.concurrent.atomic.AtomicLong(0L)
+
+    fun generation(): Long = gen.get()
+
+    fun nextGeneration(): Long = gen.incrementAndGet()
+
+    fun formatToken(imeFieldGen: Long, field: KeyboardManager.InternalField): String =
+        "ime-internal:$imeFieldGen:${gen.get()}:${field.name}"
+}

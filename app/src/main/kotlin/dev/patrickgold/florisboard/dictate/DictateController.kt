@@ -398,11 +398,47 @@ object DictateController {
         val fieldToken: String,
     )
 
-    /** Clears held full-stop state and invalidates active IME field identity on field change. */
+    /**
+     * Atomically relinquishes any active live preview when focus leaves its owning field so subsequent
+     * partials, cancellations, or finalizations can never apply diffs or clears against the wrong editor.
+     */
+    private fun relinquishActivePreview() {
+        if (realtimeShown.isNotEmpty()) {
+            realtimeHandedOver = realtimeShownTranscript
+            realtimeShown.setLength(0)
+        }
+        activePreviewFieldToken = null
+    }
+
+    /**
+     * Verifies that any currently shown live preview still belongs to the active field; if focus moved
+     * or ownership is missing, relinquishes the preview safely without touching the new editor.
+     */
+    private fun ensurePreviewOwnedOrRelinquish(appContext: Context): Boolean {
+        if (realtimeShown.isEmpty()) return true
+        val owner = activePreviewFieldToken
+        val current = currentFieldToken(appContext)
+        if (owner == null || owner != current) {
+            relinquishActivePreview()
+            return false
+        }
+        return true
+    }
+
+    /** Clears [realtimeShown] from the editor ONLY when the current field still owns that preview. */
+    private fun clearOwnedPreview(appContext: Context) {
+        if (ensurePreviewOwnedOrRelinquish(appContext) && realtimeShown.isNotEmpty()) {
+            runCatching { sink(appContext).clearDictationPreview(realtimeShown.toString()) }
+        }
+        realtimeShown.setLength(0)
+        activePreviewFieldToken = null
+    }
+
+    /** Clears held full-stop state and atomically relinquishes any active IME preview on field change. */
     fun onImeFieldChanged() {
         imeFieldSessionGen.incrementAndGet()
         heldFullStop = null
-        activePreviewFieldToken = null
+        relinquishActivePreview()
     }
 
     internal fun currentHeldFullStop(): HeldFullStop? = heldFullStop
@@ -413,12 +449,10 @@ object DictateController {
 
     private fun currentFieldToken(appContext: Context): String? = when (outputTarget) {
         OutputTarget.IME -> {
-            val internalField = runCatching {
-                val keyboardManager by appContext.keyboardManager()
-                keyboardManager.activeInternalField()
-            }.getOrNull()
+            val keyboardManager = runCatching { appContext.keyboardManager().value }.getOrNull()
+            val internalField = keyboardManager?.activeInternalField()
             if (internalField != null) {
-                "ime-internal:${imeFieldSessionGen.get()}:${internalField.name}"
+                "ime-internal:${imeFieldSessionGen.get()}:${keyboardManager.activeInternalFieldGeneration()}:${internalField.name}"
             } else {
                 val info = runCatching {
                     val editorInstance by appContext.editorInstance()
@@ -562,9 +596,23 @@ object DictateController {
     }
 
     /**
+     * Production drain step for realtime finalization: yields to let already-queued Main callbacks enter,
+     * then acquires [mutex] so any in-flight preview suspended on dictionary loading finishes before
+     * callback rejection runs.
+     */
+    internal suspend fun drainRealtimePreviews(
+        mutex: Mutex = realtimePreviewMutex,
+        onBeforeLock: () -> Unit = {},
+    ) {
+        yield()
+        onBeforeLock()
+        mutex.withLock { }
+    }
+
+    /**
      * Validates session generation, target field identity, and preview eligibility both before and after
-     * a potentially suspending [resolveSeam] call (e.g. dictionary load). If focus moved to a different
-     * field or a non-previewable/sensitive target, invokes [onFieldChanged] and skips writing.
+     * a potentially suspending [resolveSeam] call (e.g. dictionary load). A shown preview with a missing
+     * or mismatched owner token is immediately relinquished without touching the new editor.
      */
     internal suspend fun <S> runValidatedPreviewWrite(
         isStillValid: () -> Boolean,
@@ -578,7 +626,7 @@ object DictateController {
     ): Boolean {
         if (!isStillValid()) return false
         val fieldBefore = captureFieldIdentity()
-        if (hasShownPreview() && activeFieldIdentity() != null && activeFieldIdentity() != fieldBefore) {
+        if (hasShownPreview() && (activeFieldIdentity() == null || activeFieldIdentity() != fieldBefore)) {
             onFieldChanged()
             return false
         }
@@ -592,6 +640,21 @@ object DictateController {
         if (!canShowPreview()) return false
         applyPreview(seam, fieldBefore)
         return true
+    }
+
+    /**
+     * Resolves a final-commit seam across a potentially suspending dictionary lookup and revalidates
+     * that the owning IME field identity has not changed before text insertion or auto-enter runs.
+     */
+    internal suspend fun <S> resolveFinalCommitSeam(
+        requireSameField: Boolean,
+        captureFieldIdentity: () -> String?,
+        resolveSeam: suspend () -> S,
+    ): Pair<S, Boolean> {
+        val before = captureFieldIdentity()
+        val seam = resolveSeam()
+        val stillSameField = !requireSameField || (before != null && captureFieldIdentity() == before)
+        return seam to stillSameField
     }
 
     /**
@@ -1639,8 +1702,7 @@ object DictateController {
         realtimeLocalModel = null
         realtimeClosed = null
         _interimText.value = ""
-        realtimeContext?.let { ctx -> runCatching { sink(ctx).clearDictationPreview(realtimeShown.toString()) } }
-        realtimeShown.setLength(0)
+        realtimeContext?.let { ctx -> clearOwnedPreview(ctx) }
         previewUnseen = null
         realtimeTranscript.setLength(0)
         realtimeContext = null
@@ -2795,13 +2857,20 @@ object DictateController {
         // What the field now ends in, separator included, when it is this dictation as written (#468).
         var inField = ""
         // Capture the target field identity and generation AT INSERTION so a focus change during
-        // suspending post-commit work (e.g. rememberLastDictation) never binds held punctuation to the wrong field.
+        // suspending dictionary lookup or post-commit work never inserts into the wrong field or binds
+        // held punctuation to another editor.
         val insertFieldGen = imeFieldSessionGen.get()
         val insertFieldToken = currentFieldToken(appContext)
+        val originalSensitive = isSensitiveDictationField(appContext)
+        val requireSameImeField = outputTarget == OutputTarget.IME
+        var committedToField = true
         if (finalizeViaComposing) {
             // Realtime (#128): replace the live-streamed preview with the finished (reworded) result via the
             // minimal diff, then honor auto-enter — instead of committing on top of the preview.
             val outSink = sink(appContext)
+            // Validate preview ownership BEFORE checking edits so a focus switch to another editor
+            // (including an unreadable terminal) never applies diffs against the wrong field.
+            ensurePreviewOwnedOrRelinquish(appContext)
             // Edited while it was being finished (#421): what the user saw is theirs, finished or not, so
             // the finished text has nothing left to replace. Only words that never reached the field are
             // still to be written, as they were heard. Measure against the original un-seamed
@@ -2815,40 +2884,57 @@ object DictateController {
                 outputText
             }
             // A preview already on screen carries the seam decided at its first word; asking the field now
-            // would find our own preview in front of the cursor.
-            val seam = when {
-                continued.isEmpty() -> Seam.NONE
-                realtimeShown.isNotEmpty() -> dictationSeam
-                else -> seamFor(appContext, continued)
-            }
+            // would find our own preview in front of the cursor. Revalidate IME field identity after any
+            // suspending seam lookup so focus changes to another editor (e.g. password field) never commit there.
+            val (seam, sameField) = resolveFinalCommitSeam(
+                requireSameField = requireSameImeField,
+                captureFieldIdentity = { currentFieldToken(appContext) },
+                resolveSeam = {
+                    when {
+                        continued.isEmpty() -> Seam.NONE
+                        realtimeShown.isNotEmpty() -> dictationSeam
+                        else -> seamFor(appContext, continued)
+                    }
+                },
+            )
             lead = seam.lead
             val written = if (isLive) continued else seam.body(continued)
             if (!isLive) trail = seam.trail(written)
             continues = seam.continues
             if (!edited) casedOutput = written
-            // Off the main thread for the overlay, like every other accessibility write: this one ends
-            // in the same resolve-focus-write-verify round trip (see [writeToSink]).
-            val landed = if (outputTarget == OutputTarget.OVERLAY) {
-                withContext(Dispatchers.IO) {
+            if (!sameField) {
+                // Focus moved to another editor while resolving the seam: skip writing and auto-enter
+                // into the wrong field, and fall through so history & last-dictation preserve the text.
+                committedToField = false
+                realtimeShown.setLength(0)
+                activePreviewFieldToken = null
+                realtimeTranscript.setLength(0)
+            } else {
+                // Off the main thread for the overlay, like every other accessibility write: this one ends
+                // in the same resolve-focus-write-verify round trip (see [writeToSink]).
+                val landed = if (outputTarget == OutputTarget.OVERLAY) {
+                    withContext(Dispatchers.IO) {
+                        outSink.commitDictationFinal(lead + written + trail, realtimeShown.toString())
+                    }
+                } else {
                     outSink.commitDictationFinal(lead + written + trail, realtimeShown.toString())
                 }
-            } else {
-                outSink.commitDictationFinal(lead + written + trail, realtimeShown.toString())
+                realtimeShown.setLength(0)
+                activePreviewFieldToken = null
+                realtimeTranscript.setLength(0)
+                // This branch never went through commitOutput, so it never saw the insert-failure check
+                // either (issue #277) — a swallowed write finished as Idle, i.e. a green check.
+                if (reportOverlayInsertFailure(appContext, landed, outputText)) {
+                    rememberLastDictation(appContext, outputText)
+                    recordHistory(appContext, outputText, originalForHistory, recordedSeconds, capture, reworded = isLive)
+                    discardRetainedAudio()
+                    return
+                }
+                if (!edited) inField = lead + written + trail
+                // Not after an edit at the last moment: the user is in the middle of the text, and auto-enter
+                // would send it.
+                if (prefs.dictate.autoEnter.get() && outputText.isNotEmpty() && !edited) outSink.performEnter()
             }
-            realtimeShown.setLength(0)
-            realtimeTranscript.setLength(0)
-            // This branch never went through commitOutput, so it never saw the insert-failure check
-            // either (issue #277) — a swallowed write finished as Idle, i.e. a green check.
-            if (reportOverlayInsertFailure(appContext, landed, outputText)) {
-                rememberLastDictation(appContext, outputText)
-                recordHistory(appContext, outputText, originalForHistory, recordedSeconds, capture, reworded = isLive)
-                discardRetainedAudio()
-                return
-            }
-            if (!edited) inField = lead + written + trail
-            // Not after an edit at the last moment: the user is in the middle of the text, and auto-enter
-            // would send it.
-            if (prefs.dictate.autoEnter.get() && outputText.isNotEmpty() && !edited) outSink.performEnter()
         } else {
             // Safety net (#214): for the floating button, optionally copy every dictation to the system
             // clipboard so nothing is lost if the accessibility insert is silently swallowed (the known
@@ -2860,33 +2946,41 @@ object DictateController {
             ) {
                 copyToSystemClipboard(appContext, outputText)
             }
-            val seam = seamFor(appContext, outputText)
+            val (seam, sameField) = resolveFinalCommitSeam(
+                requireSameField = requireSameImeField,
+                captureFieldIdentity = { currentFieldToken(appContext) },
+                resolveSeam = { seamFor(appContext, outputText) },
+            )
             lead = seam.lead
             if (!isLive) {
                 casedOutput = seam.body(outputText)
                 trail = seam.trail(casedOutput)
             }
             continues = seam.continues
-            val committed = commitOutput(appContext, lead + casedOutput + trail)
-            if (committed) latencyTrace?.let { logLatency(it, "outputCommitted") }
-            if (committed) inField = lead + casedOutput + trail
-            // Floating button (#156): the accessibility insert can be silently swallowed by some app fields
-            // (Gemini's Compose box, WebViews). Don't flash a false green check — surface an error, and
-            // put the text somewhere the user can actually reach.
-            if (!committed && outputTarget == OutputTarget.OVERLAY && outputText.isNotEmpty()) {
-                rememberLastDictation(appContext, outputText)
-                if (capture?.isReplay != true) {
-                    DictateStats.recordDictation(prefs, outputText, recordedSeconds)
+            if (!sameField) {
+                committedToField = false
+            } else {
+                val committed = commitOutput(appContext, lead + casedOutput + trail)
+                if (committed) latencyTrace?.let { logLatency(it, "outputCommitted") }
+                if (committed) inField = lead + casedOutput + trail
+                // Floating button (#156): the accessibility insert can be silently swallowed by some app fields
+                // (Gemini's Compose box, WebViews). Don't flash a false green check — surface an error, and
+                // put the text somewhere the user can actually reach.
+                if (!committed && outputTarget == OutputTarget.OVERLAY && outputText.isNotEmpty()) {
+                    rememberLastDictation(appContext, outputText)
+                    if (capture?.isReplay != true) {
+                        DictateStats.recordDictation(prefs, outputText, recordedSeconds)
+                    }
+                    recordHistory(appContext, outputText, originalForHistory, recordedSeconds, capture, reworded = isLive)
+                    discardRetainedAudio()
+                    // The clipboard is the recovery route, and only here (issue #277). The old message sent
+                    // people to "Reinsert", which lives in the Dictate keyboard — unreachable for exactly the
+                    // people who hit this, since they are using the floating button with another keyboard.
+                    // Copying on failure alone keeps the clipboard (and the Samsung toast) out of the way of
+                    // everyone whose insert works; the always-copy setting (#214) stays what it is.
+                    reportOverlayInsertFailure(appContext, committed, outputText)
+                    return
                 }
-                recordHistory(appContext, outputText, originalForHistory, recordedSeconds, capture, reworded = isLive)
-                discardRetainedAudio()
-                // The clipboard is the recovery route, and only here (issue #277). The old message sent
-                // people to "Reinsert", which lives in the Dictate keyboard — unreachable for exactly the
-                // people who hit this, since they are using the floating button with another keyboard.
-                // Copying on failure alone keeps the clipboard (and the Samsung toast) out of the way of
-                // everyone whose insert works; the always-copy setting (#214) stays what it is.
-                reportOverlayInsertFailure(appContext, committed, outputText)
-                return
             }
         }
         // The whole dictation, for what keeps a record of it — the history, the stats, the re-insert cache —
@@ -2897,16 +2991,20 @@ object DictateController {
             TranscriptJoin.join(rawText.dropLast(text.length).trimEnd(), outputText, appContext.transcriptTighteningSymbols())
         }
         // Re-insert safety net (issue #111) + lifetime stats (issue #142) + history log (issue #140).
-        rememberLastDictation(appContext, dictated)
-        lastDictationLead = lead
-        lastDictationTrail = trail
+        // When focus switched to another field (e.g. a password field) during seam resolution and we
+        // skipped insertion, classify recovery using the originating field's sensitivity so the user's
+        // ordinary-field transcript is still preserved in re-insert/history while never entering the new field.
+        val sensitiveForRecovery = if (!committedToField) originalSensitive else null
+        rememberLastDictation(appContext, dictated, sensitiveOverride = sensitiveForRecovery)
+        lastDictationLead = if (committedToField) lead else ""
+        lastDictationTrail = if (committedToField) trail else ""
         previewUnseen = null
         // For the next dictation to put the stop back (#468), and only where it can: bound to the field
         // session captured at insertion, keeping only the bounded comparison suffix, disabled on surfaces
         // without reliable field identity, and never stored for sensitive fields or after a focus change.
-        val sensitiveForHeldStop = isSensitiveDictationField(appContext)
+        val sensitiveForHeldStop = sensitiveForRecovery ?: isSensitiveDictationField(appContext)
         val stableFieldToken = insertFieldToken?.takeIf {
-            imeFieldSessionGen.get() == insertFieldGen && currentFieldToken(appContext) == it
+            committedToField && imeFieldSessionGen.get() == insertFieldGen && currentFieldToken(appContext) == it
         }
         storeHeldFullStop(
             buildHeldFullStop(
@@ -2925,6 +3023,7 @@ object DictateController {
         if (!shouldCommit()) return
         val audioKeptInHistory = recordHistory(
             appContext, dictated, originalForHistory, recordedSeconds, capture, reworded = isLive,
+            sensitiveOverride = sensitiveForRecovery,
         )
         discardRetainedAudio()
         // Resolve recovery retention before notice priority so a swallowed rewording error cannot drop
@@ -3122,9 +3221,7 @@ object DictateController {
                             _livePromptActive.value = true // the chip lights up as if it had been tapped
                             realtimeHidden = true
                             if (realtimeShown.isNotEmpty()) {
-                                runCatching { sink(appContext).clearDictationPreview(realtimeShown.toString()) }
-                                realtimeShown.setLength(0)
-                                activePreviewFieldToken = null
+                                clearOwnedPreview(appContext)
                             }
                             return@runSerializedPreview
                         }
@@ -3331,11 +3428,7 @@ object DictateController {
                         realtimeCancelled = true
                         realtimeSessionGen++
                     },
-                    drain = {
-                        yield()
-                        // Wait for any in-flight showLive() suspended on dictionary loading to finish.
-                        realtimePreviewMutex.withLock { }
-                    },
+                    drain = { drainRealtimePreviews() },
                 )
                 // The transcript is everything the stream produced (finals + last partial), which with a
                 // hidden preview (#345) is the only place it exists; fall back to the finalized-segments
@@ -3745,8 +3838,7 @@ object DictateController {
                 return
             }
             if (assembled.isEmpty()) {
-                runCatching { sink(appContext).clearDictationPreview(realtimeShown.toString()) }
-                realtimeShown.setLength(0)
+                clearOwnedPreview(appContext)
                 when (
                     LongformRecovery.resolveEmptyEndOutcome(
                         incomplete = incomplete,
@@ -4079,6 +4171,7 @@ object DictateController {
         isStillValid: () -> Boolean = { true },
     ) {
         if (!isStillValid()) return
+        if (!ensurePreviewOwnedOrRelinquish(appContext)) return
         handOverIfEdited(outSink)
         val own = TranscriptHandover.continuation(realtimeHandedOver, transcript)
         val starts = realtimeShown.isEmpty()
@@ -4089,7 +4182,7 @@ object DictateController {
             hasShownPreview = { realtimeShown.isNotEmpty() },
             canShowPreview = {
                 previewUnseen == null &&
-                    (realtimeShown.isNotEmpty() || outSink.canShowPreview()) &&
+                    outSink.canShowPreview() &&
                     !isImePreviewTargetSensitive(appContext)
             },
             resolveSeam = { if (starts) seamFor(appContext, own) else dictationSeam },
@@ -4108,15 +4201,7 @@ object DictateController {
                 // user has corrected by then would pass for one the field never showed.
                 if (starts && shown.isNotEmpty()) previewSeen = runCatching { outSink.holdsPreview(shown) }.getOrDefault(true)
             },
-            onFieldChanged = {
-                // Focus moved to a different editor mid-dictation: relinquish the old preview safely
-                // instead of writing a diff or stale seam into the new field.
-                if (realtimeShown.isNotEmpty()) {
-                    realtimeHandedOver = realtimeShownTranscript
-                    realtimeShown.setLength(0)
-                }
-                activePreviewFieldToken = null
-            },
+            onFieldChanged = { relinquishActivePreview() },
         )
     }
 
@@ -4154,9 +4239,14 @@ object DictateController {
      */
     private fun withdrawPreview(appContext: Context): String {
         val outSink = sink(appContext)
-        handOverIfEdited(outSink)
-        runCatching { outSink.clearDictationPreview(realtimeShown.toString()) }
+        if (ensurePreviewOwnedOrRelinquish(appContext)) {
+            handOverIfEdited(outSink)
+            if (realtimeShown.isNotEmpty()) {
+                runCatching { outSink.clearDictationPreview(realtimeShown.toString()) }
+            }
+        }
         realtimeShown.setLength(0)
+        activePreviewFieldToken = null
         return realtimeHandedOver
     }
 
@@ -4592,8 +4682,7 @@ object DictateController {
         realtimeLocalModel = null
         realtimeClosed = null
         _interimText.value = ""
-        realtimeContext?.let { ctx -> runCatching { sink(ctx).clearDictationPreview(realtimeShown.toString()) } }
-        realtimeShown.setLength(0)
+        realtimeContext?.let { ctx -> clearOwnedPreview(ctx) }
         previewUnseen = null
         realtimeTranscript.setLength(0)
         realtimeContext = null
@@ -4864,9 +4953,13 @@ object DictateController {
      * Not for a password or incognito field, for the history's reason (#383): the pref is a file on disk,
      * and it goes into the platform backup with the rest of the settings.
      */
-    private suspend fun rememberLastDictation(appContext: Context, text: String) {
+    private suspend fun rememberLastDictation(
+        appContext: Context,
+        text: String,
+        sensitiveOverride: Boolean? = null,
+    ) {
         if (!prefs.dictate.rememberLastDictation.get() || text.isBlank()) return
-        if (isSensitiveDictationField(appContext)) return
+        if (sensitiveOverride ?: isSensitiveDictationField(appContext)) return
         prefs.dictate.lastDictation.set(text)
     }
 
@@ -4948,6 +5041,7 @@ object DictateController {
         recordedSeconds: Long,
         capture: HistoryCapture?,
         reworded: Boolean,
+        sensitiveOverride: Boolean? = null,
     ): Boolean {
         if (capture == null) return false
         // The placeholder row written when the audio was sent (#358) already carries the decision to log
@@ -4970,7 +5064,7 @@ object DictateController {
         }
         if (text.isBlank()) return false
         if (!prefs.dictate.historyEnabled.get()) return false
-        if (isSensitiveDictationField(appContext)) return false
+        if (sensitiveOverride ?: isSensitiveDictationField(appContext)) return false
         capture.replayHistoryId?.let { id ->
             DictateHistoryStore.updateText(appContext, id, text, originalText)
             return false
