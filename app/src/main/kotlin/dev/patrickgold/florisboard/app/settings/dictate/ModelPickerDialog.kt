@@ -41,6 +41,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import dev.patrickgold.florisboard.R
 import dev.patrickgold.florisboard.app.FlorisPreferenceStore
+import dev.patrickgold.florisboard.dictate.dictateProxyConfig
 import dev.patrickgold.florisboard.dictate.provider.DictateApiException
 import dev.patrickgold.florisboard.dictate.provider.OpenAiCompatibleClient
 import dev.patrickgold.florisboard.dictate.provider.ProviderPreset
@@ -92,14 +93,19 @@ fun ModelPickerDialog(
         loading = true
         error = null
         try {
-            val models = OpenAiCompatibleClient
-                .from(
-                    preset, apiKey,
-                    baseUrlOverride = preset.baseUrl,
-                    trustUserCerts = trustUserCerts,
-                    timeoutSeconds = prefs.dictate.requestTimeout.get().toLong(),
-                )
-                .listModels()
+            val proxyConfig = prefs.dictate.dictateProxyConfig()
+            val timeoutSeconds = prefs.dictate.requestTimeout.get().toLong()
+            val models = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+                OpenAiCompatibleClient
+                    .from(
+                        preset, apiKey,
+                        baseUrlOverride = preset.baseUrl,
+                        trustUserCerts = trustUserCerts,
+                        proxy = proxyConfig,
+                        timeoutSeconds = timeoutSeconds,
+                    )
+                    .listModels()
+            }
             val ids = models.map { it.id }
             val audioIds = models.filter { it.acceptsAudioInput }.map { it.id }
             val sttIds = models.filter { it.isTranscriptionModel }.map { it.id }

@@ -608,6 +608,13 @@
     <string name="backup_and_restore__back_up__files_jetpref_datastore">Paramètres</string>
     <string name="backup_and_restore__back_up__files_provider_credentials">Clés API et mots de passe</string>
     <string name="backup_and_restore__back_up__personal_content_note">Cette archive ne contient aucune clé API ni mot de passe, mais bien tout ce qui est coché ci-dessous — votre historique de transcription avec les enregistrements conservés, votre presse-papiers, vos prompts et les mots que le clavier a appris de vous.</string>
+    <string name="backup_and_restore__back_up__encrypted_note">Cette archive est chiffrée avec votre mot de passe, et tout ce qui est coché ci-dessous ne peut être restauré qu’avec lui. Si vous oubliez le mot de passe, personne ne pourra restaurer cette sauvegarde, pas même vous.</string>
+    <string name="backup_and_restore__back_up__password">Protection par mot de passe</string>
+    <string name="backup_and_restore__back_up__password_enabled">Chiffrer avec un mot de passe</string>
+    <string name="backup_and_restore__back_up__password_too_short">Au moins {count} caractères</string>
+    <string name="backup_and_restore__back_up__password_mismatch">Les mots de passe ne correspondent pas</string>
+    <string name="backup_and_restore__password">Mot de passe</string>
+    <string name="backup_and_restore__password_repeat">Répétez le mot de passe</string>
     <string name="backup_and_restore__back_up__files_ime_keyboard">Extensions de clavier</string>
     <string name="backup_and_restore__back_up__files_ime_spelling">Extensions de dictionnaires</string>
     <string name="backup_and_restore__back_up__files_ime_theme">Extensions de thème</string>
@@ -623,6 +630,10 @@
     <string name="backup_and_restore__restore__metadata">Archive de sauvegarde sélectionnée</string>
     <string name="backup_and_restore__restore__metadata_warn_different_version">Cette archive de sauvegarde a été générée dans une autre version, ce qui est en général supporté. Faites attention cependant : des problèmes mineurs peuvent apparaitre et quelques paramètres peuvent être perdus à cause des différence de fonctionnalité.</string>
     <string name="backup_and_restore__restore__metadata_warn_different_vendor">Cette archive de sauvegarde a été générée par une application tierce, ce qui est en général non supporté. Des pertes de données peuvent avoir lieu, restaurez à vos risques et périls !</string>
+    <string name="backup_and_restore__restore__encrypted">Cette archive de sauvegarde est protégée par un mot de passe. Saisissez-le pour voir ce qu’elle contient.</string>
+    <string name="backup_and_restore__restore__unlock">Déverrouiller</string>
+    <string name="backup_and_restore__restore__wrong_password">Mot de passe incorrect</string>
+    <string name="backup_and_restore__restore__encrypted_unreadable">Impossible d’ouvrir cette archive. Elle est endommagée, ou elle a été créée par une version plus récente de Dictate.</string>
     <string name="backup_and_restore__restore__metadata_error_invalid_metadata">Cette archive de sauvegarde contient des métadonnées invalides. Elle a été corrompue ou mal modifiée. Il est impossible de restaurer depuis cette archive, merci d\'en sélectionner une autre.</string>
     <string name="backup_and_restore__restore__metadata_error_nothing_to_restore">Cette archive de sauvegarde ne contient aucun fichier à restaurer, merci d\'en sélectionner une autre.</string>
     <string name="backup_and_restore__restore__mode">Mode de restauration</string>
@@ -2136,6 +2147,7 @@
     <string name="gif__error">Impossible de charger les GIFs. Vérifiez votre connexion et votre clé API.</string>
     <string name="gif__setup_needed">Ajoutez une clé API KLIPY gratuite dans les Paramètres pour rechercher des GIFs</string>
     <string name="gif__setup_needed_action">Configurer la recherche de GIFs</string>
+    <string name="gif__search_off">La recherche de GIFs est désactivée</string>
     <string name="gif__copied_to_clipboard">GIF copié dans le presse-papiers — appui long pour coller</string>
     <string name="gif__insert_failed">Impossible d\'insérer le GIF</string>
     <string name="quick_action__ime_ui_mode_gif">GIF</string>

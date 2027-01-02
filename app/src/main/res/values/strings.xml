@@ -41,6 +41,7 @@
     <string name="gif__error" comment="Shown when a GIF request fails">Couldn\'t load GIFs. Check your connection and API key.</string>
     <string name="gif__setup_needed" comment="Empty state prompting the user to add a key">Add a free KLIPY API key in Settings to search GIFs</string>
     <string name="gif__setup_needed_action" comment="Button to open settings">Set up GIF search</string>
+    <string name="gif__search_off" comment="Empty state of the GIF panel while the user has switched GIF search off in the settings">GIF search is turned off</string>
     <string name="gif__copied_to_clipboard" comment="Toast when a GIF is copied as a fallback">GIF copied to clipboard — long-press to paste</string>
     <string name="gif__insert_failed" comment="Toast when a GIF could not be inserted or copied">Couldn\'t insert the GIF</string>
     <!-- Scan text (issue #390) -->
@@ -1304,6 +1305,13 @@
     <string name="backup_and_restore__back_up__credentials_warning">This archive contains your API keys and passwords in plain text — anyone you give it to can dictate at your expense. Do not pass it on, and if you already have, change the key at your provider. Whatever else is ticked below travels with it, including your transcription history and your clipboard.</string>
     <string name="backup_and_restore__back_up__credentials_excluded_note">This archive carries no API keys or passwords, so it can be passed on — but it will not restore yours either. Whatever else is ticked below is still in it, including your transcription history and your clipboard.</string>
     <string name="backup_and_restore__back_up__personal_content_note">This archive carries no API keys or passwords, but it does carry what is ticked below — your transcription history with any kept recordings, your clipboard, your prompts and the words the keyboard has learned from you.</string>
+    <string name="backup_and_restore__back_up__encrypted_note">This archive is encrypted with your password, and everything ticked below can only be restored with it. If you forget the password, nobody can restore this backup — not even you.</string>
+    <string name="backup_and_restore__back_up__password">Password protection</string>
+    <string name="backup_and_restore__back_up__password_enabled">Encrypt with a password</string>
+    <string name="backup_and_restore__back_up__password_too_short">At least {count} characters</string>
+    <string name="backup_and_restore__back_up__password_mismatch">The passwords do not match</string>
+    <string name="backup_and_restore__password">Password</string>
+    <string name="backup_and_restore__password_repeat">Repeat password</string>
     <string name="backup_and_restore__back_up__files_dictate_prompts">Saved rewording prompts</string>
     <string name="backup_and_restore__back_up__files_personal_dictionary">Personal dictionary and learned words</string>
     <string name="backup_and_restore__back_up__files_ime_keyboard">Keyboard extensions</string>
@@ -1322,6 +1330,10 @@
     <string name="backup_and_restore__restore__metadata_warn_different_version">This backup archive was generated in another version than current, which is generally supported. Be aware though that minor issues can occur or some preferences may not get transferred properly due to feature differences.</string>
     <string name="backup_and_restore__restore__metadata_warn_different_vendor">This backup archive was generated in a third-party app, which is generally not supported. Data losses may occur, restore at your own risk!</string>
     <string name="backup_and_restore__restore__metadata_note_no_credentials">This backup archive contains no API keys or passwords. Everything else is restored. Merging keeps the keys already on this device; erasing removes them.</string>
+    <string name="backup_and_restore__restore__encrypted">This backup archive is protected with a password. Enter it to see what the archive contains.</string>
+    <string name="backup_and_restore__restore__unlock">Unlock</string>
+    <string name="backup_and_restore__restore__wrong_password">Wrong password</string>
+    <string name="backup_and_restore__restore__encrypted_unreadable">This archive cannot be opened. It is damaged, or it was made by a newer version of Dictate.</string>
     <string name="backup_and_restore__restore__metadata_error_invalid_metadata">This backup archive contains invalid metadata. Either it has been corrupted or poorly modified. Restoring from this archive is not possible, please select another one.</string>
     <string name="backup_and_restore__restore__metadata_error_nothing_to_restore">This backup archive does not contain any files to restore, please select another one.</string>
     <string name="backup_and_restore__restore__mode">Restore mode</string>

@@ -560,6 +560,13 @@
     <string name="backup_and_restore__back_up__files_jetpref_datastore">تفضيلات</string>
     <string name="backup_and_restore__back_up__files_provider_credentials">مفاتيح API وكلمات المرور</string>
     <string name="backup_and_restore__back_up__personal_content_note">لا يحتوي هذا الأرشيف على مفاتيح API أو كلمات مرور، لكنه يحتوي على كل ما هو محدَّد أدناه: سجل النسخ النصي مع التسجيلات المحفوظة، والحافظة، ومطالباتك، والكلمات التي تعلّمتها لوحة المفاتيح منك.</string>
+    <string name="backup_and_restore__back_up__encrypted_note">هذا الأرشيف مشفَّر بكلمة المرور الخاصة بك، ولا يمكن استعادة كل ما هو محدَّد أدناه إلا بها. إذا نسيت كلمة المرور، فلن يتمكن أحد من استعادة هذه النسخة الاحتياطية، ولا حتى أنت.</string>
+    <string name="backup_and_restore__back_up__password">الحماية بكلمة مرور</string>
+    <string name="backup_and_restore__back_up__password_enabled">التشفير بكلمة مرور</string>
+    <string name="backup_and_restore__back_up__password_too_short">{count} أحرف على الأقل</string>
+    <string name="backup_and_restore__back_up__password_mismatch">كلمتا المرور غير متطابقتين</string>
+    <string name="backup_and_restore__password">كلمة المرور</string>
+    <string name="backup_and_restore__password_repeat">أعد إدخال كلمة المرور</string>
     <string name="backup_and_restore__back_up__files_ime_keyboard">ملحقات لوحة المفاتيح</string>
     <string name="backup_and_restore__back_up__files_ime_spelling">ملحقات التهجئة/ القاموس</string>
     <string name="backup_and_restore__back_up__files_ime_theme">ملحقات السمات</string>
@@ -575,6 +582,10 @@
     <string name="backup_and_restore__restore__metadata">اختر أرشيف النسخة الاحتياطية</string>
     <string name="backup_and_restore__restore__metadata_warn_different_version">تم إنشاء أرشيف النسخ الاحتياطي هذا في إصدار آخر غير الإصدار الحالي ، والذي يتم دعمه بشكل عام. كن على علم بأنه قد تحدث مشكلات بسيطة أو قد لا يتم نقل بعض التفضيلات بشكل صحيح بسبب اختلافات في الميزات.</string>
     <string name="backup_and_restore__restore__metadata_warn_different_vendor">تم إنشاء أرشيف النسخ الاحتياطي هذا في تطبيق تابع لجهة خارجية ، وهو غير مدعوم بشكل عام. قد تحدث خسائر في البيانات ، قم باستعادتها على مسؤوليتك الخاصة!</string>
+    <string name="backup_and_restore__restore__encrypted">أرشيف النسخ الاحتياطي هذا محميّ بكلمة مرور. أدخلها لترى محتواه.</string>
+    <string name="backup_and_restore__restore__unlock">فتح القفل</string>
+    <string name="backup_and_restore__restore__wrong_password">كلمة المرور غير صحيحة</string>
+    <string name="backup_and_restore__restore__encrypted_unreadable">لا يمكن فتح هذا الأرشيف. إما أنه تالف، أو أنه أُنشئ بإصدار أحدث من Dictate.</string>
     <string name="backup_and_restore__restore__metadata_error_invalid_metadata">يحتوي أرشيف النسخ الاحتياطي هذا على بيانات تعريف غير صالحة. إما أنه تالف أو تم تعديله بشكل سيئ. الاستعادة من هذا الأرشيف غير ممكنة ، يرجى تحديد واحد آخر.</string>
     <string name="backup_and_restore__restore__metadata_error_nothing_to_restore">لا يحتوي أرشيف النسخ الاحتياطي هذا على أي ملفات لاستعادتها ، يرجى تحديد ملف آخر.</string>
     <string name="backup_and_restore__restore__mode">وضع الإستعادة</string>
@@ -2122,6 +2133,7 @@
     <string name="gif__error">تعذّر تحميل GIFs. تحقّق من اتصالك ومفتاح API.</string>
     <string name="gif__setup_needed">أضِف مفتاح KLIPY API مجاني في الإعدادات للبحث عن GIFs</string>
     <string name="gif__setup_needed_action">إعداد البحث عن GIF</string>
+    <string name="gif__search_off">البحث عن GIF متوقف</string>
     <string name="gif__copied_to_clipboard">تم نسخ GIF إلى الحافظة — اضغط مطولًا للصق</string>
     <string name="gif__insert_failed">تعذّر إدراج GIF</string>
     <string name="quick_action__ime_ui_mode_gif">GIF</string>

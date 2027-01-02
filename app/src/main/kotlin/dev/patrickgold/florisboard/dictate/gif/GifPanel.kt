@@ -11,6 +11,7 @@
 package dev.patrickgold.florisboard.dictate.gif
 
 import android.graphics.drawable.Animatable
+import androidx.annotation.StringRes
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
@@ -112,11 +113,14 @@ fun GifPanel(
     val prefs by FlorisPreferenceStore
     val accent by prefs.theme.accentColor.collectPrefAsState()
     val apiKey by prefs.gif.klipyApiKey.collectPrefAsState()
+    val searchEnabled by prefs.gif.enabled.collectPrefAsState()
     val history by prefs.gif.history.collectPrefAsState()
     val submittedQuery by keyboardManager.gifSearchSubmit.collectAsState()
     val scope = rememberCoroutineScope()
     val inputFeedbackController = LocalInputFeedbackController.current
-    val hasKey = apiKey.isNotBlank()
+    // "Enable GIF search" off means no request to KLIPY at all, key or not: every request below waits on
+    // this, so the switch is what it says rather than a label in the settings.
+    val hasKey = gifSearchReady(searchEnabled, apiKey)
 
     var gifs by remember { mutableStateOf<List<GifItem>>(emptyList()) }
     var page by remember { mutableStateOf(1) }
@@ -126,6 +130,9 @@ fun GifPanel(
     var loadingMore by remember { mutableStateOf(false) }
     // The long-pressed GIF, if any. Its own state rather than an id, because the sheet shows it.
     var menuItem by remember { mutableStateOf<GifItem?>(null) }
+    LaunchedEffect(hasKey) {
+        if (!hasKey) menuItem = null
+    }
     val gridState = rememberLazyStaggeredGridState()
     // The recents row scrolls independently of the grid, and its GIFs animate independently too.
     val recentsState = rememberLazyListState()
@@ -282,7 +289,12 @@ fun GifPanel(
             val panelAlpha by animateFloatAsState(targetValue = if (menuItem != null) 0.12f else 1f)
             Box(modifier = Modifier.fillMaxSize().alpha(panelAlpha)) {
                 when {
-                    !hasKey -> GifSetupNeeded { FlorisImeService.launchSettings("settings/media") }
+                    !searchEnabled -> GifSetupNeeded(R.string.gif__search_off) {
+                        FlorisImeService.launchSettings("settings/media")
+                    }
+                    !hasKey -> GifSetupNeeded(R.string.gif__setup_needed) {
+                        FlorisImeService.launchSettings("settings/media")
+                    }
                     initialLoading -> GifCentered { CircularProgressIndicator(color = accent) }
                     loadError -> PanelNotice(
                         icon = Icons.Default.CloudOff,
@@ -362,7 +374,7 @@ fun GifPanel(
                 }
             }
             val sheetItem = menuItem
-            if (sheetItem != null) {
+            if (hasKey && sheetItem != null) {
                 MediaActionOverlay(
                     onDismiss = { menuItem = null },
                     preview = {
@@ -445,13 +457,20 @@ private fun GifCentered(content: @Composable () -> Unit) {
 }
 
 @Composable
-private fun GifSetupNeeded(onSetup: () -> Unit) {
+private fun GifSetupNeeded(@StringRes headline: Int, onSetup: () -> Unit) {
     PanelNotice(
         icon = Icons.Outlined.Gif,
-        title = stringRes(R.string.gif__setup_needed),
+        title = stringRes(headline),
         action = stringRes(R.string.gif__setup_needed_action),
         // Small lettering inside a lot of room, like everywhere this glyph is drawn.
         iconSize = 42.dp,
         onAction = onSetup,
     )
 }
+
+/**
+ * Whether the GIF panel is allowed to query KLIPY: both the "Enable GIF search" toggle must be on
+ * and a non-blank KLIPY API key must be configured.
+ */
+internal fun gifSearchReady(searchEnabled: Boolean, apiKey: String): Boolean =
+    searchEnabled && apiKey.isNotBlank()

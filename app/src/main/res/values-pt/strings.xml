@@ -674,6 +674,13 @@
     <string name="backup_and_restore__back_up__files_jetpref_datastore">Preferências</string>
     <string name="backup_and_restore__back_up__files_provider_credentials">Chaves de API e palavras-passe</string>
     <string name="backup_and_restore__back_up__personal_content_note">Este arquivo não contém chaves de API nem palavras-passe, mas contém tudo o que estiver assinalado abaixo: o histórico de transcrição com as gravações guardadas, a área de transferência, os seus prompts e as palavras que o teclado aprendeu consigo.</string>
+    <string name="backup_and_restore__back_up__encrypted_note">Este arquivo está encriptado com a sua palavra-passe, e tudo o que estiver assinalado abaixo só pode ser restaurado com ela. Se se esquecer da palavra-passe, esta cópia de segurança não poderá ser restaurada por ninguém, nem por si.</string>
+    <string name="backup_and_restore__back_up__password">Proteção por palavra-passe</string>
+    <string name="backup_and_restore__back_up__password_enabled">Encriptar com uma palavra-passe</string>
+    <string name="backup_and_restore__back_up__password_too_short">Pelo menos {count} caracteres</string>
+    <string name="backup_and_restore__back_up__password_mismatch">As palavras-passe não coincidem</string>
+    <string name="backup_and_restore__password">Palavra-passe</string>
+    <string name="backup_and_restore__password_repeat">Repita a palavra-passe</string>
     <string name="backup_and_restore__back_up__files_ime_keyboard">Extensões de teclado</string>
     <string name="backup_and_restore__back_up__files_ime_spelling">Extensões/dicionários de ortografia</string>
     <string name="backup_and_restore__back_up__files_ime_theme">Extensões de temas</string>
@@ -689,6 +696,10 @@
     <string name="backup_and_restore__restore__metadata">Arquivo selecionado</string>
     <string name="backup_and_restore__restore__metadata_warn_different_version">Este arquivo foi gerado com uma versão mais antiga da aplicação que, normalmente, é funcional. Contudo, tenha em atenção de que podem ocorrer alguns erros e algumas preferências podem não ser restauradas corretamente.</string>
     <string name="backup_and_restore__restore__metadata_warn_different_vendor">Este arquivo foi criado com uma aplicação de terceiros que, normalmente, não é funcional. Pode perder alguns dados e deve utilizar esta opção por sua conta e risco!</string>
+    <string name="backup_and_restore__restore__encrypted">Este arquivo de cópia de segurança está protegido por palavra-passe. Introduza-a para ver o que contém.</string>
+    <string name="backup_and_restore__restore__unlock">Desbloquear</string>
+    <string name="backup_and_restore__restore__wrong_password">Palavra-passe incorreta</string>
+    <string name="backup_and_restore__restore__encrypted_unreadable">Não é possível abrir este arquivo. Está danificado ou foi criado por uma versão mais recente do Dictate.</string>
     <string name="backup_and_restore__restore__metadata_error_invalid_metadata">Este arquivo possui dados inválidos. É provavél que esteja corrompido e modificado incorretamente. Não é possível restaurar os dados.</string>
     <string name="backup_and_restore__restore__metadata_error_nothing_to_restore">Este arquivo não possui quaisquer dados para restaurar. Por favor escolha outro.</string>
     <string name="backup_and_restore__restore__mode">Modo de restauro</string>
@@ -2241,6 +2252,7 @@
     <string name="gif__error">Não foi possível carregar os GIFs. Verifique a sua ligação e a chave de API.</string>
     <string name="gif__setup_needed">Adicione uma chave de API KLIPY gratuita nas Definições para pesquisar GIFs</string>
     <string name="gif__setup_needed_action">Configurar pesquisa de GIFs</string>
+    <string name="gif__search_off">A pesquisa de GIFs está desativada</string>
     <string name="gif__copied_to_clipboard">GIF copiado para a área de transferência — mantenha premido para colar</string>
     <string name="gif__insert_failed">Não foi possível inserir o GIF</string>
     <string name="quick_action__ime_ui_mode_gif">GIF</string>

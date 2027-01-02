@@ -626,6 +626,13 @@
     <string name="backup_and_restore__back_up__files_jetpref_datastore">Einstellungen</string>
     <string name="backup_and_restore__back_up__files_provider_credentials">API-Schlüssel und Passwörter</string>
     <string name="backup_and_restore__back_up__personal_content_note">Dieses Archiv enthält keine API-Schlüssel und Passwörter, aber alles, was unten angehakt ist – deinen Transkriptionsverlauf samt aufbewahrter Aufnahmen, deine Zwischenablage, deine Prompts und die Wörter, die die Tastatur von dir gelernt hat.</string>
+    <string name="backup_and_restore__back_up__encrypted_note">Dieses Archiv ist mit deinem Passwort verschlüsselt, und alles, was unten angehakt ist, lässt sich nur damit wiederherstellen. Vergisst du das Passwort, kann niemand diese Sicherung wiederherstellen – auch du nicht.</string>
+    <string name="backup_and_restore__back_up__password">Passwortschutz</string>
+    <string name="backup_and_restore__back_up__password_enabled">Mit einem Passwort verschlüsseln</string>
+    <string name="backup_and_restore__back_up__password_too_short">Mindestens {count} Zeichen</string>
+    <string name="backup_and_restore__back_up__password_mismatch">Die Passwörter stimmen nicht überein</string>
+    <string name="backup_and_restore__password">Passwort</string>
+    <string name="backup_and_restore__password_repeat">Passwort wiederholen</string>
     <string name="backup_and_restore__back_up__files_dictate_prompts">Gespeicherte Umformulierungs-Prompts</string>
     <string name="backup_and_restore__back_up__files_personal_dictionary">Persönliches Wörterbuch und gelernte Wörter</string>
     <string name="backup_and_restore__back_up__files_ime_keyboard">Tastaturerweiterungen</string>
@@ -643,6 +650,10 @@
     <string name="backup_and_restore__restore__metadata">Ausgewählte Sicherungsarchive</string>
     <string name="backup_and_restore__restore__metadata_warn_different_version">Dieses Sicherungsarchiv wurde in einer anderen als der aktuellen Version erstellt, was grundsätzlich unterstützt wird. Beachte jedoch, dass kleinere Probleme auftreten können oder einige Einstellungen aufgrund von Funktionsunterschieden möglicherweise nicht richtig übertragen werden.</string>
     <string name="backup_and_restore__restore__metadata_warn_different_vendor">Dieses Sicherungsarchiv wurde in einer Drittanbieter-App erstellt, was grundsätzlich nicht unterstützt wird. Es kann zu Datenverlust kommen, Wiederherstellung auf eigene Gefahr!</string>
+    <string name="backup_and_restore__restore__encrypted">Diese Datensicherung ist mit einem Passwort geschützt. Gib es ein, um zu sehen, was sie enthält.</string>
+    <string name="backup_and_restore__restore__unlock">Entsperren</string>
+    <string name="backup_and_restore__restore__wrong_password">Falsches Passwort</string>
+    <string name="backup_and_restore__restore__encrypted_unreadable">Dieses Archiv lässt sich nicht öffnen. Es ist beschädigt oder wurde mit einer neueren Version von Dictate erstellt.</string>
     <string name="backup_and_restore__restore__metadata_error_invalid_metadata">Dieses Sicherungsarchiv enthält ungültige Metadaten. Entweder ist die Datei beschädigt oder sie wurde falsch modifiziert. Das Wiederherstellen dieser Datei ist nicht möglich, bitte eine andere wählen.</string>
     <string name="backup_and_restore__restore__metadata_error_nothing_to_restore">Dieses Sicherungsarchiv enthält keine wiederherstellbaren Dateien, bitte ein anderes auswählen.</string>
     <string name="backup_and_restore__restore__mode">Wiederherstellungsmodus</string>
@@ -2170,6 +2181,7 @@
     <string name="gif__error">GIFs konnten nicht geladen werden. Prüfe deine Verbindung und den API-Schlüssel.</string>
     <string name="gif__setup_needed">Füge in den Einstellungen einen kostenlosen KLIPY-API-Schlüssel hinzu, um GIFs zu suchen</string>
     <string name="gif__setup_needed_action">GIF-Suche einrichten</string>
+    <string name="gif__search_off">Die GIF-Suche ist ausgeschaltet</string>
     <string name="gif__copied_to_clipboard">GIF in die Zwischenablage kopiert — zum Einfügen lange drücken</string>
     <string name="gif__insert_failed">GIF konnte nicht eingefügt werden</string>
     <string name="quick_action__ime_ui_mode_gif">GIF</string>

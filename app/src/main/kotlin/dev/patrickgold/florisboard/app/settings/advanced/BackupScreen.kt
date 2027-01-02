@@ -21,13 +21,27 @@ import android.content.Intent
 import androidx.activity.compose.rememberLauncherForActivityResult
 import dev.patrickgold.florisboard.ime.text.gestures.GlideLearningStore
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.text.KeyboardActions
+import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.outlined.Visibility
+import androidx.compose.material.icons.outlined.VisibilityOff
 import androidx.compose.material3.Checkbox
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
+import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.RadioButton
+import androidx.compose.material3.Text
 import androidx.compose.material3.TriStateCheckbox
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.MutableState
 import androidx.compose.runtime.State
 import androidx.compose.runtime.getValue
@@ -38,6 +52,10 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.state.ToggleableState
+import androidx.compose.ui.text.input.ImeAction
+import androidx.compose.ui.text.input.KeyboardType
+import androidx.compose.ui.text.input.PasswordVisualTransformation
+import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.unit.dp
 import androidx.core.app.ShareCompat
 import androidx.core.content.FileProvider
@@ -110,9 +128,14 @@ object Backup {
     // The user's own symbol pages (issue #342). A setting, so it travels with the preferences, but a file of
     // its own beside them, as on the device; an archive without it is one whose every key was the default.
     const val CUSTOM_SYMBOLS_JSON_NAME = "custom_symbols.json"
+    // The ordinary archive a password-protected one is sealed from (issue #470); deleted once it is.
+    const val PLAIN_ARCHIVE_FILE_NAME = "plain_backup.zip"
 
-    fun defaultFileName(metadata: Metadata): String {
-        return "backup_${metadata.packageName}_${metadata.versionCode}_${metadata.timestamp}.zip"
+    // A protected archive says so in its name, so that whoever finds it in a folder of backups knows which
+    // one asks for a password before picking it.
+    fun defaultFileName(metadata: Metadata, encrypted: Boolean = false): String {
+        val suffix = if (encrypted) "_encrypted" else ""
+        return "backup_${metadata.packageName}_${metadata.versionCode}_${metadata.timestamp}$suffix.zip"
     }
 
     enum class Destination {
@@ -201,197 +224,280 @@ fun BackupScreen() = FlorisScreen {
 
     var backupDestination by remember { mutableStateOf(Backup.Destination.FILE_SYS) }
     val backupFilesSelector = remember { Backup.FilesSelector() }
-    var backupWorkspace: CacheManager.BackupAndRestoreWorkspace? = null
+    var backupWorkspace by remember { mutableStateOf<CacheManager.BackupAndRestoreWorkspace?>(null) }
+    var sharedWorkspaceToExternal by remember { mutableStateOf(false) }
+    var backingUp by remember { mutableStateOf(false) }
+    // Plain remember, never rememberSaveable: saved state can be written to disk, and a password must not.
+    var passwordProtected by remember { mutableStateOf(false) }
+    var password by remember { mutableStateOf("") }
+    var passwordRepeat by remember { mutableStateOf("") }
+    val passwordAccepted = password == passwordRepeat &&
+        password.codePointCount(0, password.length) >= BackupEncryption.MIN_PASSWORD_LENGTH
+
+    DisposableEffect(Unit) {
+        onDispose {
+            if (!sharedWorkspaceToExternal) {
+                runCatching { backupWorkspace?.close() }
+            }
+        }
+    }
 
     val backUpToFileSystemLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.CreateDocument("application/zip"),
         onResult = { uri ->
-            if (uri == null) {
-                // User can modify checkboxes between cancellation and second
-                // trigger, so we make sure to clear out the previous workspace
-                backupWorkspace?.close()
-                backupWorkspace = null
+            val workspace = backupWorkspace
+            backupWorkspace = null
+            if (uri == null || workspace == null) {
+                runCatching { workspace?.close() }
                 return@rememberLauncherForActivityResult
             }
             runCatching {
-                context.contentResolver.writeFromFile(uri, backupWorkspace!!.zipFile)
-                backupWorkspace!!.close()
+                context.contentResolver.writeFromFile(uri, workspace.zipFile)
             }.onSuccess {
+                runCatching { workspace.close() }
                 context.showLongToastSync(R.string.backup_and_restore__back_up__success)
                 navController.popBackStack()
             }.onFailure { error ->
+                runCatching { workspace.close() }
                 flogError { error.stackTraceToString() }
                 context.showLongToastSync(R.string.backup_and_restore__back_up__failure, "error_message" to error.message)
-                backupWorkspace = null
             }
         },
     )
 
-    suspend fun prepareBackupWorkspace() {
+    suspend fun prepareBackupWorkspace(
+        snapshot: BackupSelectionSnapshot,
+    ): CacheManager.BackupAndRestoreWorkspace {
         val workspace = cacheManager.backupAndRestore.new()
-        if (backupFilesSelector.jetprefDatastore) {
-            val fileBasedStorage = workspace.inputDir
-                .subDir(AndroidAppDataStorage.JETPREF_DIR_NAME)
-                .subFile("${FlorisPreferenceModel.NAME}.${AndroidAppDataStorage.JETPREF_FILE_EXT}")
-                .let { FileBasedStorage(it.path) }
-            // Without the credentials, the export goes through the redacting writer instead, so the keys
-            // never reach the disk at all — not even for the moment a rewrite-afterwards would need. With
-            // them, the writer is the plain one and the file stays byte-for-byte what it has always been.
-            val writer = if (backupFilesSelector.providerCredentials) {
-                fileBasedStorage
-            } else {
-                RedactingWriter(fileBasedStorage)
-            }
-            FlorisPreferenceStore.export(writer).getOrThrow()
-            CustomSymbolsStore.backupText(context)?.let { text ->
-                workspace.inputDir.subDir("dictate").let { dir ->
-                    dir.mkdirs()
-                    dir.subFile(Backup.CUSTOM_SYMBOLS_JSON_NAME).writeText(text)
+        try {
+            if (snapshot.jetprefDatastore) {
+                val fileBasedStorage = workspace.inputDir
+                    .subDir(AndroidAppDataStorage.JETPREF_DIR_NAME)
+                    .subFile("${FlorisPreferenceModel.NAME}.${AndroidAppDataStorage.JETPREF_FILE_EXT}")
+                    .let { FileBasedStorage(it.path) }
+                // Without the credentials, the export goes through the redacting writer instead, so the keys
+                // never reach the disk at all — not even for the moment a rewrite-afterwards would need. With
+                // them, the writer is the plain one and the file stays byte-for-byte what it has always been.
+                val writer = if (snapshot.providerCredentials) {
+                    fileBasedStorage
+                } else {
+                    RedactingWriter(fileBasedStorage)
                 }
-            }
-        }
-        if (backupFilesSelector.dictatePrompts) {
-            val prompts = PromptsDatabaseHelper.getInstance(context).getAll()
-            // subDir() only builds a File handle, it does not create the directory. Without this mkdirs()
-            // the writeJson() below throws FileNotFoundException (no such dir), which aborted the whole
-            // backup whenever the prompts component was selected (issue #112). The clipboard branch below
-            // already creates its dir for the same reason.
-            workspace.inputDir.subDir("dictate").let { dir ->
-                dir.mkdirs()
-                dir.subFile(Backup.DICTATE_PROMPTS_JSON_NAME).writeJson(prompts)
-            }
-        }
-        if (backupFilesSelector.dictateHistory) {
-            // Export the transcription-history table as JSON, plus any retained audio (named by id, and
-            // since #322 keeping the extension of what is actually inside — writing `.wav` over an
-            // imported voice note here would put the same lie back into the backup).
-            val entries = DictateHistoryStore.exportAll(context)
-            workspace.inputDir.subDir("dictate").let { dir ->
-                dir.mkdirs()
-                dir.subFile(Backup.DICTATE_HISTORY_JSON_NAME).writeJson(entries)
-                val audioDir = dir.subDir(Backup.DICTATE_HISTORY_AUDIO_DIR)
-                var audioDirMade = false
-                for (entry in entries) {
-                    val src = entry.audioPath?.let { java.io.File(it) } ?: continue
-                    if (src.exists() && src.length() > 0L) {
-                        if (!audioDirMade) { audioDir.mkdirs(); audioDirMade = true }
-                        val extension = src.extension.ifEmpty { "wav" }
-                        src.copyTo(audioDir.subFile("${entry.id}.$extension"), overwrite = true)
+                FlorisPreferenceStore.export(writer).getOrThrow()
+                CustomSymbolsStore.backupText(context)?.let { text ->
+                    workspace.inputDir.subDir("dictate").let { dir ->
+                        dir.mkdirs()
+                        dir.subFile(Backup.CUSTOM_SYMBOLS_JSON_NAME).writeText(text)
                     }
                 }
             }
-        }
-        if (backupFilesSelector.glideLearning) {
-            workspace.inputDir.subFile(Backup.GLIDE_FILE).writeBytes(GlideLearningStore.export(context))
-        }
-        if (backupFilesSelector.personalDictionary) {
-            // Both halves of the user's vocabulary (issue #318): the entries they curated themselves and
-            // the ones the keyboard learned. Kept as separate files rather than merged, because a restore
-            // has to be able to tell them apart — a hand-added word is not up for pruning.
-            val dm = DictionaryManager.default().also { it.loadUserDictionariesIfNecessary() }
-            val personal = runCatching { dm.florisUserDictionaryDao()?.queryAll() }.getOrNull().orEmpty()
-            val learned = runCatching { LearnedWordsStore.exportWords(context) }.getOrDefault(emptyList())
-            val pairs = runCatching { LearnedWordsStore.exportBigrams(context) }.getOrDefault(emptyList())
-            workspace.inputDir.subDir(Backup.DICTIONARY_DIR).let { dir ->
-                dir.mkdirs()
-                dir.subFile(Backup.PERSONAL_DICTIONARY_JSON_NAME).writeJson(personal)
-                dir.subFile(Backup.LEARNED_WORDS_JSON_NAME).writeJson(learned)
-                dir.subFile(Backup.LEARNED_BIGRAMS_JSON_NAME).writeJson(pairs)
-            }
-        }
-        val workspaceFilesDir = workspace.inputDir.subDir("files")
-        if (backupFilesSelector.imeKeyboard) {
-            // copyRecursively() throws NoSuchFileException if the source dir is absent (e.g. no custom
-            // keyboard extension was ever imported), which would likewise abort the entire backup. Only
-            // copy when the dir actually exists.
-            context.filesDir.subDir(ExtensionManager.IME_KEYBOARD_PATH).let { dir ->
-                if (dir.exists()) {
-                    dir.copyRecursively(workspaceFilesDir.subDir(ExtensionManager.IME_KEYBOARD_PATH))
+            if (snapshot.dictatePrompts) {
+                val prompts = PromptsDatabaseHelper.getInstance(context).getAll()
+                // subDir() only builds a File handle, it does not create the directory. Without this mkdirs()
+                // the writeJson() below throws FileNotFoundException (no such dir), which aborted the whole
+                // backup whenever the prompts component was selected (issue #112). The clipboard branch below
+                // already creates its dir for the same reason.
+                workspace.inputDir.subDir("dictate").let { dir ->
+                    dir.mkdirs()
+                    dir.subFile(Backup.DICTATE_PROMPTS_JSON_NAME).writeJson(prompts)
                 }
             }
-        }
-        if (backupFilesSelector.imeTheme) {
-            context.filesDir.subDir(ExtensionManager.IME_THEME_PATH).let { dir ->
-                if (dir.exists()) {
-                    dir.copyRecursively(workspaceFilesDir.subDir(ExtensionManager.IME_THEME_PATH))
+            if (snapshot.dictateHistory) {
+                // Export the transcription-history table as JSON, plus any retained audio (named by id, and
+                // since #322 keeping the extension of what is actually inside — writing `.wav` over an
+                // imported voice note here would put the same lie back into the backup).
+                val entries = DictateHistoryStore.exportAll(context)
+                workspace.inputDir.subDir("dictate").let { dir ->
+                    dir.mkdirs()
+                    dir.subFile(Backup.DICTATE_HISTORY_JSON_NAME).writeJson(entries)
+                    val audioDir = dir.subDir(Backup.DICTATE_HISTORY_AUDIO_DIR)
+                    var audioDirMade = false
+                    for (entry in entries) {
+                        val src = entry.audioPath?.let { java.io.File(it) } ?: continue
+                        if (src.exists() && src.length() > 0L) {
+                            if (!audioDirMade) { audioDir.mkdirs(); audioDirMade = true }
+                            val extension = src.extension.ifEmpty { "wav" }
+                            src.copyTo(audioDir.subFile("${entry.id}.$extension"), overwrite = true)
+                        }
+                    }
                 }
             }
-        }
+            if (snapshot.glideLearning) {
+                workspace.inputDir.subFile(Backup.GLIDE_FILE).writeBytes(GlideLearningStore.export(context))
+            }
+            if (snapshot.personalDictionary) {
+                // Both halves of the user's vocabulary (issue #318): the entries they curated themselves and
+                // the ones the keyboard learned. Kept as separate files rather than merged, because a restore
+                // has to be able to tell them apart — a hand-added word is not up for pruning.
+                val dm = DictionaryManager.default().also { it.loadUserDictionariesIfNecessary() }
+                val personal = runCatching { dm.florisUserDictionaryDao()?.queryAll() }.getOrNull().orEmpty()
+                val learned = runCatching { LearnedWordsStore.exportWords(context) }.getOrDefault(emptyList())
+                val pairs = runCatching { LearnedWordsStore.exportBigrams(context) }.getOrDefault(emptyList())
+                workspace.inputDir.subDir(Backup.DICTIONARY_DIR).let { dir ->
+                    dir.mkdirs()
+                    dir.subFile(Backup.PERSONAL_DICTIONARY_JSON_NAME).writeJson(personal)
+                    dir.subFile(Backup.LEARNED_WORDS_JSON_NAME).writeJson(learned)
+                    dir.subFile(Backup.LEARNED_BIGRAMS_JSON_NAME).writeJson(pairs)
+                }
+            }
+            val workspaceFilesDir = workspace.inputDir.subDir("files")
+            if (snapshot.imeKeyboard) {
+                // copyRecursively() throws NoSuchFileException if the source dir is absent (e.g. no custom
+                // keyboard extension was ever imported), which would likewise abort the entire backup. Only
+                // copy when the dir actually exists.
+                context.filesDir.subDir(ExtensionManager.IME_KEYBOARD_PATH).let { dir ->
+                    if (dir.exists()) {
+                        dir.copyRecursively(workspaceFilesDir.subDir(ExtensionManager.IME_KEYBOARD_PATH))
+                    }
+                }
+            }
+            if (snapshot.imeTheme) {
+                context.filesDir.subDir(ExtensionManager.IME_THEME_PATH).let { dir ->
+                    if (dir.exists()) {
+                        dir.copyRecursively(workspaceFilesDir.subDir(ExtensionManager.IME_THEME_PATH))
+                    }
+                }
+            }
 
-        if (backupFilesSelector.provideClipboardItems()) {
-            val clipboardManager by context.clipboardManager()
-            val clipboardHistory = clipboardManager.currentHistory.all
-            val clipboardFilesDir = workspace.inputDir.subDir("clipboard")
-            clipboardFilesDir.mkdir()
-            if (backupFilesSelector.clipboardTextItems) {
-                clipboardFilesDir.subFile(Backup.CLIPBOARD_TEXT_ITEMS_JSON_NAME)
-                    .writeJson(clipboardHistory.filter { it.type == ItemType.TEXT })
-            }
-            if (backupFilesSelector.clipboardImageItems) {
-                clipboardFilesDir.subFile(Backup.CLIPBOARD_IMAGES_JSON_NAME)
-                    .writeJson(clipboardHistory.filter { it.type == ItemType.IMAGE })
-                for (item in clipboardHistory.filter { it.type == ItemType.IMAGE }) {
-                    val id = ContentUris.parseId(item.uri!!)
-                    ClipboardFileStorage.getFileForId(context, id).copyTo(
-                        clipboardFilesDir.subFile("${ClipboardFileStorage.CLIPBOARD_FILES_PATH}/$id")
-                    )
+            if (snapshot.provideClipboardItems()) {
+                val clipboardManager by context.clipboardManager()
+                val clipboardHistory = clipboardManager.currentHistory.all
+                val clipboardFilesDir = workspace.inputDir.subDir("clipboard")
+                clipboardFilesDir.mkdir()
+                if (snapshot.clipboardTextItems) {
+                    clipboardFilesDir.subFile(Backup.CLIPBOARD_TEXT_ITEMS_JSON_NAME)
+                        .writeJson(clipboardHistory.filter { it.type == ItemType.TEXT })
+                }
+                if (snapshot.clipboardImageItems) {
+                    clipboardFilesDir.subFile(Backup.CLIPBOARD_IMAGES_JSON_NAME)
+                        .writeJson(clipboardHistory.filter { it.type == ItemType.IMAGE })
+                    for (item in clipboardHistory.filter { it.type == ItemType.IMAGE }) {
+                        val id = ContentUris.parseId(item.uri!!)
+                        ClipboardFileStorage.getFileForId(context, id).copyTo(
+                            clipboardFilesDir.subFile("${ClipboardFileStorage.CLIPBOARD_FILES_PATH}/$id")
+                        )
+                    }
+                }
+                if (snapshot.clipboardVideoItems) {
+                    clipboardFilesDir.subFile(Backup.CLIPBOARD_VIDEO_JSON_NAME)
+                        .writeJson(clipboardHistory.filter { it.type == ItemType.VIDEO })
+                    for (item in clipboardHistory.filter { it.type == ItemType.VIDEO }) {
+                        val id = ContentUris.parseId(item.uri!!)
+                        ClipboardFileStorage.getFileForId(context, id).copyTo(
+                            clipboardFilesDir.subFile("${ClipboardFileStorage.CLIPBOARD_FILES_PATH}/$id")
+                        )
+                    }
                 }
             }
-            if (backupFilesSelector.clipboardVideoItems) {
-                clipboardFilesDir.subFile(Backup.CLIPBOARD_VIDEO_JSON_NAME)
-                    .writeJson(clipboardHistory.filter { it.type == ItemType.VIDEO })
-                for (item in clipboardHistory.filter { it.type == ItemType.VIDEO }) {
-                    val id = ContentUris.parseId(item.uri!!)
-                    ClipboardFileStorage.getFileForId(context, id).copyTo(
-                        clipboardFilesDir.subFile("${ClipboardFileStorage.CLIPBOARD_FILES_PATH}/$id")
-                    )
+            workspace.metadata = Backup.Metadata(
+                packageName = BuildConfig.APPLICATION_ID,
+                versionCode = BuildConfig.VERSION_CODE,
+                versionName = BuildConfig.VERSION_NAME,
+                timestamp = System.currentTimeMillis(),
+            )
+            workspace.inputDir.subFile(Backup.METADATA_JSON_NAME).writeJson(workspace.metadata)
+            val protectWith = snapshot.password
+            workspace.zipFile = workspace.outputDir.subFile(
+                Backup.defaultFileName(workspace.metadata, encrypted = protectWith != null),
+            )
+            if (protectWith == null) {
+                try {
+                    ZipUtils.zip(workspace.inputDir, workspace.zipFile)
+                } finally {
+                    // Always remove staging input files (including any unencrypted preference datastore)
+                    // once the archive is assembled so plaintext staging files never linger in cache.
+                    workspace.inputDir.deleteRecursively()
+                }
+            } else {
+                // With a password (issue #470), the sealed archive is the only copy left: delete staging
+                // input files as soon as zipping finishes (before KDF + encryption), and remove the plain
+                // archive once sealing completes or fails.
+                val plainArchive = workspace.outputDir.subFile(Backup.PLAIN_ARCHIVE_FILE_NAME)
+                try {
+                    try {
+                        ZipUtils.zip(workspace.inputDir, plainArchive)
+                    } finally {
+                        workspace.inputDir.deleteRecursively()
+                    }
+                    BackupEncryption.encrypt(plainArchive, workspace.zipFile, protectWith)
+                } finally {
+                    plainArchive.delete()
                 }
             }
+            return workspace
+        } catch (t: Throwable) {
+            runCatching { workspace.close() }
+            throw t
         }
-        workspace.metadata = Backup.Metadata(
-            packageName = BuildConfig.APPLICATION_ID,
-            versionCode = BuildConfig.VERSION_CODE,
-            versionName = BuildConfig.VERSION_NAME,
-            timestamp = System.currentTimeMillis(),
-        )
-        workspace.inputDir.subFile(Backup.METADATA_JSON_NAME).writeJson(workspace.metadata)
-        workspace.zipFile = workspace.outputDir.subFile(Backup.defaultFileName(workspace.metadata))
-        ZipUtils.zip(workspace.inputDir, workspace.zipFile)
-        backupWorkspace = workspace
     }
 
     suspend fun prepareAndPerformBackup() {
-        runCatching {
+        if (backingUp) return
+        // Capture an immutable, validated snapshot of every selection, destination, and password
+        // before entering IO so UI mutations mid-export can never produce a mismatched archive.
+        val snapshot = BackupSelectionSnapshot.capture(
+            selector = backupFilesSelector,
+            destination = backupDestination,
+            passwordProtected = passwordProtected,
+            password = password,
+            passwordRepeat = passwordRepeat,
+        ) ?: return
+        backingUp = true
+        var createdWorkspace: CacheManager.BackupAndRestoreWorkspace? = null
+        var handedOff = false
+        try {
             // Always build a fresh archive. A reused one is an archive assembled from an older set of
-            // checkboxes, and since issue #367 that is a leak and not just a surprise: the share
-            // destination never closes its workspace, so sharing once with the credentials in and then
-            // unticking them and sharing again would hand out the very keys that were just excluded.
-            // Re-zipping a cancelled backup costs a second; getting this wrong costs someone's API key.
-            backupWorkspace?.close()
+            // checkboxes, and since issue #367 that is a leak and not just a surprise.
+            runCatching { backupWorkspace?.close() }
             backupWorkspace = null
-            // Off the main thread: assembling the archive copies history audio and zips the lot, which is
-            // long enough to be felt now that it happens on every press rather than once.
-            withContext(Dispatchers.IO) { prepareBackupWorkspace() }
-            when (backupDestination) {
+            sharedWorkspaceToExternal = false
+            // Off the main thread: assembling the archive copies history audio and zips the lot.
+            val builtRef = java.util.concurrent.atomic.AtomicReference<CacheManager.BackupAndRestoreWorkspace?>(null)
+            val workspace = try {
+                withContext(Dispatchers.IO) {
+                    prepareBackupWorkspace(snapshot).also { builtRef.set(it) }
+                }
+            } finally {
+                createdWorkspace = builtRef.get()
+            }
+            backupWorkspace = workspace
+            when (snapshot.destination) {
                 Backup.Destination.FILE_SYS -> {
-                    backUpToFileSystemLauncher.launch(backupWorkspace!!.zipFile.name)
+                    backUpToFileSystemLauncher.launch(workspace.zipFile.name)
+                    handedOff = true
                 }
 
                 Backup.Destination.SHARE_INTENT -> {
                     val uri =
-                        FileProvider.getUriForFile(context, Backup.FILE_PROVIDER_AUTHORITY, backupWorkspace!!.zipFile)
+                        FileProvider.getUriForFile(context, Backup.FILE_PROVIDER_AUTHORITY, workspace.zipFile)
                     val shareIntent = ShareCompat.IntentBuilder(context)
                         .setStream(uri)
                         .setType(FileRegistry.BackupArchive.mediaType)
                         .createChooserIntent()
                         .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                    sharedWorkspaceToExternal = true
                     context.startActivity(shareIntent)
+                    handedOff = true
                 }
             }
-        }.onFailure { error ->
+        } catch (c: kotlinx.coroutines.CancellationException) {
+            throw c
+        } catch (error: Throwable) {
+            // Clean up workspace unconditionally before suspending toast reporting.
+            if (!handedOff) {
+                runCatching { createdWorkspace?.close() }
+                if (backupWorkspace === createdWorkspace) backupWorkspace = null
+                sharedWorkspaceToExternal = false
+            }
             flogError { error.stackTraceToString() }
             context.showLongToast(R.string.backup_and_restore__back_up__failure, "error_message" to error.message)
-            backupWorkspace = null
+        } finally {
+            if (!handedOff) {
+                runCatching { createdWorkspace?.close() }
+                if (backupWorkspace === createdWorkspace) backupWorkspace = null
+                sharedWorkspaceToExternal = false
+            }
+            backingUp = false
         }
     }
 
@@ -400,7 +506,10 @@ fun BackupScreen() = FlorisScreen {
             ButtonBarSpacer()
             ButtonBarTextButton(
                 onClick = {
-                    backupWorkspace?.close()
+                    if (!sharedWorkspaceToExternal) {
+                        runCatching { backupWorkspace?.close() }
+                        backupWorkspace = null
+                    }
                     navController.popBackStack()
                 },
                 text = stringRes(R.string.action__cancel),
@@ -410,7 +519,7 @@ fun BackupScreen() = FlorisScreen {
                     scope.launch { prepareAndPerformBackup() }
                 },
                 text = stringRes(R.string.action__back_up),
-                enabled = backupFilesSelector.atLeastOneSelected(),
+                enabled = !backingUp && backupFilesSelector.atLeastOneSelected() && (!passwordProtected || passwordAccepted),
             )
         }
     }
@@ -422,9 +531,14 @@ fun BackupScreen() = FlorisScreen {
         // warns — but an archive of nothing but the history is transcripts and recordings of someone's
         // voice, and saying nothing at all about that would be the same mistake one level down. The third
         // state is for exactly that case: personal content, no credentials.
+        //
+        // A password (issue #470) puts all of that behind it, keys or not, so it gets its own wording. What
+        // that note has to say instead is that the password is the only way back in.
         val credentialsInArchive = backupFilesSelector.jetprefDatastore &&
-            backupFilesSelector.providerCredentials
+            backupFilesSelector.providerCredentials && !passwordProtected
         val contentNoticeId = when {
+            passwordProtected && backupFilesSelector.atLeastOneSelected() ->
+                R.string.backup_and_restore__back_up__encrypted_note
             credentialsInArchive -> R.string.backup_and_restore__back_up__credentials_warning
             backupFilesSelector.jetprefDatastore ->
                 R.string.backup_and_restore__back_up__credentials_excluded_note
@@ -458,17 +572,18 @@ fun BackupScreen() = FlorisScreen {
             // quietly undo a deliberate choice made after it.
             RadioListItem(
                 onClick = {
-                    if (backupDestination != Backup.Destination.FILE_SYS) {
+                    if (!backingUp && backupDestination != Backup.Destination.FILE_SYS) {
                         backupDestination = Backup.Destination.FILE_SYS
                         backupFilesSelector.providerCredentials = true
                     }
                 },
                 selected = backupDestination == Backup.Destination.FILE_SYS,
                 text = stringRes(R.string.backup_and_restore__back_up__destination_file_sys),
+                enabled = !backingUp,
             )
             RadioListItem(
                 onClick = {
-                    if (backupDestination != Backup.Destination.SHARE_INTENT) {
+                    if (!backingUp && backupDestination != Backup.Destination.SHARE_INTENT) {
                         backupDestination = Backup.Destination.SHARE_INTENT
                         // Sharing hands the archive to someone else, so it starts from the variant that is
                         // safe to hand over. Still a checkbox and still the user's call — the card above
@@ -478,13 +593,185 @@ fun BackupScreen() = FlorisScreen {
                 },
                 selected = backupDestination == Backup.Destination.SHARE_INTENT,
                 text = stringRes(R.string.backup_and_restore__back_up__destination_share_intent),
+                enabled = !backingUp,
             )
         }
         BackupFilesSelector(
             filesSelector = backupFilesSelector,
             title = stringRes(R.string.backup_and_restore__back_up__files),
+            enabled = !backingUp,
+        )
+        BackupPasswordBox(
+            enabled = passwordProtected,
+            onEnabledChange = { if (!backingUp) passwordProtected = it },
+            password = password,
+            onPasswordChange = { if (!backingUp) password = it },
+            repeat = passwordRepeat,
+            onRepeatChange = { if (!backingUp) passwordRepeat = it },
+            editable = !backingUp,
         )
     }
+}
+
+/**
+ * Immutable snapshot of every backup option captured before starting IO so concurrent UI edits
+ * during archive assembly can never leak credentials or drop encryption.
+ */
+internal data class BackupSelectionSnapshot(
+    val jetprefDatastore: Boolean,
+    val providerCredentials: Boolean,
+    val dictatePrompts: Boolean,
+    val dictateHistory: Boolean,
+    val glideLearning: Boolean,
+    val personalDictionary: Boolean,
+    val imeKeyboard: Boolean,
+    val imeTheme: Boolean,
+    val clipboardTextItems: Boolean,
+    val clipboardImageItems: Boolean,
+    val clipboardVideoItems: Boolean,
+    val destination: Backup.Destination,
+    val password: String?,
+) {
+    fun provideClipboardItems(): Boolean = clipboardTextItems || clipboardImageItems || clipboardVideoItems
+
+    companion object {
+        fun capture(
+            selector: Backup.FilesSelector,
+            destination: Backup.Destination,
+            passwordProtected: Boolean,
+            password: String,
+            passwordRepeat: String,
+        ): BackupSelectionSnapshot? {
+            if (!selector.atLeastOneSelected()) return null
+            val validatedPassword = if (passwordProtected) {
+                if (password != passwordRepeat ||
+                    password.codePointCount(0, password.length) < BackupEncryption.MIN_PASSWORD_LENGTH
+                ) {
+                    return null
+                }
+                password
+            } else {
+                null
+            }
+            return BackupSelectionSnapshot(
+                jetprefDatastore = selector.jetprefDatastore,
+                providerCredentials = selector.providerCredentials,
+                dictatePrompts = selector.dictatePrompts,
+                dictateHistory = selector.dictateHistory,
+                glideLearning = selector.glideLearning,
+                personalDictionary = selector.personalDictionary,
+                imeKeyboard = selector.imeKeyboard,
+                imeTheme = selector.imeTheme,
+                clipboardTextItems = selector.clipboardTextItems,
+                clipboardImageItems = selector.clipboardImageItems,
+                clipboardVideoItems = selector.clipboardVideoItems,
+                destination = destination,
+                password = validatedPassword,
+            )
+        }
+    }
+}
+
+/**
+ * The optional password (issue #470). Asked twice, because a mistyped password on an archive nobody can
+ * open is a lost backup. Each field says what is wrong with it only once there is something to judge.
+ */
+@Composable
+private fun BackupPasswordBox(
+    enabled: Boolean,
+    onEnabledChange: (Boolean) -> Unit,
+    password: String,
+    onPasswordChange: (String) -> Unit,
+    repeat: String,
+    onRepeatChange: (String) -> Unit,
+    editable: Boolean = true,
+) {
+    var reveal by remember { mutableStateOf(false) }
+    FlorisOutlinedBox(
+        modifier = Modifier.defaultFlorisOutlinedBox(),
+        title = stringRes(R.string.backup_and_restore__back_up__password),
+    ) {
+        CheckboxListItem(
+            onClick = { if (editable) onEnabledChange(!enabled) },
+            checked = enabled,
+            text = stringRes(R.string.backup_and_restore__back_up__password_enabled),
+            enabled = editable,
+        )
+        if (enabled) {
+            val min = BackupEncryption.MIN_PASSWORD_LENGTH
+            val tooShort = password.isNotEmpty() && password.codePointCount(0, password.length) < min
+            val mismatch = repeat.isNotEmpty() && repeat != password
+            Column(
+                modifier = Modifier.padding(start = 16.dp, end = 16.dp, bottom = 16.dp),
+                verticalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                BackupPasswordField(
+                    value = password,
+                    onValueChange = onPasswordChange,
+                    label = stringRes(R.string.backup_and_restore__password),
+                    reveal = reveal,
+                    onRevealChange = { reveal = it },
+                    error = if (tooShort) stringRes(R.string.backup_and_restore__back_up__password_too_short, "count" to min) else null,
+                    enabled = editable,
+                )
+                BackupPasswordField(
+                    value = repeat,
+                    onValueChange = onRepeatChange,
+                    label = stringRes(R.string.backup_and_restore__password_repeat),
+                    reveal = reveal,
+                    onRevealChange = { reveal = it },
+                    error = if (mismatch) stringRes(R.string.backup_and_restore__back_up__password_mismatch) else null,
+                    imeAction = ImeAction.Done,
+                    enabled = editable,
+                )
+            }
+        }
+    }
+}
+
+/**
+ * A password field for a backup archive, on both screens. The password keyboard type is what tells a
+ * keyboard, ours included, not to suggest, correct or learn what is typed here.
+ */
+@Composable
+internal fun BackupPasswordField(
+    value: String,
+    onValueChange: (String) -> Unit,
+    label: String,
+    reveal: Boolean,
+    onRevealChange: (Boolean) -> Unit,
+    error: String? = null,
+    imeAction: ImeAction = ImeAction.Next,
+    onDone: (() -> Unit)? = null,
+    enabled: Boolean = true,
+) {
+    OutlinedTextField(
+        value = value,
+        onValueChange = onValueChange,
+        modifier = Modifier.fillMaxWidth(),
+        enabled = enabled,
+        singleLine = true,
+        label = { Text(label) },
+        isError = error != null,
+        supportingText = error?.let { { Text(it) } },
+        visualTransformation = if (reveal) VisualTransformation.None else PasswordVisualTransformation(),
+        keyboardOptions = KeyboardOptions(
+            keyboardType = KeyboardType.Password,
+            autoCorrectEnabled = false,
+            imeAction = imeAction,
+        ),
+        keyboardActions = onDone?.let { done ->
+            KeyboardActions(onDone = { defaultKeyboardAction(ImeAction.Done); done() })
+        } ?: KeyboardActions.Default,
+        trailingIcon = {
+            IconButton(onClick = { onRevealChange(!reveal) }) {
+                Icon(
+                    imageVector = if (reveal) Icons.Outlined.VisibilityOff else Icons.Outlined.Visibility,
+                    contentDescription = null,
+                )
+            }
+        },
+    )
 }
 
 @Composable
@@ -495,6 +782,7 @@ internal fun BackupFilesSelector(
     // Backup only (issue #367). Leaving the keys out of an archive that has them is a question for the
     // person writing it; restoring selectively around them is a different feature and not this one.
     showCredentials: Boolean = true,
+    enabled: Boolean = true,
 ) {
     FlorisOutlinedBox(
         modifier = modifier.defaultFlorisOutlinedBox(),
@@ -504,6 +792,7 @@ internal fun BackupFilesSelector(
             onClick = { filesSelector.jetprefDatastore = !filesSelector.jetprefDatastore },
             checked = filesSelector.jetprefDatastore,
             text = stringRes(R.string.backup_and_restore__back_up__files_jetpref_datastore),
+            enabled = enabled,
         )
         // Gone entirely while the preferences are not being backed up, rather than greyed out: there is
         // nothing for it to modify then, and a disabled box that is still ticked reads as "the keys are
@@ -514,37 +803,44 @@ internal fun BackupFilesSelector(
                 checked = filesSelector.providerCredentials,
                 text = stringRes(R.string.backup_and_restore__back_up__files_provider_credentials),
                 isSecondaryListItem = true,
+                enabled = enabled,
             )
         }
         CheckboxListItem(
             onClick = { filesSelector.dictatePrompts = !filesSelector.dictatePrompts },
             checked = filesSelector.dictatePrompts,
             text = stringRes(R.string.backup_and_restore__back_up__files_dictate_prompts),
+            enabled = enabled,
         )
         CheckboxListItem(
             onClick = { filesSelector.dictateHistory = !filesSelector.dictateHistory },
             checked = filesSelector.dictateHistory,
             text = stringRes(R.string.dictate__history_title),
+            enabled = enabled,
         )
         CheckboxListItem(
             onClick = { filesSelector.personalDictionary = !filesSelector.personalDictionary },
             checked = filesSelector.personalDictionary,
             text = stringRes(R.string.backup_and_restore__back_up__files_personal_dictionary),
+            enabled = enabled,
         )
         CheckboxListItem(
             onClick = { filesSelector.glideLearning = !filesSelector.glideLearning },
             checked = filesSelector.glideLearning,
             text = stringRes(R.string.glide_backup_label),
+            enabled = enabled,
         )
         CheckboxListItem(
             onClick = { filesSelector.imeKeyboard = !filesSelector.imeKeyboard },
             checked = filesSelector.imeKeyboard,
             text = stringRes(R.string.backup_and_restore__back_up__files_ime_keyboard),
+            enabled = enabled,
         )
         CheckboxListItem(
             onClick = { filesSelector.imeTheme = !filesSelector.imeTheme },
             checked = filesSelector.imeTheme,
             text = stringRes(R.string.backup_and_restore__back_up__files_ime_theme),
+            enabled = enabled,
         )
 
         TriStateCheckboxListItem(
@@ -565,6 +861,7 @@ internal fun BackupFilesSelector(
             },
             state = filesSelector.clipboardData.value,
             text = stringRes(R.string.backup_and_restore__back_up__files_clipboard_history),
+            enabled = enabled,
         )
 
 
@@ -576,6 +873,7 @@ internal fun BackupFilesSelector(
             checked = filesSelector.clipboardTextItems,
             text = stringRes(R.string.backup_and_restore__back_up__files_clipboard_history__clipboard_text_items),
             isSecondaryListItem = true,
+            enabled = enabled,
         )
         CheckboxListItem(
             onClick = {
@@ -585,6 +883,7 @@ internal fun BackupFilesSelector(
             checked = filesSelector.clipboardImageItems,
             text = stringRes(R.string.backup_and_restore__back_up__files_clipboard_history__clipboard_image_items),
             isSecondaryListItem = true,
+            enabled = enabled,
         )
         CheckboxListItem(
             onClick = {
@@ -594,6 +893,7 @@ internal fun BackupFilesSelector(
             checked = filesSelector.clipboardVideoItems,
             text = stringRes(R.string.backup_and_restore__back_up__files_clipboard_history__clipboard_video_items),
             isSecondaryListItem = true,
+            enabled = enabled,
         )
 
     }
@@ -604,10 +904,11 @@ internal fun CheckboxListItem(
     onClick: () -> Unit,
     checked: Boolean,
     text: String,
-    isSecondaryListItem: Boolean = false
+    isSecondaryListItem: Boolean = false,
+    enabled: Boolean = true,
 ) {
     JetPrefListItem(
-        modifier = Modifier.rippleClickable(onClick = onClick),
+        modifier = Modifier.rippleClickable(enabled = enabled, onClick = onClick),
         icon = {
             Row {
                 if (isSecondaryListItem) {
@@ -616,6 +917,7 @@ internal fun CheckboxListItem(
                 Checkbox(
                     checked = checked,
                     onCheckedChange = null,
+                    enabled = enabled,
                 )
             }
         },
@@ -629,9 +931,10 @@ internal fun TriStateCheckboxListItem(
     state: ToggleableState,
     text: String,
     isSecondaryListItem: Boolean = false,
+    enabled: Boolean = true,
 ) {
     JetPrefListItem(
-        modifier = Modifier.rippleClickable(onClick = onClick),
+        modifier = Modifier.rippleClickable(enabled = enabled, onClick = onClick),
         icon = {
             Row {
                 if (isSecondaryListItem) {
@@ -640,6 +943,7 @@ internal fun TriStateCheckboxListItem(
                 TriStateCheckbox(
                     state = state,
                     onClick = null,
+                    enabled = enabled,
                 )
             }
         },
@@ -653,13 +957,15 @@ internal fun RadioListItem(
     selected: Boolean,
     text: String,
     secondaryText: String? = null,
+    enabled: Boolean = true,
 ) {
     JetPrefListItem(
-        modifier = Modifier.rippleClickable(onClick = onClick),
+        modifier = Modifier.rippleClickable(enabled = enabled, onClick = onClick),
         icon = {
             RadioButton(
                 selected = selected,
                 onClick = null,
+                enabled = enabled,
             )
         },
         text = text,

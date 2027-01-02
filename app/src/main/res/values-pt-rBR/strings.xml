@@ -566,6 +566,13 @@
     <string name="backup_and_restore__back_up__files_jetpref_datastore">Preferências</string>
     <string name="backup_and_restore__back_up__files_provider_credentials">Chaves de API e senhas</string>
     <string name="backup_and_restore__back_up__personal_content_note">Este arquivo não contém chaves de API nem senhas, mas contém tudo o que estiver marcado abaixo: seu histórico de transcrição com as gravações guardadas, sua área de transferência, seus prompts e as palavras que o teclado aprendeu com você.</string>
+    <string name="backup_and_restore__back_up__encrypted_note">Este arquivo é criptografado com a sua senha, e tudo o que estiver marcado abaixo só pode ser restaurado com ela. Se você esquecer a senha, ninguém poderá restaurar este backup, nem mesmo você.</string>
+    <string name="backup_and_restore__back_up__password">Proteção por senha</string>
+    <string name="backup_and_restore__back_up__password_enabled">Criptografar com uma senha</string>
+    <string name="backup_and_restore__back_up__password_too_short">Pelo menos {count} caracteres</string>
+    <string name="backup_and_restore__back_up__password_mismatch">As senhas não coincidem</string>
+    <string name="backup_and_restore__password">Senha</string>
+    <string name="backup_and_restore__password_repeat">Repita a senha</string>
     <string name="backup_and_restore__back_up__files_ime_keyboard">Extensões do teclado</string>
     <string name="backup_and_restore__back_up__files_ime_spelling">Extensões de ortografia / dicionários</string>
     <string name="backup_and_restore__back_up__files_ime_theme">Extensões de tema</string>
@@ -581,6 +588,10 @@
     <string name="backup_and_restore__restore__metadata">Arquivo de backup selecionado</string>
     <string name="backup_and_restore__restore__metadata_warn_different_version">Este arquivo de backup foi gerado em outra versão que não a atual, que geralmente é suportada. Esteja ciente de que pequenos problemas podem ocorrer ou algumas preferências podem não ser transferidas corretamente devido a diferenças de recursos.</string>
     <string name="backup_and_restore__restore__metadata_warn_different_vendor">Esse arquivo de backup foi gerado em um aplicativo de terceiros, que geralmente não é compatível. Podem ocorrer perdas de dados, restaure por sua conta e risco!</string>
+    <string name="backup_and_restore__restore__encrypted">Este arquivo de backup está protegido por senha. Digite-a para ver o que ele contém.</string>
+    <string name="backup_and_restore__restore__unlock">Desbloquear</string>
+    <string name="backup_and_restore__restore__wrong_password">Senha incorreta</string>
+    <string name="backup_and_restore__restore__encrypted_unreadable">Não é possível abrir este arquivo. Ele está danificado ou foi criado por uma versão mais recente do Dictate.</string>
     <string name="backup_and_restore__restore__metadata_error_invalid_metadata">Este arquivo de backup contém metadados inválidos. Ou ele foi corrompido ou mal modificado. Não é possível restaurar a partir deste arquivo, selecione outro.</string>
     <string name="backup_and_restore__restore__metadata_error_nothing_to_restore">Este arquivo de backup não contém nenhum arquivo para restaurar, selecione outro.</string>
     <string name="backup_and_restore__restore__mode">Modo de restauração</string>
@@ -2065,6 +2076,7 @@
     <string name="gif__error">Não foi possível carregar os GIFs. Verifique sua conexão e chave de API.</string>
     <string name="gif__setup_needed">Adicione uma chave de API gratuita da KLIPY nas Configurações para buscar GIFs</string>
     <string name="gif__setup_needed_action">Configurar busca de GIFs</string>
+    <string name="gif__search_off">A busca de GIFs está desativada</string>
     <string name="gif__copied_to_clipboard">GIF copiado para a área de transferência — mantenha pressionado para colar</string>
     <string name="gif__insert_failed">Não foi possível inserir o GIF</string>
     <string name="quick_action__ime_ui_mode_gif">GIF</string>

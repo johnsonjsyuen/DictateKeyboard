@@ -604,6 +604,13 @@ Deze toestemming kan op elk moment worden gewijzigd in de systeeminstellingen.  
     <string name="backup_and_restore__back_up__files_jetpref_datastore">Voorkeuren</string>
     <string name="backup_and_restore__back_up__files_provider_credentials">API-sleutels en wachtwoorden</string>
     <string name="backup_and_restore__back_up__personal_content_note">Dit archief bevat geen API-sleutels of wachtwoorden, maar wel alles wat hieronder is aangevinkt: je transcriptiegeschiedenis met bewaarde opnames, je klembord, je prompts en de woorden die het toetsenbord van je heeft geleerd.</string>
+    <string name="backup_and_restore__back_up__encrypted_note">Dit archief is versleuteld met je wachtwoord, en alles wat hieronder is aangevinkt kan alleen daarmee worden hersteld. Vergeet je het wachtwoord, dan kan niemand deze back-up herstellen – ook jij niet.</string>
+    <string name="backup_and_restore__back_up__password">Wachtwoordbeveiliging</string>
+    <string name="backup_and_restore__back_up__password_enabled">Versleutelen met een wachtwoord</string>
+    <string name="backup_and_restore__back_up__password_too_short">Minstens {count} tekens</string>
+    <string name="backup_and_restore__back_up__password_mismatch">De wachtwoorden komen niet overeen</string>
+    <string name="backup_and_restore__password">Wachtwoord</string>
+    <string name="backup_and_restore__password_repeat">Herhaal het wachtwoord</string>
     <string name="backup_and_restore__back_up__files_ime_keyboard">Toetsenbordextensies</string>
     <string name="backup_and_restore__back_up__files_ime_spelling">Spellingextensies /woordenboeken</string>
     <string name="backup_and_restore__back_up__files_ime_theme">Thema-extensies</string>
@@ -619,6 +626,10 @@ Deze toestemming kan op elk moment worden gewijzigd in de systeeminstellingen.  
     <string name="backup_and_restore__restore__metadata">Geselecteerd back-uparchief</string>
     <string name="backup_and_restore__restore__metadata_warn_different_version">Dit back-uparchief is gegenereerd in een andere versie dan de huidige, die over het algemeen wordt ondersteund. Houd er echter rekening mee dat er kleine problemen kunnen optreden of dat sommige voorkeuren mogelijk niet correct worden overgedragen vanwege functieverschillen.</string>
     <string name="backup_and_restore__restore__metadata_warn_different_vendor">Dit back-uparchief is gegenereerd in een app van derden, die over het algemeen niet wordt ondersteund. Gegevensverlies kan optreden, herstel op eigen risico!</string>
+    <string name="backup_and_restore__restore__encrypted">Dit back-uparchief is beveiligd met een wachtwoord. Voer het in om te zien wat het archief bevat.</string>
+    <string name="backup_and_restore__restore__unlock">Ontgrendelen</string>
+    <string name="backup_and_restore__restore__wrong_password">Onjuist wachtwoord</string>
+    <string name="backup_and_restore__restore__encrypted_unreadable">Dit archief kan niet worden geopend. Het is beschadigd, of het is gemaakt met een nieuwere versie van Dictate.</string>
     <string name="backup_and_restore__restore__metadata_error_invalid_metadata">Dit back-uparchief bevat ongeldige metadata. Of het is beschadigd of slecht gewijzigd. Herstellen vanuit dit archief is niet mogelijk, selecteer een andere.</string>
     <string name="backup_and_restore__restore__metadata_error_nothing_to_restore">Dit back-uparchief bevat geen bestanden om te herstellen, selecteer een andere.</string>
     <string name="backup_and_restore__restore__mode">Herstelmodus</string>
@@ -2160,6 +2171,7 @@ Deze toestemming kan op elk moment worden gewijzigd in de systeeminstellingen.  
     <string name="gif__error">Kon GIFs niet laden. Controleer je verbinding en API-sleutel.</string>
     <string name="gif__setup_needed">Voeg een gratis KLIPY-API-sleutel toe in Instellingen om GIFs te zoeken</string>
     <string name="gif__setup_needed_action">GIF-zoeken instellen</string>
+    <string name="gif__search_off">Zoeken naar GIF’s staat uit</string>
     <string name="gif__copied_to_clipboard">GIF gekopieerd naar klembord — houd ingedrukt om te plakken</string>
     <string name="gif__insert_failed">Kon de GIF niet invoegen</string>
     <string name="quick_action__ime_ui_mode_gif">GIF</string>

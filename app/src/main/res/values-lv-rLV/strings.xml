@@ -637,6 +637,13 @@
     <string name="backup_and_restore__back_up__files_jetpref_datastore">Uzstādījumi</string>
     <string name="backup_and_restore__back_up__files_provider_credentials">API atslēgas un paroles</string>
     <string name="backup_and_restore__back_up__personal_content_note">Šajā arhīvā nav API atslēgu un paroļu, bet ir viss, kas atzīmēts zemāk: transkripcijas vēsture kopā ar saglabātajiem ierakstiem, starpliktuve, tavi uzvedņi un vārdi, ko tastatūra no tevis iemācījusies.</string>
+    <string name="backup_and_restore__back_up__encrypted_note">Šis arhīvs ir šifrēts ar tavu paroli, un visu, kas atzīmēts zemāk, var atjaunot tikai ar to. Ja aizmirsīsi paroli, neviens nevarēs atjaunot šo dublējumu – pat ne tu.</string>
+    <string name="backup_and_restore__back_up__password">Aizsardzība ar paroli</string>
+    <string name="backup_and_restore__back_up__password_enabled">Šifrēt ar paroli</string>
+    <string name="backup_and_restore__back_up__password_too_short">Vismaz {count} rakstzīmes</string>
+    <string name="backup_and_restore__back_up__password_mismatch">Paroles nesakrīt</string>
+    <string name="backup_and_restore__password">Parole</string>
+    <string name="backup_and_restore__password_repeat">Atkārto paroli</string>
     <string name="backup_and_restore__back_up__files_ime_keyboard">Tastatūras paplašinājumi</string>
     <string name="backup_and_restore__back_up__files_ime_spelling">Pareizrakstības paplašinājumi / vārdnīcas</string>
     <string name="backup_and_restore__back_up__files_ime_theme">Izskata paplašinājumi</string>
@@ -652,6 +659,10 @@
     <string name="backup_and_restore__restore__metadata">Atlasīts rezerves kopiju arhīvs</string>
     <string name="backup_and_restore__restore__metadata_warn_different_version">Šis rezerves kopiju arhīvs tika izveidots ne pašreizējā lietotnes laidienā, kas kopumā ir atbalstīts. Jāņem vērā, ka var būt mazas nepilnības vai atsevišķi uzstādījumi var netikt pienācīgi pārsūtīti iespēju atšķirību dēļ.</string>
     <string name="backup_and_restore__restore__metadata_warn_different_vendor">Šis rezerves kopiju arhīvs tika izveidots trešās puses lietotnē, kas kopumā netiek atbalstīts. Ir iespējami datu zudumi, un šāda veida atjaunošana ir katra paša ziņā.</string>
+    <string name="backup_and_restore__restore__encrypted">Šis dublējuma arhīvs ir aizsargāts ar paroli. Ievadi to, lai redzētu, kas ir arhīvā.</string>
+    <string name="backup_and_restore__restore__unlock">Atbloķēt</string>
+    <string name="backup_and_restore__restore__wrong_password">Nepareiza parole</string>
+    <string name="backup_and_restore__restore__encrypted_unreadable">Šo arhīvu nevar atvērt. Tas ir bojāts vai izveidots ar jaunāku Dictate versiju.</string>
     <string name="backup_and_restore__restore__metadata_error_invalid_metadata">Šis rezerves kopiju arhīvs satur nederīgus metadatus. Vai nu tas ir bojāts, vai arī nepienācīgi pārveidots. Atjaunošana no šī arhīva nav iespējama, lūgums atlasīt citu.</string>
     <string name="backup_and_restore__restore__metadata_error_nothing_to_restore">Šis rezerves kopiju arhīvs nesatur atjaunojamas datnes, lūgums atlasīt citu.</string>
     <string name="backup_and_restore__restore__mode">Atjaunošanas veids</string>
@@ -2206,6 +2217,7 @@
     <string name="gif__error">Neizdevās ielādēt GIF. Pārbaudi savienojumu un API atslēgu.</string>
     <string name="gif__setup_needed">Iestatījumos pievieno bezmaksas KLIPY API atslēgu, lai meklētu GIF</string>
     <string name="gif__setup_needed_action">Iestatīt GIF meklēšanu</string>
+    <string name="gif__search_off">GIF meklēšana ir izslēgta</string>
     <string name="gif__copied_to_clipboard">GIF nokopēts starpliktuvē — turi nospiestu, lai ielīmētu</string>
     <string name="gif__insert_failed">Neizdevās ievietot GIF</string>
     <string name="quick_action__ime_ui_mode_gif">GIF</string>
