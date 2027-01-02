@@ -367,32 +367,37 @@ class StatisticalGlideTypingClassifier internal constructor(
             val remainingWords = ArrayList<String>()
 
             val key = keys.firstOrNull { it.visibleBounds.width > 0f && it.visibleBounds.height > 0f } ?: return arrayListOf()
-            forgetLengthsIfMoved(keys)
+            val cache = cacheFor(keys)
             val radius = min(key.visibleBounds.height, key.visibleBounds.width)
             val userLength = userGesture.getLength()
             for (word in words) {
                 // Kept once if any way of swiping it is about as long as the swipe. It used to be added once per
                 // path that passed, and measured against the length of the first path only.
-                if (idealLengths(word, keyMap).any { abs(userLength - it) < lengthThreshold * radius }) {
+                if (idealLengths(word, keyMap, cache).any { abs(userLength - it) < lengthThreshold * radius }) {
                     remainingWords.add(word)
                 }
             }
             return remainingWords
         }
 
-        private val cachedIdealLengths = ConcurrentHashMap<String, FloatArray>()
+        private class LengthCache(
+            val measuredOn: FloatArray,
+            val entries: ConcurrentHashMap<String, FloatArray> = ConcurrentHashMap(),
+        )
 
-        /** Where the keys were when [cachedIdealLengths] were measured: left, top, width and height of each. */
+        /** Ideal lengths keyed by word, tied to the key geometry snapshot they were measured on. */
         @Volatile
-        private var measuredOn = FloatArray(0)
+        private var lengthCache = LengthCache(FloatArray(0))
+        private val lengthCacheLock = Any()
 
         /**
-         * Drops the ideal lengths once the keys are somewhere else (issue #458). They are pixels, and the pruner
-         * outlives a rotation, a split, one-handed mode and a new keyboard height, all of which move the same key
-         * objects: a word swiped once in portrait was measured against its portrait length from then on, and a
-         * long one was thrown out in landscape before it was ever compared.
+         * Switches to a fresh ideal-length cache once the keys are somewhere else (issue #458). They are pixels,
+         * and the pruner outlives a rotation, a split, one-handed mode and a new keyboard height, all of which move
+         * the same key objects: a word swiped once in portrait was measured against its portrait length from then on,
+         * and a long one was thrown out in landscape before it was ever compared. Returning the generation-specific
+         * map keeps concurrent callers from populating a newer generation with stale measurements.
          */
-        private fun forgetLengthsIfMoved(keys: List<TextKey>) {
+        private fun cacheFor(keys: List<TextKey>): ConcurrentHashMap<String, FloatArray> {
             val now = FloatArray(keys.size * 4)
             keys.forEachIndexed { i, key ->
                 val bounds = key.visibleBounds
@@ -401,16 +406,23 @@ class StatisticalGlideTypingClassifier internal constructor(
                 now[i * 4 + 2] = bounds.width
                 now[i * 4 + 3] = bounds.height
             }
-            if (now.contentEquals(measuredOn)) return
-            synchronized(cachedIdealLengths) {
-                if (now.contentEquals(measuredOn)) return
-                cachedIdealLengths.clear()
-                measuredOn = now
+            val current = lengthCache
+            if (now.contentEquals(current.measuredOn)) return current.entries
+            synchronized(lengthCacheLock) {
+                val latest = lengthCache
+                if (now.contentEquals(latest.measuredOn)) return latest.entries
+                val fresh = LengthCache(now)
+                lengthCache = fresh
+                return fresh.entries
             }
         }
 
-        private fun idealLengths(word: String, keyMap: GlideKeyMap): FloatArray {
-            return cachedIdealLengths.getOrPut(word) {
+        private fun idealLengths(
+            word: String,
+            keyMap: GlideKeyMap,
+            cache: ConcurrentHashMap<String, FloatArray>,
+        ): FloatArray {
+            return cache.getOrPut(word) {
                 Gesture.generateIdealGestures(word, keyMap).map { it.getLength() }.toFloatArray()
             }
         }

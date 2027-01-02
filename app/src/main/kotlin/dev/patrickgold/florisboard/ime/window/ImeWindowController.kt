@@ -179,8 +179,13 @@ class ImeWindowController(
         scope.launch {
             // not bullet-proof sync, but good enough considering this is only triggered by tap actions
             updateConfigMutex.withLock {
-                val newWindowConfig = activeWindowConfig.updateAndGet(function)
                 val byType = prefs.keyboard.windowConfig.get()
+                val persistedConfig = byType[typeGuess] ?: ImeWindowConfig.Default
+                val newWindowConfig = function(persistedConfig)
+                val currentRootInsets = activeRootInsets.value
+                if (currentRootInsets.formFactor.typeGuess == typeGuess) {
+                    activeWindowConfig.value = newWindowConfig.shownIn(currentRootInsets.boundsDp.width)
+                }
                 prefs.keyboard.windowConfig.set(byType.plus(typeGuess to newWindowConfig))
             }
         }
@@ -409,7 +414,8 @@ class ImeWindowController(
             val rootInsets = activeRootInsets.value
             val subtypeId = activeSubtypeId()
             updateWindowConfig { config ->
-                when (config.fixedMode) {
+                val effectiveFixedMode = config.shownIn(rootInsets.boundsDp.width).fixedMode
+                when (effectiveFixedMode) {
                     // Dropping this subtype's entry would fall back to the one size every subtype shared
                     // before (issue #418) — which is the user's old custom size, not the default, and a reset
                     // that lands there looks like it did nothing. So the default is written down for it.
@@ -419,7 +425,7 @@ class ImeWindowController(
                         props = ImeWindowConstraints.of(rootInsets, ImeWindowMode.Fixed.NORMAL).defaultProps,
                     )
                     else -> config.copy(
-                        fixedProps = config.fixedProps.minus(config.fixedMode),
+                        fixedProps = config.fixedProps.minus(effectiveFixedMode),
                     )
                 }
             }
