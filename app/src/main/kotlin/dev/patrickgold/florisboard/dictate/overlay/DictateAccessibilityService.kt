@@ -493,19 +493,14 @@ class DictateAccessibilityService : AccessibilityService() {
         // Chrome's address bar (#310); see [dictationTarget].
         repeat(COMMIT_ATTEMPTS) { attempt ->
             val target = dictationTarget()
-            if (target?.isPassword == true) {
-                DictateController.noteOverlayFieldSensitive(true)
-            }
+            observeTargetSensitivity(target)
             if (target != null && !target.isFocused) {
                 // Only ever a node inside the focused subtree — [dictationTarget] cannot return anything
                 // else — so this asks a field that already has focus to admit it, which is what Compose
                 // fields need before they accept ACTION_SET_TEXT (#156). It can no longer move the user's
                 // cursor to a different field (#310).
                 runCatching { target.performAction(AccessibilityNodeInfo.ACTION_FOCUS) }
-                runCatching { target.refresh() }
-                if (target.isPassword) {
-                    DictateController.noteOverlayFieldSensitive(true)
-                }
+                refreshAndObserveSensitivity(target)
                 // Let the input connection rebind to the field we just focused before we commit into it.
                 SystemClock.sleep(FOCUS_SETTLE_MS)
             }
@@ -577,6 +572,7 @@ class DictateAccessibilityService : AccessibilityService() {
             //    of an unproven rebuild instead of last. Never use clipboard paste for sensitive/password
             //    dictations so secrets never touch the system clipboard.
             val pasteWriteAt = SystemClock.uptimeMillis()
+            observeTargetSensitivity(target)
             if (target != null &&
                 DictateController.shouldAllowOverlayClipboardPaste(
                     capturedSensitive = !allowClipboardFallback || DictateController.isOverlayFieldSensitive(),
@@ -771,6 +767,21 @@ class DictateAccessibilityService : AccessibilityService() {
         return node.performAction(AccessibilityNodeInfo.ACTION_SET_SELECTION, args)
     }
 
+    private fun observeTargetSensitivity(node: AccessibilityNodeInfo?) {
+        if (node?.isPassword == true) {
+            DictateController.noteOverlayFieldSensitive(true)
+        }
+    }
+
+    /** Refreshes [node] and immediately latches overlay password sensitivity whenever `isPassword` is observed. */
+    private fun refreshAndObserveSensitivity(node: AccessibilityNodeInfo?): Boolean {
+        if (node == null) return false
+        observeTargetSensitivity(node)
+        val refreshed = runCatching { node.refresh() }.getOrDefault(false)
+        observeTargetSensitivity(node)
+        return refreshed
+    }
+
     /** [fieldContentFrom] over a real node, with [icContent] (read earlier) as the preferred source. */
     private fun resolveFieldContent(
         node: AccessibilityNodeInfo?,
@@ -779,7 +790,7 @@ class DictateAccessibilityService : AccessibilityService() {
         if (icContent == null && node == null) return null
         val nodeText = node?.let {
             runCatching {
-                it.refresh()
+                refreshAndObserveSensitivity(it)
                 it.editableText()
             }.getOrDefault("")
         } ?: ""
@@ -867,7 +878,7 @@ class DictateAccessibilityService : AccessibilityService() {
     private fun readNodeText(node: AccessibilityNodeInfo?): String? {
         val target = node ?: return null
         return runCatching {
-            if (!target.refresh()) return null
+            if (!refreshAndObserveSensitivity(target)) return null
             target.editableText()
         }.getOrNull()
     }

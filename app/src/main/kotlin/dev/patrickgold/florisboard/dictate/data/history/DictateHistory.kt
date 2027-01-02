@@ -312,9 +312,26 @@ object DictateHistoryStore {
         return RecordResult(id = id, audioKept = audioKept)
     }
 
-    /** Enforces retention caps after a deferred-pruning recovery write passes its final privacy check. */
-    suspend fun pruneIfNeeded(context: Context, prefs: FlorisPreferenceModel) {
-        prune(context, prefs)
+    /**
+     * Enforces retention caps after a deferred-pruning recovery write passes its final privacy check,
+     * re-checking [isStillAllowed] right before evicting any older row/audio and returning the
+     * refreshed [RecordResult] (so zero-budget or oversized recordings accurately report `audioKept = false`).
+     */
+    suspend fun pruneAndRefreshStatus(
+        context: Context,
+        prefs: FlorisPreferenceModel,
+        id: Long,
+        isStillAllowed: () -> Boolean = { true },
+    ): RecordResult {
+        val dao = db(context).dao()
+        val all = dao.getAllNewestFirst()
+        if (!isStillAllowed()) return RecordResult(id = id, audioKept = false)
+        pruneLoaded(dao, prefs, all)
+        val audioKept = dao.getById(id)?.audioPath?.let { path ->
+            val file = File(path)
+            file.exists() && file.length() > 0L
+        } == true
+        return RecordResult(id = id, audioKept = audioKept)
     }
 
     /** Overwrites an existing entry's transcript in place (used when re-transcribing its audio). */
@@ -429,12 +446,20 @@ object DictateHistoryStore {
      * oldest ones once the [historyAudioBudgetMb] byte budget is exceeded (their text is preserved).
      */
     private suspend fun prune(context: Context, prefs: FlorisPreferenceModel, nowMs: Long = System.currentTimeMillis()) {
-        val d = prefs.dictate
         val dao = db(context).dao()
+        pruneLoaded(dao, prefs, dao.getAllNewestFirst(), nowMs)
+    }
+
+    private suspend fun pruneLoaded(
+        dao: DictateHistoryDao,
+        prefs: FlorisPreferenceModel,
+        all: List<DictateHistoryEntry>,
+        nowMs: Long = System.currentTimeMillis(),
+    ) {
+        val d = prefs.dictate
         val maxEntries = d.historyMaxEntries.get().coerceAtLeast(1)
         val maxAgeMs = d.historyMaxAgeDays.get().toLong().coerceAtLeast(0L) * 86_400_000L
         val budgetBytes = d.historyAudioBudgetMb.get().toLong().coerceAtLeast(0L) * 1_000_000L
-        val all = dao.getAllNewestFirst()
         val ageCutoff = if (maxAgeMs > 0L) nowMs - maxAgeMs else Long.MIN_VALUE
 
         // Pinned entries are never evicted and are not counted against the entry cap.

@@ -427,7 +427,10 @@ class OverlayLongformBehaviorTest {
                         99L
                     },
                     deleteHistory = { id -> deletedIds.add(id) },
-                    onCommitHistory = { pruneCalled = true },
+                    onCommitHistory = { id ->
+                        pruneCalled = true
+                        id
+                    },
                     retainResend = {
                         resendCalled = true
                         true
@@ -448,12 +451,57 @@ class OverlayLongformBehaviorTest {
         }
 
     @Test
-    fun `deferred pruning runs only after non-sensitive failed-history write passes final privacy check`() =
+    fun `cancelling during deferred pruning when sensitivity latches rolls back before propagating cancellation`() =
+        kotlinx.coroutines.runBlocking {
+            val tracker = DictateController.OverlaySensitivityTracker()
+            val pruneStarted = kotlinx.coroutines.CompletableDeferred<Unit>()
+            val finishPrune = kotlinx.coroutines.CompletableDeferred<Unit>()
+            val deletedIds = mutableListOf<Long>()
+            var resendCalled = false
+
+            val job = launch(kotlinx.coroutines.Dispatchers.Default) {
+                DictateController.persistFailedRecoveryGuarded(
+                    isSensitiveNow = {
+                        DictateController.isSessionSensitiveNow(
+                            initialSensitive = false,
+                            target = OutputTarget.OVERLAY,
+                            overlayLatched = tracker.sensitive,
+                        )
+                    },
+                    recordHistory = { 55L },
+                    deleteHistory = { id -> deletedIds.add(id) },
+                    onCommitHistory = { id ->
+                        pruneStarted.complete(Unit)
+                        finishPrune.await()
+                        id
+                    },
+                    retainResend = {
+                        resendCalled = true
+                        true
+                    },
+                )
+            }
+
+            pruneStarted.await()
+            // Sensitivity latches AND the outer job is cancelled while onCommitHistory is suspended.
+            tracker.onFocusChanged(isPassword = true) {}
+            job.cancel()
+            finishPrune.complete(Unit)
+            job.join()
+
+            assertTrue(deletedIds == listOf(55L))
+            assertFalse(resendCalled)
+        }
+
+    @Test
+    fun `deferred pruning returns refreshed audioKept status for zero-budget or oversized recordings`() =
         kotlinx.coroutines.runBlocking {
             val tracker = DictateController.OverlaySensitivityTracker()
             var pruneCalled = false
             var resendCalled = false
 
+            // Simulate initial recordWithStatus(deferPruning=true) reporting audioKept=true,
+            // then deferred pruning deleting the WAV due to zero budget or oversized file -> audioKept=false.
             val (recorded, retained) = DictateController.persistFailedRecoveryGuarded(
                 isSensitiveNow = {
                     DictateController.isSessionSensitiveNow(
@@ -462,38 +510,54 @@ class OverlayLongformBehaviorTest {
                         overlayLatched = tracker.sensitive,
                     )
                 },
-                recordHistory = { 7L },
+                recordHistory = {
+                    dev.patrickgold.florisboard.dictate.data.history.DictateHistoryStore.RecordResult(
+                        id = 7L,
+                        audioKept = true,
+                    )
+                },
                 deleteHistory = {},
-                onCommitHistory = { pruneCalled = true },
+                onCommitHistory = { initial ->
+                    pruneCalled = true
+                    initial.copy(audioKept = false)
+                },
                 retainResend = {
                     resendCalled = true
-                    true
+                    false
                 },
             )
 
-            assertTrue(recorded == 7L)
-            assertTrue(retained)
             assertTrue(pruneCalled)
             assertTrue(resendCalled)
+            assertTrue(recorded != null && recorded.id == 7L && !recorded.audioKept)
+            assertFalse(retained)
         }
 
     @Test
-    fun `password node observed during commit attempt 1 latches sensitivity for ordinary attempt 2`() {
+    fun `ordinary node becoming password during verification read latches sensitivity for ordinary retry`() {
         val tracker = DictateController.OverlaySensitivityTracker()
-        // Attempt 1 resolves a password target -> latches sensitivity and refuses paste.
-        val allowAttempt1 = DictateController.resolveAndLatchOverlaySensitivity(
-            liveSensitive = true,
-            latch = tracker,
-            onLatch = {},
+        // Initial target is ordinary: paste would be allowed.
+        assertTrue(
+            DictateController.shouldAllowOverlayClipboardPaste(
+                capturedSensitive = tracker.sensitive,
+                nodeIsPassword = false,
+            ),
         )
-        assertTrue(allowAttempt1)
+        // During verification read / node refresh, target reports isPassword=true -> latch sensitivity.
+        assertTrue(
+            DictateController.resolveAndLatchOverlaySensitivity(
+                liveSensitive = true,
+                latch = tracker,
+                onLatch = {},
+            ),
+        )
         assertFalse(
             DictateController.shouldAllowOverlayClipboardPaste(
                 capturedSensitive = tracker.sensitive,
                 nodeIsPassword = true,
             ),
         )
-        // Attempt 2 sees an ordinary field after focus moved back without an accessibility event.
+        // Retry sees an ordinary target again, but latched sensitivity still blocks clipboard paste.
         assertFalse(
             DictateController.shouldAllowOverlayClipboardPaste(
                 capturedSensitive = tracker.sensitive,

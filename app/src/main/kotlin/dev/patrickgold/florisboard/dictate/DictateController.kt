@@ -377,44 +377,45 @@ object DictateController {
 
     /**
      * Runs failed-recording recovery (persisting failed history with deferred pruning + optional Resend
-     * retention) so cancellation mid-write can never orphan a sensitive history entry or evict older
-     * legitimate history:
-     * 1. Persistence, post-write privacy verification, rollback on sensitivity, and post-verification
-     *    pruning ([onCommitHistory]) execute atomically under [NonCancellable].
+     * retention) so cancellation mid-write or during pruning can never orphan a sensitive history entry
+     * or return stale audio-retention status:
+     * 1. Persistence, privacy verification, deferred pruning + status refresh ([onCommitHistory]), and
+     *    post-prune privacy rollback ALL execute atomically inside a single [NonCancellable] block
+     *    BEFORE outer coroutine cancellation is checked.
      * 2. Outer cancellation is checked immediately afterward before Resend retention can run.
      */
     internal suspend fun <H> persistFailedRecoveryGuarded(
         isSensitiveNow: () -> Boolean,
         recordHistory: suspend () -> H?,
         deleteHistory: suspend (H) -> Unit,
-        onCommitHistory: suspend (H) -> Unit = {},
+        onCommitHistory: suspend (H) -> H = { it },
         retainResend: (H?) -> Boolean,
     ): Pair<H?, Boolean> {
         if (isSensitiveNow()) return null to false
-        val recorded: H? = withContext(NonCancellable) {
+        val committed: H? = withContext(NonCancellable) {
             if (isSensitiveNow()) return@withContext null
-            val entry = recordHistory()
+            val entry = recordHistory() ?: return@withContext null
             if (isSensitiveNow()) {
-                if (entry != null) {
-                    runCatching { deleteHistory(entry) }
-                }
+                runCatching { deleteHistory(entry) }
+                return@withContext null
+            }
+            val refreshed = runCatching { onCommitHistory(entry) }.getOrDefault(entry)
+            if (isSensitiveNow()) {
+                runCatching { deleteHistory(refreshed) }
                 null
             } else {
-                if (entry != null) {
-                    runCatching { onCommitHistory(entry) }
-                }
-                entry
+                refreshed
             }
         }
         currentCoroutineContext().ensureActive()
         if (isSensitiveNow()) {
-            if (recorded != null) {
-                withContext(NonCancellable) { runCatching { deleteHistory(recorded) } }
+            if (committed != null) {
+                withContext(NonCancellable) { runCatching { deleteHistory(committed) } }
             }
             return null to false
         }
-        val retained = retainResend(recorded)
-        return recorded to retained
+        val retained = retainResend(committed)
+        return committed to retained
     }
 
     internal fun shouldAllowOverlayClipboardPaste(
@@ -3914,7 +3915,14 @@ object DictateController {
                             )
                         },
                         deleteHistory = { result -> DictateHistoryStore.deleteById(appContext, result.id) },
-                        onCommitHistory = { DictateHistoryStore.pruneIfNeeded(appContext, prefs) },
+                        onCommitHistory = { result ->
+                            DictateHistoryStore.pruneAndRefreshStatus(
+                                context = appContext,
+                                prefs = prefs,
+                                id = result.id,
+                                isStillAllowed = { !isSensitiveSession() },
+                            )
+                        },
                         retainResend = { result ->
                             if (finalizeGen == segmentGeneration && prefs.dictate.resendButton.get()) {
                                 retainFailedAudio(recoveryWav, wasLive = false, recordedSeconds, historyId = result?.id)
@@ -3976,7 +3984,14 @@ object DictateController {
                 )
             },
             deleteHistory = { result -> DictateHistoryStore.deleteById(appContext, result.id) },
-            onCommitHistory = { DictateHistoryStore.pruneIfNeeded(appContext, prefs) },
+            onCommitHistory = { result ->
+                DictateHistoryStore.pruneAndRefreshStatus(
+                    context = appContext,
+                    prefs = prefs,
+                    id = result.id,
+                    isStillAllowed = { !isSensitiveSession() },
+                )
+            },
             retainResend = { result ->
                 finalizeGen == segmentGeneration &&
                     retainFailedAudio(merged, wasLive = false, recordedSeconds, historyId = result?.id)
