@@ -18,8 +18,10 @@ package dev.patrickgold.florisboard.dictate
  *    opened via the magic-wand Smartbar action. Chips flow left-to-right, top-to-bottom.
  *  - [ROW]: an always-on extra row pinned above the Smartbar, so the prompts are permanently visible
  *    without opening a panel. The live-prompt chip is the first (leftmost) entry.
+ *  - [MANUAL]: prompts open via the magic-wand action only, with no row or selection strip.
  */
 enum class DictatePromptsLayout {
     PANEL,
-    ROW;
+    ROW,
+    MANUAL;
 }

@@ -91,6 +91,11 @@ fun DictateRewordingScreen() = FlorisScreen {
                     label = stringRes(R.string.dictate__prompts_layout_row_label),
                     description = stringRes(R.string.dictate__prompts_layout_row_description),
                 )
+                entry(
+                    key = DictatePromptsLayout.MANUAL,
+                    label = stringRes(R.string.dictate__prompts_layout_manual_label),
+                    description = stringRes(R.string.dictate__prompts_layout_manual_description),
+                )
             },
             enabledIf = { prefs.dictate.rewordingEnabled isEqualTo true },
         )
