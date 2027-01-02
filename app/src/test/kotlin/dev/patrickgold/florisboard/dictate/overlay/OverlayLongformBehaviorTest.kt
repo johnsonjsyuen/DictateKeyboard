@@ -12,6 +12,8 @@ package dev.patrickgold.florisboard.dictate.overlay
 
 import dev.patrickgold.florisboard.dictate.DictateController
 import dev.patrickgold.florisboard.dictate.DictateController.OutputTarget
+import dev.patrickgold.florisboard.dictate.DictateFloatingButtonAppScope
+import kotlinx.coroutines.launch
 import kotlin.test.Test
 import kotlin.test.assertFalse
 import kotlin.test.assertTrue
@@ -399,4 +401,113 @@ class OverlayLongformBehaviorTest {
             assertFalse(resendCalled)
             assertTrue(deletedIds == listOf(42L))
         }
+
+    @Test
+    fun `cancelling during failed-history write still rolls back sensitive entry without pruning existing history`() =
+        kotlinx.coroutines.runBlocking {
+            val tracker = DictateController.OverlaySensitivityTracker()
+            val writeStarted = kotlinx.coroutines.CompletableDeferred<Unit>()
+            val finishWrite = kotlinx.coroutines.CompletableDeferred<Unit>()
+            val deletedIds = mutableListOf<Long>()
+            var pruneCalled = false
+            var resendCalled = false
+
+            val job = launch(kotlinx.coroutines.Dispatchers.Default) {
+                DictateController.persistFailedRecoveryGuarded(
+                    isSensitiveNow = {
+                        DictateController.isSessionSensitiveNow(
+                            initialSensitive = false,
+                            target = OutputTarget.OVERLAY,
+                            overlayLatched = tracker.sensitive,
+                        )
+                    },
+                    recordHistory = {
+                        writeStarted.complete(Unit)
+                        finishWrite.await()
+                        99L
+                    },
+                    deleteHistory = { id -> deletedIds.add(id) },
+                    onCommitHistory = { pruneCalled = true },
+                    retainResend = {
+                        resendCalled = true
+                        true
+                    },
+                )
+            }
+
+            writeStarted.await()
+            // Password sensitivity latches and the outer coroutine is cancelled while persistence is suspended.
+            tracker.onFocusChanged(isPassword = true) {}
+            job.cancel()
+            finishWrite.complete(Unit)
+            job.join()
+
+            assertTrue(deletedIds == listOf(99L))
+            assertFalse(pruneCalled)
+            assertFalse(resendCalled)
+        }
+
+    @Test
+    fun `deferred pruning runs only after non-sensitive failed-history write passes final privacy check`() =
+        kotlinx.coroutines.runBlocking {
+            val tracker = DictateController.OverlaySensitivityTracker()
+            var pruneCalled = false
+            var resendCalled = false
+
+            val (recorded, retained) = DictateController.persistFailedRecoveryGuarded(
+                isSensitiveNow = {
+                    DictateController.isSessionSensitiveNow(
+                        initialSensitive = false,
+                        target = OutputTarget.OVERLAY,
+                        overlayLatched = tracker.sensitive,
+                    )
+                },
+                recordHistory = { 7L },
+                deleteHistory = {},
+                onCommitHistory = { pruneCalled = true },
+                retainResend = {
+                    resendCalled = true
+                    true
+                },
+            )
+
+            assertTrue(recorded == 7L)
+            assertTrue(retained)
+            assertTrue(pruneCalled)
+            assertTrue(resendCalled)
+        }
+
+    @Test
+    fun `password node observed during commit attempt 1 latches sensitivity for ordinary attempt 2`() {
+        val tracker = DictateController.OverlaySensitivityTracker()
+        // Attempt 1 resolves a password target -> latches sensitivity and refuses paste.
+        val allowAttempt1 = DictateController.resolveAndLatchOverlaySensitivity(
+            liveSensitive = true,
+            latch = tracker,
+            onLatch = {},
+        )
+        assertTrue(allowAttempt1)
+        assertFalse(
+            DictateController.shouldAllowOverlayClipboardPaste(
+                capturedSensitive = tracker.sensitive,
+                nodeIsPassword = true,
+            ),
+        )
+        // Attempt 2 sees an ordinary field after focus moved back without an accessibility event.
+        assertFalse(
+            DictateController.shouldAllowOverlayClipboardPaste(
+                capturedSensitive = tracker.sensitive,
+                nodeIsPassword = false,
+            ),
+        )
+    }
+
+    @Test
+    fun `unknown event package in ONLY_SELECTED mode does not inherit cached allowed foreground app`() {
+        val selected = setOf("com.example.allowed")
+        assertTrue(BubbleApps.allows(DictateFloatingButtonAppScope.ONLY_SELECTED, selected, "com.example.allowed"))
+        // Missing/empty event package passed directly to BubbleApps.allows must be denied in ONLY_SELECTED.
+        assertFalse(BubbleApps.allows(DictateFloatingButtonAppScope.ONLY_SELECTED, selected, null))
+        assertFalse(BubbleApps.allows(DictateFloatingButtonAppScope.ONLY_SELECTED, selected, ""))
+    }
 }

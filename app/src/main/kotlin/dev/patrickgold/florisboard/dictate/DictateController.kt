@@ -376,19 +376,37 @@ object DictateController {
     }
 
     /**
-     * Runs failed-recording recovery (persisting failed history + optional Resend retention) while
-     * rechecking [isSensitiveNow] across the suspending [recordHistory] call. If password sensitivity
-     * latches while writing failed history, removes the newly created entry (and its audio) under
-     * [NonCancellable] and suppresses Resend retention.
+     * Runs failed-recording recovery (persisting failed history with deferred pruning + optional Resend
+     * retention) so cancellation mid-write can never orphan a sensitive history entry or evict older
+     * legitimate history:
+     * 1. Persistence, post-write privacy verification, rollback on sensitivity, and post-verification
+     *    pruning ([onCommitHistory]) execute atomically under [NonCancellable].
+     * 2. Outer cancellation is checked immediately afterward before Resend retention can run.
      */
     internal suspend fun <H> persistFailedRecoveryGuarded(
         isSensitiveNow: () -> Boolean,
         recordHistory: suspend () -> H?,
         deleteHistory: suspend (H) -> Unit,
+        onCommitHistory: suspend (H) -> Unit = {},
         retainResend: (H?) -> Boolean,
     ): Pair<H?, Boolean> {
         if (isSensitiveNow()) return null to false
-        val recorded = recordHistory()
+        val recorded: H? = withContext(NonCancellable) {
+            if (isSensitiveNow()) return@withContext null
+            val entry = recordHistory()
+            if (isSensitiveNow()) {
+                if (entry != null) {
+                    runCatching { deleteHistory(entry) }
+                }
+                null
+            } else {
+                if (entry != null) {
+                    runCatching { onCommitHistory(entry) }
+                }
+                entry
+            }
+        }
+        currentCoroutineContext().ensureActive()
         if (isSensitiveNow()) {
             if (recorded != null) {
                 withContext(NonCancellable) { runCatching { deleteHistory(recorded) } }
@@ -1458,11 +1476,12 @@ object DictateController {
     private var activeRecognitionSessionId: Long = 0L
 
     /**
-     * Whether the current overlay dictation targeted a password field, captured while the accessibility
-     * service and target field are live so screen-off, focus changes, or service teardown can never drop
-     * password-field privacy protection during finalization, history, recovery, or clipboard handling.
+     * Per-session sensitivity tracker for the current overlay dictation, replaced with a fresh instance
+     * on every [startRecording] so an older cancelled/finalizing session retains its own captured
+     * sensitivity latch even if a new recording begins before cleanup finishes.
      */
-    private val overlaySensitivity = OverlaySensitivityTracker()
+    @Volatile
+    private var overlaySensitivity = OverlaySensitivityTracker()
 
     /**
      * Whether an overlay dictation session is currently active (starting, recording, transcribing,
@@ -1834,7 +1853,7 @@ object DictateController {
         }
         // Invalidate any older long-form finalizer or in-flight stash so neither can race this recording.
         segmentGeneration++
-        overlaySensitivity.reset()
+        overlaySensitivity = OverlaySensitivityTracker()
         deferredOfferRequested = false
         stashJob?.cancel()
         stashJob = null
@@ -3742,8 +3761,11 @@ object DictateController {
         val audioFiles = sortedFiles.values.filter { it.exists() && it.length() > 0L }
         val failedFiles = segmentFailedIndices.mapNotNull { sortedFiles[it] }.toSet()
         resetSegmentedState(incrementGeneration = false)
-        // Capture sensitivity up front so recovery audio decisions and spoken-command rewording
-        // share the same privacy classification even if focus or service state changes.
+        // Capture sensitivity and the owning session's tracker up front so recovery audio decisions
+        // and spoken-command rewording preserve this session's privacy classification even if focus
+        // changes, cancellation runs, or a subsequent recording starts.
+        val sessionSensitivity = overlaySensitivity
+        val sessionTarget = outputTarget
         val sensitive = isSensitiveDictationField(appContext)
         val spokenCommandWillReword = assembled.isNotEmpty() &&
             commandTrigger().takeIf { it.isNotEmpty() }
@@ -3844,7 +3866,7 @@ object DictateController {
                     shouldCommit = { finalizeGen == segmentGeneration },
                     onAfterHistoryRecorded = if (incomplete) { audioKeptInHistory ->
                         if (finalizeGen != segmentGeneration) return@finalizeAndCommit
-                        val sensitiveNow = isSessionSensitiveNow(sensitive)
+                        val sensitiveNow = isSessionSensitiveNow(sensitive, sessionTarget, sessionSensitivity.sensitive)
                         val canRetain = (!audioKeptInHistory || !audioIsComplete) &&
                             recoveryWav != null && !sensitiveNow && prefs.dictate.resendButton.get()
                         if (LongformRecovery.resolveIncompleteNotice(audioKeptInHistory, audioIsComplete, canRetain) ==
@@ -3855,7 +3877,7 @@ object DictateController {
                     } else null,
                     endNoticeAfterHistory = if (incomplete) { audioKeptInHistory ->
                         if (finalizeGen != segmentGeneration) return@finalizeAndCommit null
-                        val sensitiveNow = isSessionSensitiveNow(sensitive)
+                        val sensitiveNow = isSessionSensitiveNow(sensitive, sessionTarget, sessionSensitivity.sensitive)
                         val canRetain = (!audioKeptInHistory || !audioIsComplete) &&
                             recoveryWav != null && !sensitiveNow && prefs.dictate.resendButton.get()
                         when (LongformRecovery.resolveIncompleteNotice(audioKeptInHistory, audioIsComplete, canRetain)) {
@@ -3882,15 +3904,17 @@ object DictateController {
                 // Catch it here so the segmented finalizer never crashes uncaught or deletes recoverable audio.
                 Log.w(LATENCY_LOG_TAG, "segmented finalization failed: ${e.message}", e)
                 if (recoveryWav != null) {
+                    val isSensitiveSession = { isSessionSensitiveNow(sensitive, sessionTarget, sessionSensitivity.sensitive) }
                     val (_, kept) = persistFailedRecoveryGuarded(
-                        isSensitiveNow = { isSessionSensitiveNow(sensitive) },
+                        isSensitiveNow = isSensitiveSession,
                         recordHistory = {
                             recordFailedHistoryWithStatus(
                                 appContext, recoveryWav, account.providerId, providerName, model, language,
-                                recordedSeconds, source, isSessionSensitiveNow(sensitive),
+                                recordedSeconds, source, isSensitiveSession(), deferPruning = true,
                             )
                         },
                         deleteHistory = { result -> DictateHistoryStore.deleteById(appContext, result.id) },
+                        onCommitHistory = { DictateHistoryStore.pruneIfNeeded(appContext, prefs) },
                         retainResend = { result ->
                             if (finalizeGen == segmentGeneration && prefs.dictate.resendButton.get()) {
                                 retainFailedAudio(recoveryWav, wasLive = false, recordedSeconds, historyId = result?.id)
@@ -3939,16 +3963,20 @@ object DictateController {
         finalizeGen: Int,
         audioIsComplete: Boolean,
     ): Boolean {
+        val sessionSensitivity = overlaySensitivity
+        val sessionTarget = outputTarget
         val initialSensitive = isSensitiveDictationField(appContext)
+        val isSensitiveSession = { isSessionSensitiveNow(initialSensitive, sessionTarget, sessionSensitivity.sensitive) }
         val (historyResult, kept) = persistFailedRecoveryGuarded(
-            isSensitiveNow = { isSessionSensitiveNow(initialSensitive) },
+            isSensitiveNow = isSensitiveSession,
             recordHistory = {
                 recordFailedHistoryWithStatus(
                     appContext, merged, providerId, providerName, model, language, recordedSeconds,
-                    source, isSessionSensitiveNow(initialSensitive),
+                    source, isSensitiveSession(), deferPruning = true,
                 )
             },
             deleteHistory = { result -> DictateHistoryStore.deleteById(appContext, result.id) },
+            onCommitHistory = { DictateHistoryStore.pruneIfNeeded(appContext, prefs) },
             retainResend = { result ->
                 finalizeGen == segmentGeneration &&
                     retainFailedAudio(merged, wasLive = false, recordedSeconds, historyId = result?.id)
@@ -4964,6 +4992,7 @@ object DictateController {
         recordedSeconds: Long,
         source: String,
         sensitive: Boolean,
+        deferPruning: Boolean = false,
     ): DictateHistoryStore.RecordResult? {
         if (!prefs.dictate.historyEnabled.get()) return null
         if (sensitive) return null
@@ -4982,6 +5011,7 @@ object DictateController {
             audioFile = audioFile,
             failed = true,
             forceAudio = true,
+            deferPruning = deferPruning,
         )
     }
 

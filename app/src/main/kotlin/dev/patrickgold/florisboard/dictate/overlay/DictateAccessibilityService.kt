@@ -358,7 +358,7 @@ class DictateAccessibilityService : AccessibilityService() {
     private fun isPackageBlocked(pkg: String?): Boolean = !BubbleApps.allows(
         scope = prefs.dictate.floatingButtonAppScope.get(),
         selected = prefs.dictate.floatingButtonApps.get().toSet(),
-        pkg = pkg ?: _foregroundPackage.value,
+        pkg = pkg,
     )
 
     private fun isForegroundAppBlocked(): Boolean = isPackageBlocked(_foregroundPackage.value)
@@ -493,6 +493,9 @@ class DictateAccessibilityService : AccessibilityService() {
         // Chrome's address bar (#310); see [dictationTarget].
         repeat(COMMIT_ATTEMPTS) { attempt ->
             val target = dictationTarget()
+            if (target?.isPassword == true) {
+                DictateController.noteOverlayFieldSensitive(true)
+            }
             if (target != null && !target.isFocused) {
                 // Only ever a node inside the focused subtree — [dictationTarget] cannot return anything
                 // else — so this asks a field that already has focus to admit it, which is what Compose
@@ -500,6 +503,9 @@ class DictateAccessibilityService : AccessibilityService() {
                 // cursor to a different field (#310).
                 runCatching { target.performAction(AccessibilityNodeInfo.ACTION_FOCUS) }
                 runCatching { target.refresh() }
+                if (target.isPassword) {
+                    DictateController.noteOverlayFieldSensitive(true)
+                }
                 // Let the input connection rebind to the field we just focused before we commit into it.
                 SystemClock.sleep(FOCUS_SETTLE_MS)
             }

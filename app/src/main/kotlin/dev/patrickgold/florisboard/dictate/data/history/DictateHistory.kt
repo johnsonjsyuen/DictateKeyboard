@@ -272,6 +272,7 @@ object DictateHistoryStore {
         audioFile: File?,
         failed: Boolean = false,
         forceAudio: Boolean = false,
+        deferPruning: Boolean = false,
         nowMs: Long = System.currentTimeMillis(),
     ): RecordResult? {
         if (text.isBlank()) return null
@@ -300,7 +301,7 @@ object DictateHistoryStore {
             runCatching { audioFile.copyTo(dest, overwrite = true) }
                 .onSuccess { dao.setAudio(id, dest.absolutePath, dest.length()) }
         }
-        prune(context, prefs)
+        if (!deferPruning) prune(context, prefs)
         val audioKept = dao.getById(id)?.audioPath?.let { path ->
             val file = File(path)
             file.exists() && file.length() > 0L
@@ -309,6 +310,11 @@ object DictateHistoryStore {
         // failure — and neither is something to hand a folder watcher (issue #379).
         if (!failed) DictateHistoryExporter.enqueue(context, id)
         return RecordResult(id = id, audioKept = audioKept)
+    }
+
+    /** Enforces retention caps after a deferred-pruning recovery write passes its final privacy check. */
+    suspend fun pruneIfNeeded(context: Context, prefs: FlorisPreferenceModel) {
+        prune(context, prefs)
     }
 
     /** Overwrites an existing entry's transcript in place (used when re-transcribing its audio). */
