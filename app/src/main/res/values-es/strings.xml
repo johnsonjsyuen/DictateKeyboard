@@ -745,6 +745,7 @@
     <string name="clip__paste_item">Pegar</string>
     <string name="clip__back_to_text_input">Volver a la entrada de texto</string>
     <string name="clip__cant_paste">Esta aplicación no permite pegar el contenido.</string>
+    <string name="clip__media_copied_to_clipboard">Copiado: mantén pulsado para pegar. Esta aplicación no acepta imágenes del teclado.</string>
     <string name="clipboard__cleared_primary_clip">Clip principal borrado</string>
     <string name="clipboard__cleared_history">Historial borrado</string>
     <string name="clipboard__cleared_full_history">Historial completo borrado</string>
@@ -1527,6 +1528,8 @@
     <string name="dictate__languages_follow_keyboard_summary">También cambia el dictado, si el idioma está seleccionado</string>
     <string name="quick_action__dictate_switch_provider">Proveedor de transcripción</string>
     <string name="quick_action__dictate_switch_provider__tooltip">Cambiar el proveedor de transcripción</string>
+    <string name="quick_action__dictate_classic_layout">Diseño clásico</string>
+    <string name="quick_action__dictate_classic_layout__tooltip">Volver al diseño de dictado clásico</string>
     <string name="enum__space_bar_mode__transcription_provider">Proveedor de transcripción</string>
     <string name="dictate__prompt_selection_none">Ninguno</string>
     <string name="dictate__prompt_selection_predefined">Predeterminado</string>
@@ -2351,8 +2354,8 @@
     <string name="sticker__source_hint">Son puntos de partida, no garantías: si la carpeta no está, el selector se abre como siempre. Las aplicaciones que se guardan sus adhesivos, como el teclado de Samsung, solo pueden compartirlos con Dictate.</string>
     <string name="sticker__import_progress">Copiando {done} de {total}</string>
     <string name="sticker__import_cancel">Toca para parar. Lo copiado se queda.</string>
-    <string name="sticker__refused_declares_nothing">Esta aplicación no acepta imágenes del teclado: copiado al portapapeles, mantén pulsado para pegar</string>
-    <string name="sticker__refused_accepts_only">Esta aplicación solo acepta {accepted} y este adhesivo es {own}: copiado al portapapeles, mantén pulsado para pegar</string>
+    <string name="sticker__refused_declares_nothing">Copiado: mantén pulsado para pegar. Esta aplicación no acepta imágenes del teclado.</string>
+    <string name="sticker__refused_accepts_only">Copiado: mantén pulsado para pegar. Esta aplicación solo acepta {accepted} y este adhesivo es {own}.</string>
     <string name="sticker__move_to_pack">Mover a un paquete</string>
     <string name="sticker__pack_none">Sin paquete</string>
     <string name="sticker__move_failed">No se pudo mover el adhesivo</string>
