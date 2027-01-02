@@ -927,6 +927,18 @@ object DictateController {
     internal fun canConsumePendingFileTranscription(startInFlight: Boolean, state: UiState): Boolean =
         state is UiState.Idle && canClaimOutputTarget(startInFlight, state)
 
+    internal fun canOfferInterruptedRecording(
+        startInFlight: Boolean,
+        snippetInFlight: Boolean,
+        state: UiState,
+    ): Boolean = state is UiState.Idle && canClaimOutputTarget(startInFlight, state, snippetInFlight)
+
+    internal fun canContinueInterruptedRecording(
+        startInFlight: Boolean,
+        snippetInFlight: Boolean,
+        state: UiState,
+    ): Boolean = state is UiState.Interrupted && !startInFlight && !snippetInFlight
+
     /**
      * Resolves the sensitivity override for final history & reinsert persistence:
      * - A sensitive origin (`originSensitive == true`) ALWAYS suppresses persistence (even if
@@ -3262,6 +3274,7 @@ object DictateController {
                     pendingHistoryId = pendingHistoryId,
                 )
                 val finalizeStartedNanos = SystemClock.elapsedRealtimeNanos()
+                val myTranscribeJob = coroutineContext[Job]
                 finalizeAndCommit(
                     appContext,
                     result.text,
@@ -3271,6 +3284,7 @@ object DictateController {
                     capture = capture,
                     latencyTrace = latencyTrace,
                     handedOver = handedOver,
+                    shouldCommit = { transcribeJob === myTranscribeJob },
                     originFieldToken = originFieldToken,
                     originFieldGen = originFieldGen,
                     originSensitive = isSessionSensitiveNow(
@@ -3882,17 +3896,23 @@ object DictateController {
         if (capture?.isReplay != true) {
             DictateStats.recordDictation(prefs, dictated, recordedSeconds)
         }
+        currentCoroutineContext().ensureActive()
         if (!shouldCommit()) return
         val audioKeptInHistory = recordHistory(
             appContext, dictated, originalForHistory, recordedSeconds, capture, reworded = isLive,
             isSensitiveOverride = isSensitiveForPersistence,
         )
+        currentCoroutineContext().ensureActive()
+        if (!shouldCommit()) return
         discardRetainedAudio()
         // Resolve recovery retention before notice priority so a swallowed rewording or overlay insert
         // failure cannot drop an incomplete long-form recording when History did not keep the audio.
         onAfterHistoryRecorded?.invoke(audioKeptInHistory)
+        currentCoroutineContext().ensureActive()
         if (!shouldCommit()) return
         val resolvedNotice = endNoticeAfterHistory?.invoke(audioKeptInHistory) ?: endNotice
+        currentCoroutineContext().ensureActive()
+        if (!shouldCommit()) return
         if (overlayInsertFailed) {
             val sensitiveNow = isCurrentSessionSensitive()
             if (shouldCopyOverlayFailureToClipboard(sensitiveNow)) {
@@ -3959,15 +3979,9 @@ object DictateController {
     }
 
     private fun copyToSystemClipboard(context: Context, text: String) {
-        // Already there, so writing it again would buy nothing but a second "copied" notice. This is the
-        // normal case on the failure route: the paste attempt put the text on the clipboard moments ago,
-        // and then the failure handler goes to copy the very same text as the recovery route.
-        if (DictateAccessibilityService.lastClipText == text) return
-        val clipboard = context.getSystemService(ClipboardManager::class.java) ?: return
-        val copied = runCatching { clipboard.setPrimaryClip(ClipData.newPlainText("Dictate", text)) }
-        // Tell the overlay what is on the clipboard now, so a paste-based insert moments later does not
-        // write the identical text a second time either.
-        if (copied.isSuccess) DictateAccessibilityService.lastClipText = text
+        // Tagged with a per-write ownership token so a second identical write is skipped AND later
+        // privacy cleanup never erases unrelated user clipboard content.
+        DictateAccessibilityService.writeOwnedClipboard(context, text, markSensitive = false, forActivePaste = false)
     }
 
     // --- Real-time streaming (issue #128) -------------------------------------------------------
@@ -4318,9 +4332,10 @@ object DictateController {
         recordingOriginFieldToken = null
         recordingOriginFieldGen = 0L
         recordingOriginSensitive = null
-        transcribeJob = scope.launch(start = CoroutineStart.UNDISPATCHED) {
+        transcribeJob = launchAsyncWithImmediateCleanup(scope) launch@{ awaitFirstDispatch ->
             var wavHandedOff = false
             try {
+                awaitFirstDispatch()
                 val tailComplete = finishAndDrainRealtimeTail(
                     onFinish = { session?.finish() },
                     awaitTail = {
@@ -4402,9 +4417,11 @@ object DictateController {
                     language = prefs.dictate.activeInputLanguage.get().takeIf { it != DictateLanguages.DETECT } ?: "",
                     source = DictateHistorySource.REALTIME,
                 )
+                val myRealtimeJob = coroutineContext[Job]
                 finalizeAndCommit(
                     appContext, transcript, recordedSeconds, live, alreadyFormatted = false,
                     finalizeViaComposing = true, capture = rtCapture, handedOver = realtimeHandedOver,
+                    shouldCommit = { transcribeJob === myRealtimeJob },
                     originFieldToken = originFieldToken,
                     originFieldGen = originFieldGen,
                     originSensitive = originSensitive,
@@ -5635,7 +5652,12 @@ object DictateController {
      * showing with a usable file.
      */
     fun continueInterruptedRecording(context: Context) {
-        if (_state.value !is UiState.Interrupted) return
+        if (!canContinueInterruptedRecording(
+                startInFlight = startJob?.isCompleted == false,
+                snippetInFlight = snippetJob?.isCompleted == false,
+                state = _state.value,
+            )
+        ) return
         val r = retained
         if (r == null || r.reason != RetainReason.INTERRUPTED || !r.file.exists() || r.file.length() == 0L) {
             discardRetainedAudio()
@@ -6054,7 +6076,12 @@ object DictateController {
      * No-op unless idle. A stale marker without a usable file is cleared.
      */
     fun maybeOfferInterruptedRecording(context: Context): Boolean {
-        if (_state.value !is UiState.Idle) return false
+        if (!canOfferInterruptedRecording(
+                startInFlight = startJob?.isCompleted == false,
+                snippetInFlight = snippetJob?.isCompleted == false,
+                state = _state.value,
+            )
+        ) return false
         if (stashPublishingGen != null) {
             deferredOfferRequested = true
             return false
@@ -6198,16 +6225,24 @@ object DictateController {
                     )
                 },
             )
+            currentCoroutineContext().ensureActive()
             return false
         }
         if (text.isBlank()) return false
         if (!prefs.dictate.historyEnabled.get()) return false
         if (isSensitiveNow()) return false
         capture.replayHistoryId?.let { id ->
-            DictateHistoryStore.updateText(appContext, id, text, originalText)
+            DictateHistoryStore.updateText(
+                context = appContext,
+                id = id,
+                text = text,
+                originalText = originalText,
+                isStillAllowed = { isSensitiveOverride() != true },
+            )
+            currentCoroutineContext().ensureActive()
             return false
         }
-        return withContext(NonCancellable) {
+        val kept = withContext(NonCancellable) {
             if (isSensitiveOverride() == true) return@withContext false
             val recorded = DictateHistoryStore.recordWithStatus(
                 context = appContext,
@@ -6241,9 +6276,14 @@ object DictateController {
                 runCatching { DictateHistoryStore.deleteById(appContext, refreshed.id) }
                 false
             } else {
+                DictateHistoryStore.enqueueExportIfAllowed(appContext, refreshed.id) {
+                    isSensitiveOverride() != true
+                }
                 refreshed.audioKept
             }
         }
+        currentCoroutineContext().ensureActive()
+        return kept
     }
 
     private suspend fun recordFailedHistoryWithStatus(

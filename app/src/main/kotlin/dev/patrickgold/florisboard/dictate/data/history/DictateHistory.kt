@@ -322,7 +322,8 @@ object DictateHistoryStore {
             onSuccess = { id ->
                 // A failed row is a placeholder — either the "sent, no transcript yet" one from #358 or a genuine
                 // failure — and neither is something to hand a folder watcher (issue #379).
-                if (!failed) DictateHistoryExporter.enqueue(context, id)
+                // When [deferPruning] is true, export is also deferred until post-prune privacy validation passes.
+                if (!failed && !deferPruning) DictateHistoryExporter.enqueue(context, id)
             },
         )
     }
@@ -519,12 +520,70 @@ object DictateHistoryStore {
         )
     }
 
-    /** Overwrites an existing entry's transcript in place (used when re-transcribing its audio). */
-    suspend fun updateText(context: Context, id: Long, text: String, originalText: String = "") {
-        if (text.isBlank()) return
-        db(context).dao().updateText(id, text, originalText)
+    /** Enqueues export for [id] only if [isStillAllowed] remains true at the moment of handoff. */
+    fun enqueueExportIfAllowed(
+        context: Context,
+        id: Long,
+        isStillAllowed: () -> Boolean,
+    ): Boolean = executeDeferredExport(
+        isStillAllowed = isStillAllowed,
+        enqueueExport = { DictateHistoryExporter.enqueue(context, id) },
+    )
+
+    internal fun executeDeferredExport(
+        isStillAllowed: () -> Boolean,
+        enqueueExport: () -> Unit,
+    ): Boolean {
+        if (!isStillAllowed()) return false
+        enqueueExport()
+        return true
+    }
+
+    /**
+     * Overwrites an existing entry's transcript in place (used when re-transcribing its audio),
+     * guarded transactionally by [isStillAllowed]. If sensitivity latches before or during the update,
+     * the transaction rolls back so the original row stays intact and export is never enqueued.
+     */
+    suspend fun updateText(
+        context: Context,
+        id: Long,
+        text: String,
+        originalText: String = "",
+        isStillAllowed: () -> Boolean = { true },
+    ): Boolean {
+        val database = db(context)
+        val dao = database.dao()
+        return executeGuardedUpdateText(
+            text = text,
+            isStillAllowed = isStillAllowed,
+            runInTransaction = { block -> database.withTransaction { block() } },
+            updateRow = { dao.updateText(id, text, originalText) },
+            enqueueExport = { DictateHistoryExporter.enqueue(context, id) },
+        )
+    }
+
+    internal suspend fun executeGuardedUpdateText(
+        text: String,
+        isStillAllowed: () -> Boolean,
+        runInTransaction: suspend (suspend () -> Boolean) -> Boolean,
+        updateRow: suspend () -> Unit,
+        enqueueExport: () -> Unit,
+    ): Boolean {
+        if (text.isBlank() || !isStillAllowed()) return false
+        val committed = try {
+            runInTransaction {
+                if (!isStillAllowed()) throw PrivacyAbortedException()
+                updateRow()
+                if (!isStillAllowed()) throw PrivacyAbortedException()
+                true
+            }
+        } catch (_: PrivacyAbortedException) {
+            false
+        }
+        if (!committed || !isStillAllowed()) return false
         // The file already in the export folder now says something this entry no longer does.
-        DictateHistoryExporter.enqueue(context, id)
+        enqueueExport()
+        return true
     }
 
     /**

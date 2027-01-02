@@ -881,6 +881,124 @@ class DictationSeamAndPreviewTest {
     }
 
     @Test
+    fun `fresh history deferred export skips export when sensitivity latches before final check`() {
+        var exported = false
+        assertFalse(
+            dev.patrickgold.florisboard.dictate.data.history.DictateHistoryStore.executeDeferredExport(
+                isStillAllowed = { false },
+                enqueueExport = { exported = true },
+            ),
+        )
+        assertFalse(exported)
+
+        assertTrue(
+            dev.patrickgold.florisboard.dictate.data.history.DictateHistoryStore.executeDeferredExport(
+                isStillAllowed = { true },
+                enqueueExport = { exported = true },
+            ),
+        )
+        assertTrue(exported)
+    }
+
+    @Test
+    fun `replay updateText rolls back transaction and skips export when sensitivity latches mid-update`() = runBlocking {
+        var storedText = "original text"
+        val sensitivityLatched = java.util.concurrent.atomic.AtomicBoolean(false)
+        var exported = false
+
+        val committed = dev.patrickgold.florisboard.dictate.data.history.DictateHistoryStore.executeGuardedUpdateText(
+            text = "sensitive replay",
+            isStillAllowed = { !sensitivityLatched.get() },
+            runInTransaction = { block ->
+                val snapshot = storedText
+                try {
+                    block()
+                } catch (t: Throwable) {
+                    storedText = snapshot
+                    throw t
+                }
+            },
+            updateRow = {
+                storedText = "sensitive replay"
+                sensitivityLatched.set(true)
+            },
+            enqueueExport = { exported = true },
+        )
+
+        assertFalse(committed)
+        assertEquals("original text", storedText)
+        assertFalse(exported)
+    }
+
+    @Test
+    fun `overlay clipboard ownership revokes on user copy and never clears unrelated clipboard content`() {
+        val ownership = dev.patrickgold.florisboard.dictate.overlay.OverlayClipboardOwnership()
+        // Previous dictation wrote to clipboard (not an active paste).
+        val firstToken = ownership.allocateToken()
+        ownership.commitOwnedWrite(firstToken, "earlier dictation", forActivePaste = false)
+        assertNull(ownership.activePasteSnapshot())
+
+        // User copies unrelated text in another app -> ownership is revoked immediately.
+        ownership.onClipboardChanged(observedClipToken = 0L)
+        assertEquals(0L, ownership.existingOwnedTokenFor("earlier dictation", observedClipToken = 0L))
+        assertFalse(ownership.canClear(firstToken, "earlier dictation", observedClipToken = 0L))
+
+        // Active paste writes a fresh clip -> sensitivity latch can clear while token matches.
+        val pasteToken = ownership.allocateToken()
+        ownership.commitOwnedWrite(pasteToken, "secret paste", forActivePaste = true)
+        assertEquals(pasteToken to "secret paste", ownership.activePasteSnapshot())
+        // If user overwrites clipboard before clear executes, observedClipToken mismatch blocks clearing.
+        assertFalse(ownership.canClear(pasteToken, "secret paste", observedClipToken = 0L))
+        assertNull(ownership.activePasteSnapshot())
+
+        // Fresh active paste whose token still matches IS eligible to clear, then revoked on markCleared.
+        val pasteToken2 = ownership.allocateToken()
+        ownership.commitOwnedWrite(pasteToken2, "secret paste 2", forActivePaste = true)
+        assertTrue(ownership.canClear(pasteToken2, "secret paste 2", observedClipToken = pasteToken2))
+        ownership.markCleared(pasteToken2)
+        assertFalse(ownership.canClear(pasteToken2, "secret paste 2", observedClipToken = pasteToken2))
+    }
+
+    @Test
+    fun `interrupted recording offer and continuation are blocked while a snippet job owns the session`() {
+        assertFalse(
+            DictateController.canOfferInterruptedRecording(
+                startInFlight = false,
+                snippetInFlight = true,
+                state = DictateController.UiState.Idle,
+            ),
+        )
+        assertTrue(
+            DictateController.canOfferInterruptedRecording(
+                startInFlight = false,
+                snippetInFlight = false,
+                state = DictateController.UiState.Idle,
+            ),
+        )
+        assertFalse(
+            DictateController.canContinueInterruptedRecording(
+                startInFlight = false,
+                snippetInFlight = true,
+                state = DictateController.UiState.Interrupted(seconds = 5L),
+            ),
+        )
+        assertFalse(
+            DictateController.canContinueInterruptedRecording(
+                startInFlight = true,
+                snippetInFlight = false,
+                state = DictateController.UiState.Interrupted(seconds = 5L),
+            ),
+        )
+        assertTrue(
+            DictateController.canContinueInterruptedRecording(
+                startInFlight = false,
+                snippetInFlight = false,
+                state = DictateController.UiState.Interrupted(seconds = 5L),
+            ),
+        )
+    }
+
+    @Test
     fun `final commit seam revalidation blocks insertion when focus moves during post-processing or dictionary lookup`() = runBlocking {
         // Case 1: Focus switches from field A to password field B during suspending post-processing
         // (before resolveFinalCommitSeam is even reached, after onImeFieldChanged relinquished preview).
