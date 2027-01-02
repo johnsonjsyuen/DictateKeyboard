@@ -504,9 +504,11 @@ private fun TranscriptionProviderPreference(entries: List<Pair<String, String>>)
             dismissLabel = stringRes(R.string.action__cancel),
             onConfirm = {
                 scope.launch {
-                    prefs.dictate.transcriptionProviderId.set(sel)
-                    prefs.dictate.localFallbackEnabled.set(fb)
-                    prefs.dictate.openRouterFallbackDelaySeconds.set(delaySeconds)
+                    LocalModelActivation.withPreferenceLock {
+                        prefs.dictate.transcriptionProviderId.set(sel)
+                        prefs.dictate.localFallbackEnabled.set(fb)
+                        prefs.dictate.openRouterFallbackDelaySeconds.set(delaySeconds)
+                    }
                 }
                 open = false
             },

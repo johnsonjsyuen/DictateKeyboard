@@ -17,9 +17,11 @@ import kotlin.test.assertFalse
 import kotlin.test.assertTrue
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.cancelAndJoin
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.yield
 
 class LocalRealtimeTailTest {
 
@@ -77,5 +79,79 @@ class LocalRealtimeTailTest {
         )
         assertTrue(complete)
         assertEquals("silence", outcome)
+    }
+
+    @Test
+    fun `normal tail completion drains queued final segment before rejecting late callbacks`() = runBlocking {
+        val closed = CompletableDeferred<Unit>().apply { complete(Unit) }
+        var rejected = false
+        var sessionCancelled = false
+        val transcript = StringBuilder("partial hello")
+        val finalBuffer = StringBuilder()
+
+        // Simulate a final callback already queued behind the finalize coroutine on the same dispatcher.
+        val queuedFinal = launch {
+            finalBuffer.append("partial hello world")
+            if (!rejected) {
+                transcript.setLength(0)
+                transcript.append(finalBuffer)
+            }
+        }
+
+        var tailCompletedNormally = false
+        val complete = try {
+            DictateController.awaitRealtimeTail(
+                closed = closed,
+                requireClosed = true,
+                idleMs = 20L,
+                maxMs = 500L,
+                nowMs = { System.nanoTime() / 1_000_000L },
+                lastTextAtMs = { 0L },
+                onOutcome = { _, _ -> },
+            ).also { tailCompletedNormally = true }
+        } finally {
+            sessionCancelled = true
+            if (!tailCompletedNormally) rejected = true
+        }
+        yield()
+        rejected = true
+        queuedFinal.join()
+
+        assertTrue(complete)
+        assertTrue(sessionCancelled)
+        assertEquals("partial hello world", transcript.toString())
+    }
+
+    @Test
+    fun `cancelling during tail wait cancels session and rejects subsequent callbacks immediately`() = runBlocking {
+        val closed = CompletableDeferred<Unit>()
+        var rejected = false
+        var sessionCancelled = false
+        val started = CompletableDeferred<Unit>()
+
+        val job = launch(Dispatchers.Default) {
+            var tailCompletedNormally = false
+            try {
+                started.complete(Unit)
+                DictateController.awaitRealtimeTail(
+                    closed = closed,
+                    requireClosed = true,
+                    idleMs = 20L,
+                    maxMs = 10_000L,
+                    nowMs = { System.nanoTime() / 1_000_000L },
+                    lastTextAtMs = { 0L },
+                    onOutcome = { _, _ -> },
+                ).also { tailCompletedNormally = true }
+            } finally {
+                sessionCancelled = true
+                if (!tailCompletedNormally) rejected = true
+            }
+        }
+        started.await()
+        delay(20L)
+        job.cancelAndJoin()
+
+        assertTrue(sessionCancelled)
+        assertTrue(rejected)
     }
 }

@@ -61,6 +61,7 @@ import dev.patrickgold.florisboard.dictate.field.TranscriptHandover
 import dev.patrickgold.florisboard.dictate.provider.rewordingKeyFor
 import dev.patrickgold.florisboard.dictate.provider.ChatRequest
 import dev.patrickgold.florisboard.dictate.provider.DictateApiException
+import dev.patrickgold.florisboard.dictate.provider.LocalModelActivation
 import dev.patrickgold.florisboard.dictate.provider.LocalModelCatalog
 import dev.patrickgold.florisboard.dictate.provider.LocalModelManager
 import dev.patrickgold.florisboard.dictate.provider.LocalRealtimeSession
@@ -972,7 +973,11 @@ object DictateController {
      * scope rather than the panel's, which leaves composition the moment the choice closes it.
      */
     fun setTranscriptionProvider(id: String) {
-        scope.launch { prefs.dictate.transcriptionProviderId.set(id) }
+        scope.launch {
+            LocalModelActivation.withPreferenceLock {
+                prefs.dictate.transcriptionProviderId.set(id)
+            }
+        }
     }
 
     /**
@@ -2813,6 +2818,7 @@ object DictateController {
         val appContext = context.applicationContext
         transcribeJob = scope.launch {
             try {
+                var tailCompletedNormally = false
                 val tailComplete = try {
                     runCatching { session?.finish() }
                     // Wait for the provider to flush the last words, then force-close the socket — several
@@ -2824,12 +2830,15 @@ object DictateController {
                     // last word or two of a dictation only reach us in the closing segment, so a fixed budget
                     // committed a sentence one word short whenever the stream was running behind (#372). So
                     // the clock is restarted by every piece of text and only silence ends it early.
-                    awaitRealtimeTail(closed, requireClosed = session is LocalRealtimeSession)
+                    awaitRealtimeTail(closed, requireClosed = session is LocalRealtimeSession).also {
+                        tailCompletedNormally = true
+                    }
                 } finally {
-                    // Always stop the session and reject stale callbacks even when transcribeJob is cancelled
-                    // mid-tail-wait (since realtimeSession was already cleared before awaiting closure).
+                    // Always stop the session even when transcribeJob is cancelled mid-tail-wait. Only set
+                    // realtimeCancelled early on abnormal exit/cancellation: on normal completion, the yield()
+                    // below must first let any final callback already queued on Main land in showLive().
                     runCatching { session?.cancel() }
-                    realtimeCancelled = true
+                    if (!tailCompletedNormally) realtimeCancelled = true
                 }
                 // From here the transcript is read, and nothing that arrives later may touch the field.
                 // `close(1000)` keeps frames coming until the server's own close, and a final that lands
@@ -2840,6 +2849,7 @@ object DictateController {
                 // wait began left `closed.await()` with nothing to suspend for, and its last segment can
                 // still be waiting behind this coroutine.
                 yield()
+                realtimeCancelled = true
                 // The transcript is everything the stream produced (finals + last partial), which with a
                 // hidden preview (#345) is the only place it exists; fall back to the finalized-segments
                 // buffer only if the stream produced nothing at all.
