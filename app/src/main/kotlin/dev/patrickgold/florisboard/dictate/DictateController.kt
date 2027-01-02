@@ -2813,18 +2813,24 @@ object DictateController {
         val appContext = context.applicationContext
         transcribeJob = scope.launch {
             try {
-                runCatching { session?.finish() }
-                // Wait for the provider to flush the last words, then force-close the socket — several
-                // providers keep it open after finish, which otherwise stalls us until the timeout and
-                // later trips a ping/pong failure.
-                //
-                // The wait ends the moment the session closes itself, which is the normal case and takes a
-                // fraction of a second. What it must not do is end while the tail is still arriving: the
-                // last word or two of a dictation only reach us in the closing segment, so a fixed budget
-                // committed a sentence one word short whenever the stream was running behind (#372). So
-                // the clock is restarted by every piece of text and only silence ends it early.
-                val tailComplete = awaitRealtimeTail(closed, requireClosed = session is LocalRealtimeSession)
-                runCatching { session?.cancel() }
+                val tailComplete = try {
+                    runCatching { session?.finish() }
+                    // Wait for the provider to flush the last words, then force-close the socket — several
+                    // providers keep it open after finish, which otherwise stalls us until the timeout and
+                    // later trips a ping/pong failure.
+                    //
+                    // The wait ends the moment the session closes itself, which is the normal case and takes a
+                    // fraction of a second. What it must not do is end while the tail is still arriving: the
+                    // last word or two of a dictation only reach us in the closing segment, so a fixed budget
+                    // committed a sentence one word short whenever the stream was running behind (#372). So
+                    // the clock is restarted by every piece of text and only silence ends it early.
+                    awaitRealtimeTail(closed, requireClosed = session is LocalRealtimeSession)
+                } finally {
+                    // Always stop the session and reject stale callbacks even when transcribeJob is cancelled
+                    // mid-tail-wait (since realtimeSession was already cleared before awaiting closure).
+                    runCatching { session?.cancel() }
+                    realtimeCancelled = true
+                }
                 // From here the transcript is read, and nothing that arrives later may touch the field.
                 // `close(1000)` keeps frames coming until the server's own close, and a final that lands
                 // after the commit used to go through showLive with an empty realtimeShown, typing the
@@ -2834,7 +2840,6 @@ object DictateController {
                 // wait began left `closed.await()` with nothing to suspend for, and its last segment can
                 // still be waiting behind this coroutine.
                 yield()
-                realtimeCancelled = true
                 // The transcript is everything the stream produced (finals + last partial), which with a
                 // hidden preview (#345) is the only place it exists; fall back to the finalized-segments
                 // buffer only if the stream produced nothing at all.

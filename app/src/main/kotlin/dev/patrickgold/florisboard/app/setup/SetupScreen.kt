@@ -327,12 +327,15 @@ private fun PreferenceUiScope<FlorisPreferenceModel>.steps(
     // stays free of preference plumbing.
     fun saveKey(providerId: String, key: String) {
         scope.launch {
-            this@steps.prefs.dictate.providerAccounts.set(
-                accounts.edit(providerId) { it.copy(apiKey = key.trim()) }
-            )
-            this@steps.prefs.dictate.transcriptionProviderId.set(providerId)
-            if (ProviderRegistry.byId(providerId)?.capabilities?.chat == true) {
-                this@steps.prefs.dictate.rewordingProviderId.set(providerId)
+            LocalModelActivation.withPreferenceLock {
+                val currentAccounts = this@steps.prefs.dictate.providerAccounts.get()
+                this@steps.prefs.dictate.providerAccounts.set(
+                    currentAccounts.edit(providerId) { it.copy(apiKey = key.trim()) }
+                )
+                this@steps.prefs.dictate.transcriptionProviderId.set(providerId)
+                if (ProviderRegistry.byId(providerId)?.capabilities?.chat == true) {
+                    this@steps.prefs.dictate.rewordingProviderId.set(providerId)
+                }
             }
         }
     }
@@ -340,10 +343,13 @@ private fun PreferenceUiScope<FlorisPreferenceModel>.steps(
     /** Points the on-device engine at [modelId] and makes it the active transcription provider. */
     fun activateLocalModel(modelId: String) {
         scope.launch {
-            this@steps.prefs.dictate.providerAccounts.set(
-                accounts.edit(ProviderRegistry.LOCAL.id) { it.copy(transcriptionModel = modelId) }
-            )
-            this@steps.prefs.dictate.transcriptionProviderId.set(ProviderRegistry.LOCAL.id)
+            LocalModelActivation.withPreferenceLock {
+                val currentAccounts = this@steps.prefs.dictate.providerAccounts.get()
+                this@steps.prefs.dictate.providerAccounts.set(
+                    currentAccounts.edit(ProviderRegistry.LOCAL.id) { it.copy(transcriptionModel = modelId) }
+                )
+                this@steps.prefs.dictate.transcriptionProviderId.set(ProviderRegistry.LOCAL.id)
+            }
         }
     }
 

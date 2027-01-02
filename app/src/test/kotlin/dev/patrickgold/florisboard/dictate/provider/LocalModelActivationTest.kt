@@ -191,4 +191,42 @@ class LocalModelActivationTest {
         assertEquals(batch, accounts.getOrEmpty(local).transcriptionModel)
         assertEquals(live, accounts.getOrEmpty(local).realtimeModel)
     }
+
+    @Test
+    fun `concurrent download completion and UI credential save preserve both updates`() = runBlocking {
+        var accounts = accountsOf()
+        var active = openai
+        val startGate = CompletableDeferred<Unit>()
+
+        val downloadJob = async(Dispatchers.Default) {
+            startGate.await()
+            LocalModelActivation.applyAfterDownload(
+                modelId = batch,
+                readAccounts = {
+                    val snapshot = accounts
+                    delay(15)
+                    snapshot
+                },
+                writeAccounts = { updated -> accounts = updated },
+                readActiveProviderId = { active },
+                writeActiveProviderId = { active = it },
+                isModelInstalled = installed(),
+            )
+        }
+        val uiSaveJob = async(Dispatchers.Default) {
+            startGate.await()
+            LocalModelActivation.withPreferenceLock {
+                val current = accounts
+                delay(15)
+                accounts = current.edit(openai) { it.copy(apiKey = "sk-live-key") }
+                active = openai
+            }
+        }
+        startGate.complete(Unit)
+        downloadJob.await()
+        uiSaveJob.await()
+
+        assertEquals("sk-live-key", accounts.getOrEmpty(openai).apiKey)
+        assertEquals(batch, accounts.getOrEmpty(local).transcriptionModel)
+    }
 }
