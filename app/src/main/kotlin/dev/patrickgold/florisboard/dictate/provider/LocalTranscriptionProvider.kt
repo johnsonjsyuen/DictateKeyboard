@@ -127,26 +127,39 @@ class LocalTranscriptionProvider(
      * Compares elapsed time rather than a precomputed deadline: `nanoTime`'s origin is arbitrary, so
      * adding to it is the one form of this that can overflow.
      */
-    private fun checkDeadline() {
-        decodeContext.ensureActive()
-        if (timeoutMillis <= 0L) return
-        if (System.nanoTime() - startedNanos < timeoutMillis * 1_000_000L) return
+    private fun throwTimeout(): Nothing {
         throw DictateApiException(
             DictateApiException.Kind.TIMEOUT,
             "On-device transcription exceeded the ${timeoutMillis / 1000} s budget",
         )
     }
 
+    private fun checkDeadline() {
+        decodeContext.ensureActive()
+        if (timeoutMillis <= 0L) return
+        if (System.nanoTime() - startedNanos < timeoutMillis * 1_000_000L) return
+        throwTimeout()
+    }
+
     override suspend fun transcribe(request: TranscriptionRequest): TranscriptionResult =
         withContext(Dispatchers.Default) {
-            LocalBatchExecution.run {
-                transcribeLocked(request, currentCoroutineContext())
+            val requestStartedNanos = System.nanoTime()
+            LocalBatchExecution.runWithAcquireTimeout(
+                timeoutMillis = timeoutMillis,
+                onTimeout = ::throwTimeout,
+            ) {
+                transcribeLocked(request, currentCoroutineContext(), requestStartedNanos)
             }
         }
 
-    private fun transcribeLocked(request: TranscriptionRequest, context: CoroutineContext): TranscriptionResult {
+    private fun transcribeLocked(
+        request: TranscriptionRequest,
+        context: CoroutineContext,
+        requestStartedNanos: Long,
+    ): TranscriptionResult {
         decodeContext = context
-        startedNanos = System.nanoTime()
+        startedNanos = requestStartedNanos
+        checkDeadline()
         // What "installed" means depends on the model: Whisper wants an encoder/decoder pair, a
         // transducer adds a joiner, SenseVoice has a single model file. The catalog entry says which.
         val missing = requiredFiles(modelDir.name).filterNot { File(modelDir, it).exists() }

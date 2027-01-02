@@ -354,6 +354,7 @@ object DictateController {
     private val realtimeTranscript = StringBuilder()
     /** Hold the streamed words back until stop (`realtimeHidePreview`), instead of typing them live. */
     private var realtimeHidden = false
+    private var realtimeLocalModel: String? = null
     /** When the stream last produced text; the tail wait on stop measures the provider's silence from here (#372). */
     @Volatile private var realtimeLastTextAt = 0L
     @Volatile private var realtimeCancelled = false   // block late stream callbacks from re-adding text
@@ -364,6 +365,7 @@ object DictateController {
     // segmented and realtime are mutually exclusive). All formatting/rewording runs ONCE at the end via
     // finalizeAndCommit(finalizeViaComposing=true), which replaces the preview with the finished text.
     private var segmentedActive = false
+    private var segmentedLocalModel: String? = null
     private var segmentNextIndex = 0          // next index to assign to a cut segment (cut order)
     private var segmentCommitIndex = 0        // next index expected by the ordered commit drain
     private val segmentResults = HashMap<Int, String>()  // index -> raw text, buffered until in-order
@@ -1327,6 +1329,7 @@ object DictateController {
         realtimeCancelled = true
         realtimeSession?.cancel()
         realtimeSession = null
+        realtimeLocalModel = null
         realtimeClosed = null
         _interimText.value = ""
         realtimeContext?.let { ctx -> runCatching { sink(ctx).clearDictationPreview(realtimeShown.toString()) } }
@@ -1538,13 +1541,13 @@ object DictateController {
         // will follow.
         warmUp(transcriptionAccount())
         if (rewordingWillFollow()) warmUpRewordingServer()
-        // The same head start for the on-device engine (#449): its model loads while the user speaks.
-        preloadLocalModel(appContext)
         startJob = scope.launch {
             try {
                 // Correct any stale active language (e.g. leftover "detect" after auto-detect was
-                // disabled) before the realtime session / request reads it.
+                // disabled) before preloading or starting the realtime session so both use the same tag.
                 reconcileActiveLanguage()
+                // The same head start for the on-device engine (#449): its model loads while the user speaks.
+                preloadLocalModel(appContext)
                 requestAudioFocusIfEnabled(appContext)
                 val audioSource = setupBluetoothIfEnabled(appContext)
                 // Long-form segmented dictation (#170): transcribe cut segments in the background while
@@ -1613,6 +1616,7 @@ object DictateController {
                 realtimeCancelled = true
                 realtimeSession?.cancel()
                 realtimeSession = null
+                realtimeLocalModel = null
                 realtimeClosed = null
                 segmentVad?.release()
                 segmentVad = null
@@ -2729,6 +2733,7 @@ object DictateController {
             }
         }.getOrElse { realtimeFailed = true; null } ?: return null
         realtimeSession = session
+        realtimeLocalModel = localModelDir?.name
         // On-device runs at the recorder's native rate, so no resampling step is needed.
         val targetRate = if (api == null) AudioDecode.TARGET_SAMPLE_RATE else RealtimeClient.sampleRateFor(api)
         if (targetRate == AudioDecode.TARGET_SAMPLE_RATE) {
@@ -2791,6 +2796,8 @@ object DictateController {
     private fun stopRealtimeAndFinalize(context: Context) {
         val session = realtimeSession
         realtimeSession = null
+        val localModel = realtimeLocalModel
+        realtimeLocalModel = null
         realtimeContext = null
         val activeRecorder = recorder
         recorder = null
@@ -2803,7 +2810,7 @@ object DictateController {
         livePromptArmed = false
         val closed = realtimeClosed
         realtimeClosed = null
-        setTranscribing()
+        setTranscribing(localModel = localModel)
         val appContext = context.applicationContext
         transcribeJob = scope.launch {
             try {
@@ -2908,6 +2915,13 @@ object DictateController {
             !transcriptionAccount().transcriptionViaChat
 
     private fun initSegmented(appContext: Context) {
+        val account = transcriptionAccount()
+        val preset = presetFor(account)
+        segmentedLocalModel = if (preset.transcriptionApi == TranscriptionApi.LOCAL_ONDEVICE) {
+            transcriptionModelFor(appContext, account, preset)
+        } else {
+            null
+        }
         segmentedActive = true
         segmentNextIndex = 0
         segmentCommitIndex = 0
@@ -2936,6 +2950,7 @@ object DictateController {
     private fun resetSegmentedState() {
         segmentGeneration++
         segmentedActive = false
+        segmentedLocalModel = null
         segmentNextIndex = 0
         segmentCommitIndex = 0
         segmentResults.clear()
@@ -3016,7 +3031,7 @@ object DictateController {
         unregisterScreenOffReceiver()
         segmentRecordedSeconds = recordedSecondsOf(_state.value)
         _segmentedRecording.value = false
-        setTranscribing()
+        setTranscribing(localModel = segmentedLocalModel)
         val generation = segmentGeneration
         scope.launch {
             val assigned = segmentMutex.withLock {
@@ -3651,6 +3666,7 @@ object DictateController {
         realtimeCancelled = true
         realtimeSession?.cancel()
         realtimeSession = null
+        realtimeLocalModel = null
         realtimeClosed = null
         _interimText.value = ""
         realtimeContext?.let { ctx -> runCatching { sink(ctx).clearDictationPreview(realtimeShown.toString()) } }
@@ -4443,7 +4459,9 @@ object DictateController {
         val account = transcriptionAccount()
         val preset = presetFor(account)
         if (preset.transcriptionApi != TranscriptionApi.LOCAL_ONDEVICE) return
-        if (localStreamingModelDir(appContext) != null) return
+        // Match openRealtimeSession(): system voice input always uses batch transcription even when a
+        // live model is installed, so only skip batch preload when realtime will actually run.
+        if (outputTarget != OutputTarget.RECOGNITION_SERVICE && localStreamingModelDir(appContext) != null) return
         val model = transcriptionModelFor(appContext, account, preset)
         if (!LocalModelManager.isInstalled(appContext, model)) return
         val language = prefs.dictate.activeInputLanguage.get().takeIf { it != DictateLanguages.DETECT }

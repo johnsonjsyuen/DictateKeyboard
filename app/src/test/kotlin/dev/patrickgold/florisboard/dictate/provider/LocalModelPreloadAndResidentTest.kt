@@ -10,8 +10,12 @@
 
 package dev.patrickgold.florisboard.dictate.provider
 
+import com.k2fsa.sherpa.onnx.OnlineRecognizer
 import dev.patrickgold.florisboard.dictate.DictateController
 import java.io.File
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.TimeUnit
+import kotlin.concurrent.thread
 import kotlin.test.AfterTest
 import kotlin.test.BeforeTest
 import kotlin.test.Test
@@ -21,11 +25,13 @@ import kotlin.test.assertFalse
 import kotlin.test.assertNotEquals
 import kotlin.test.assertSame
 import kotlin.test.assertTrue
+import kotlin.test.fail
 import kotlinx.coroutines.CompletableDeferred
-import kotlinx.coroutines.CoroutineStart
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.cancelAndJoin
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.withTimeout
 
 class LocalModelPreloadAndResidentTest {
 
@@ -61,7 +67,17 @@ class LocalModelPreloadAndResidentTest {
         }
     }
 
+    private class FakeOnlineRecognizer : OnlineRecognizerCache.ManagedOnlineRecognizer {
+        var released = 0
+        override val recognizer: OnlineRecognizer
+            get() = error("native OnlineRecognizer not used in JVM unit tests")
+        override fun release() {
+            released++
+        }
+    }
+
     private fun resetResidentState() {
+        LocalBatchExecution.onBeforeLock = null
         LocalTranscriptionProvider.setIdleUnloadMillis(0L)
         LocalTranscriptionProvider.unloadCachedModel()
         for (id in LocalTranscriptionProvider.residentModels.value.toList()) {
@@ -256,21 +272,187 @@ class LocalModelPreloadAndResidentTest {
     }
 
     @Test
-    fun `live model residency is tracked independently from batch model residency`() {
+    fun `live model residency is tracked via OnlineRecognizerCache lifecycle independently from batch`() {
         val batchDir = File("/tmp/dictate-models/${LocalModelCatalog.COHERE_TRANSCRIBE_2.id}")
-        val liveModelId = "kroko-en-streaming"
+        val liveDir = File("/tmp/dictate-models/kroko-en-streaming")
+        val fakeLive = FakeOnlineRecognizer()
+        var liveBuilds = 0
 
-        LocalTranscriptionProvider.markResident(liveModelId, loaded = true)
-        assertEquals(setOf(liveModelId), LocalTranscriptionProvider.residentModels.value)
+        val acquiredLive = OnlineRecognizerCache.acquireWith(
+            liveDir,
+            numThreads = 2,
+            requireFiles = false,
+        ) { _, _, _, _, _ ->
+            liveBuilds++
+            fakeLive
+        }
+        assertSame(fakeLive, acquiredLive)
+        assertEquals(1, liveBuilds)
+        assertEquals(setOf(liveDir.name), LocalTranscriptionProvider.residentModels.value)
         assertFalse(batchDir.name in LocalTranscriptionProvider.residentModels.value)
 
-        val fake = FakeRecognizer()
-        RecognizerCache.acquireWith(batchDir, 2, "en", preferOpenClHybrid = false) { _, _, _, _, _, _, _, _, _, _ -> fake }
+        // Deferred unload while live session is active keeps residency until endUse().
+        OnlineRecognizerCache.unload()
+        assertEquals(0, fakeLive.released)
+        assertEquals(setOf(liveDir.name), LocalTranscriptionProvider.residentModels.value)
+
+        val fakeBatch = FakeRecognizer()
+        RecognizerCache.acquireWith(batchDir, 2, "en", preferOpenClHybrid = false) { _, _, _, _, _, _, _, _, _, _ -> fakeBatch }
         RecognizerCache.endUse()
-        assertEquals(setOf(liveModelId, batchDir.name), LocalTranscriptionProvider.residentModels.value)
+        assertEquals(setOf(liveDir.name, batchDir.name), LocalTranscriptionProvider.residentModels.value)
 
         RecognizerCache.unload()
-        assertEquals(setOf(liveModelId), LocalTranscriptionProvider.residentModels.value)
+        assertEquals(setOf(liveDir.name), LocalTranscriptionProvider.residentModels.value)
+
+        OnlineRecognizerCache.endUse()
+        assertEquals(1, fakeLive.released)
+        assertTrue(LocalTranscriptionProvider.residentModels.value.isEmpty())
+    }
+
+    @Test
+    fun `unload requested concurrently during slow build frees recognizer once borrow ends`() {
+        val batchDir = File("/tmp/dictate-models/${LocalModelCatalog.COHERE_TRANSCRIBE_2.id}")
+        val buildStarted = CountDownLatch(1)
+        val allowFinishBuild = CountDownLatch(1)
+        val unloadDone = CountDownLatch(1)
+        val fake = FakeRecognizer()
+
+        val loader = thread(name = "test-preload-loader") {
+            RecognizerCache.acquireWith(batchDir, 7, "en", preferOpenClHybrid = false) { _, _, _, _, _, _, _, _, _, _ ->
+                buildStarted.countDown()
+                assertTrue(allowFinishBuild.await(5, TimeUnit.SECONDS))
+                fake
+            }
+            Thread.sleep(30)
+            RecognizerCache.endUse()
+        }
+
+        assertTrue(buildStarted.await(5, TimeUnit.SECONDS))
+        val unloader = thread(name = "test-trim-memory-unloader") {
+            RecognizerCache.unload()
+            unloadDone.countDown()
+        }
+        Thread.sleep(30)
+        allowFinishBuild.countDown()
+
+        assertTrue(unloadDone.await(5, TimeUnit.SECONDS))
+        loader.join(5_000)
+        unloader.join(5_000)
+        assertEquals(1, fake.released)
+        assertTrue(LocalTranscriptionProvider.residentModels.value.isEmpty())
+    }
+
+    @Test
+    fun `LocalBatchExecution acquire timeout translates wait expiry to TIMEOUT and preserves external cancel`() = runBlocking {
+        val entered = CompletableDeferred<Unit>()
+        val release = CompletableDeferred<Unit>()
+        val holder = launch(Dispatchers.Default) {
+            LocalBatchExecution.run {
+                entered.complete(Unit)
+                release.await()
+            }
+        }
+        entered.await()
+
+        val ex = assertFailsWith<DictateApiException> {
+            LocalBatchExecution.runWithAcquireTimeout(
+                timeoutMillis = 50L,
+                onTimeout = {
+                    throw DictateApiException(DictateApiException.Kind.TIMEOUT, "timed out waiting for preload")
+                },
+            ) {
+                fail("should not have entered block while lock is held")
+            }
+        }
+        assertEquals(DictateApiException.Kind.TIMEOUT, ex.kind)
+
+        val reachedLock = CompletableDeferred<Unit>()
+        LocalBatchExecution.onBeforeLock = { reachedLock.complete(Unit) }
+        var caughtApiException = false
+        val waiter = launch(Dispatchers.Default) {
+            try {
+                LocalBatchExecution.runWithAcquireTimeout(
+                    timeoutMillis = 60_000L,
+                    onTimeout = {
+                        throw DictateApiException(DictateApiException.Kind.TIMEOUT, "unexpected")
+                    },
+                ) {
+                    fail("should have been cancelled")
+                }
+            } catch (_: DictateApiException) {
+                caughtApiException = true
+            }
+        }
+        withTimeout(5_000L) { reachedLock.await() }
+        LocalBatchExecution.onBeforeLock = null
+        waiter.cancelAndJoin()
+        assertFalse(caughtApiException)
+
+        release.complete(Unit)
+        holder.join()
+        assertEquals("ok", LocalBatchExecution.run { "ok" })
+    }
+
+    @Test
+    fun `overlapping preload and transcribe build once, update GGUF language, and release once`() = runBlocking {
+        val cohereDir = File("/tmp/dictate-models/${LocalModelCatalog.COHERE_TRANSCRIBE_2.id}")
+        val engine = FakeCrispEngine()
+        val gguf = CrispAsrGgufRecognizer(
+            File(cohereDir, LocalTranscriptionProvider.GGUF),
+            CrispAsrBackend.COHERE_V2,
+            7,
+            engine,
+        )
+        var builds = 0
+        val preloadEntered = CompletableDeferred<Unit>()
+        val allowPreloadFinish = CompletableDeferred<Unit>()
+
+        val preloadJob = launch(Dispatchers.Default) {
+            LocalBatchExecution.run {
+                preloadEntered.complete(Unit)
+                allowPreloadFinish.await()
+                RecognizerCache.acquireWith(
+                    cohereDir, 7, "en-US", updateLanguage = false, preferOpenClHybrid = false,
+                ) { _, _, _, _, _, _, _, _, _, _ ->
+                    builds++
+                    gguf
+                }
+                RecognizerCache.endUse()
+            }
+        }
+        preloadEntered.await()
+
+        val transcribeWaiting = CompletableDeferred<Unit>()
+        LocalBatchExecution.onBeforeLock = { transcribeWaiting.complete(Unit) }
+        val transcribeJob = launch(Dispatchers.Default) {
+            LocalBatchExecution.runWithAcquireTimeout(
+                timeoutMillis = 5_000L,
+                onTimeout = { error("unexpected timeout") },
+            ) {
+                val rec = RecognizerCache.acquireWith(
+                    cohereDir, 7, "de-DE", updateLanguage = true, preferOpenClHybrid = false,
+                ) { _, _, _, _, _, _, _, _, _, _ ->
+                    builds++
+                    error("transcribe should reuse preloaded recognizer")
+                }
+                assertSame(gguf, rec)
+                assertEquals("de", gguf.language)
+                RecognizerCache.endUse()
+            }
+        }
+        withTimeout(5_000L) { transcribeWaiting.await() }
+        LocalBatchExecution.onBeforeLock = null
+        allowPreloadFinish.complete(Unit)
+
+        preloadJob.join()
+        transcribeJob.join()
+        assertEquals(1, builds)
+        assertEquals(0, engine.freed)
+        assertEquals(setOf(cohereDir.name), LocalTranscriptionProvider.residentModels.value)
+
+        RecognizerCache.unload()
+        assertEquals(1, engine.freed)
+        assertTrue(LocalTranscriptionProvider.residentModels.value.isEmpty())
     }
 
     @Test
@@ -279,23 +461,28 @@ class LocalModelPreloadAndResidentTest {
         LocalTranscriptionProvider(missingDir).preload("en-US")
         assertTrue(LocalTranscriptionProvider.residentModels.value.isEmpty())
 
-        // Verify a preload with files present waits on LocalBatchExecution and cancels cleanly.
+        // Verify a preload with files present actually reaches LocalBatchExecution and cancels cleanly.
         val tempDir = File("/tmp/dictate-preload-test-${System.nanoTime()}/${LocalModelCatalog.COHERE_TRANSCRIBE_2.id}")
         tempDir.mkdirs()
         try {
             File(tempDir, LocalTranscriptionProvider.GGUF).writeText("stub")
             val entered = CompletableDeferred<Unit>()
             val release = CompletableDeferred<Unit>()
-            val holder = launch {
+            val holder = launch(Dispatchers.Default) {
                 LocalBatchExecution.run {
                     entered.complete(Unit)
                     release.await()
                 }
             }
             entered.await()
-            val preloadJob = launch(start = CoroutineStart.UNDISPATCHED) {
+
+            val preloadReachedLock = CompletableDeferred<Unit>()
+            LocalBatchExecution.onBeforeLock = { preloadReachedLock.complete(Unit) }
+            val preloadJob = launch(Dispatchers.Default) {
                 LocalTranscriptionProvider(tempDir).preload("en-US")
             }
+            withTimeout(5_000L) { preloadReachedLock.await() }
+            LocalBatchExecution.onBeforeLock = null
             preloadJob.cancelAndJoin()
             release.complete(Unit)
             holder.join()

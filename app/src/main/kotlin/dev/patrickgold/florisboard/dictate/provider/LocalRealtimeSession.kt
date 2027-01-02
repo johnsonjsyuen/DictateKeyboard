@@ -229,8 +229,19 @@ class LocalRealtimeSession(
  * between recordings and freed on idle or on Android memory pressure — never while a decode is running.
  */
 internal object OnlineRecognizerCache {
+    internal interface ManagedOnlineRecognizer {
+        val recognizer: OnlineRecognizer
+        fun release()
+    }
+
+    private class SherpaOnlineRecognizer(
+        override val recognizer: OnlineRecognizer,
+    ) : ManagedOnlineRecognizer {
+        override fun release() = recognizer.release()
+    }
+
     private var key: String? = null
-    private var recognizer: OnlineRecognizer? = null
+    private var entry: ManagedOnlineRecognizer? = null
     private var modelId: String? = null
 
     private var activeUsers = 0
@@ -244,7 +255,24 @@ internal object OnlineRecognizerCache {
     private var idleFuture: ScheduledFuture<*>? = null
 
     @Synchronized
-    fun acquire(modelDir: File, numThreads: Int): OnlineRecognizer {
+    fun acquire(modelDir: File, numThreads: Int): OnlineRecognizer =
+        acquireWith(modelDir, numThreads) { encoder, decoder, joiner, tokens, threads ->
+            SherpaOnlineRecognizer(build(encoder, decoder, joiner, tokens, threads))
+        }.recognizer
+
+    @Synchronized
+    internal fun acquireWith(
+        modelDir: File,
+        numThreads: Int,
+        requireFiles: Boolean = true,
+        builder: (
+            encoder: File,
+            decoder: File,
+            joiner: File,
+            tokens: File,
+            numThreads: Int,
+        ) -> ManagedOnlineRecognizer,
+    ): ManagedOnlineRecognizer {
         idleFuture?.cancel(false)
         idleFuture = null
 
@@ -252,7 +280,7 @@ internal object OnlineRecognizerCache {
         val decoder = File(modelDir, LocalTranscriptionProvider.DECODER)
         val joiner = File(modelDir, LocalTranscriptionProvider.JOINER)
         val tokens = File(modelDir, LocalTranscriptionProvider.TOKENS)
-        if (!encoder.exists() || !decoder.exists() || !joiner.exists() || !tokens.exists()) {
+        if (requireFiles && (!encoder.exists() || !decoder.exists() || !joiner.exists() || !tokens.exists())) {
             throw DictateApiException(
                 DictateApiException.Kind.UNKNOWN,
                 "On-device live model '${modelDir.name}' is not installed",
@@ -260,16 +288,16 @@ internal object OnlineRecognizerCache {
         }
 
         val cacheKey = modelDir.absolutePath
-        val existing = recognizer
-        val rec = if (existing != null && cacheKey == key) {
+        val existing = entry
+        val managed = if (existing != null && cacheKey == key) {
             existing
         } else {
             check(activeUsers == 0) {
                 "Cannot replace active live recognizer '$modelId' while $activeUsers user(s) are decoding"
             }
             freeNow()
-            build(encoder, decoder, joiner, tokens, numThreads).also {
-                recognizer = it
+            builder(encoder, decoder, joiner, tokens, numThreads).also {
+                entry = it
                 key = cacheKey
                 modelId = modelDir.name
                 LocalTranscriptionProvider.markResident(modelDir.name, loaded = true)
@@ -277,7 +305,7 @@ internal object OnlineRecognizerCache {
         }
         releasePending = false
         activeUsers++
-        return rec
+        return managed
     }
 
     @Synchronized
@@ -300,8 +328,8 @@ internal object OnlineRecognizerCache {
     private fun freeNow() {
         idleFuture?.cancel(false)
         idleFuture = null
-        recognizer?.release()
-        recognizer = null
+        entry?.release()
+        entry = null
         key = null
         modelId?.let { LocalTranscriptionProvider.markResident(it, loaded = false) }
         modelId = null
@@ -312,7 +340,7 @@ internal object OnlineRecognizerCache {
         idleFuture?.cancel(false)
         idleFuture = null
         val delay = idleUnloadMillis
-        if (delay > 0 && recognizer != null) {
+        if (delay > 0 && entry != null) {
             idleFuture = scheduler.schedule({ unload() }, delay, TimeUnit.MILLISECONDS)
         }
     }
