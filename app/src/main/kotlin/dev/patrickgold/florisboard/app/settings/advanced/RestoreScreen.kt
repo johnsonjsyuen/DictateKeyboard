@@ -325,6 +325,26 @@ fun RestoreScreen() = FlorisScreen {
                     fileBasedStorage
                 }
                 FlorisPreferenceStore.import(strategy, reader).getOrThrow()
+                // If preferences imported a smaller clipboard history limit while some clipboard
+                // categories were left unticked, reconcile the limit immediately so subsequent DB
+                // activity cannot prune unticked existing entries.
+                val clipboardFilesDir = workspace.outputDir.subDir("clipboard")
+                val expectedReplaceTypes = if (shouldReset) {
+                    buildSet {
+                        if (snapshot.clipboardTextItems &&
+                            clipboardFilesDir.subFile(Backup.CLIPBOARD_TEXT_ITEMS_JSON_NAME).exists()
+                        ) add(ItemType.TEXT)
+                        if (snapshot.clipboardImageItems &&
+                            clipboardFilesDir.subFile(Backup.CLIPBOARD_IMAGES_JSON_NAME).exists()
+                        ) add(ItemType.IMAGE)
+                        if (snapshot.clipboardVideoItems &&
+                            clipboardFilesDir.subFile(Backup.CLIPBOARD_VIDEO_JSON_NAME).exists()
+                        ) add(ItemType.VIDEO)
+                    }
+                } else {
+                    emptySet()
+                }
+                context.clipboardManager().value.preserveLimitForUnticked(expectedReplaceTypes)
             }
             // The symbol pages are one setting (issue #342): restored whole, never merged key by key. An
             // archive without them had every key at its default, which only Erase takes literally.
@@ -431,42 +451,40 @@ fun RestoreScreen() = FlorisScreen {
                 val clipboardItems = clipboardFilesDir.subFile(Backup.CLIPBOARD_IMAGES_JSON_NAME)
                 if (clipboardItems.exists()) {
                     if (shouldReset) replaceTypes.add(ItemType.IMAGE)
-                    val images = clipboardItems.readJson<List<ClipboardItem>>().filter { it.type == ItemType.IMAGE }
-                    for (item in images) {
-                        ClipboardFileStorage.insertFileFromBackupIfNotExisting(
-                            context,
-                            clipboardFilesDir.subFile(
-                                relPath = "${ClipboardFileStorage.CLIPBOARD_FILES_PATH}/${
-                                    item.uri!!.path!!.split('/').last()
-                                }"
-                            )
-                        )
-                    }
-                    itemsToRestore.addAll(images)
+                    itemsToRestore.addAll(
+                        clipboardItems.readJson<List<ClipboardItem>>().filter { it.type == ItemType.IMAGE }
+                    )
                 }
             }
             if (snapshot.clipboardVideoItems) {
                 val clipboardItems = clipboardFilesDir.subFile(Backup.CLIPBOARD_VIDEO_JSON_NAME)
                 if (clipboardItems.exists()) {
                     if (shouldReset) replaceTypes.add(ItemType.VIDEO)
-                    val videos = clipboardItems.readJson<List<ClipboardItem>>().filter { it.type == ItemType.VIDEO }
-                    for (item in videos) {
-                        ClipboardFileStorage.insertFileFromBackupIfNotExisting(
-                            context,
-                            clipboardFilesDir.subFile(
-                                relPath = "${ClipboardFileStorage.CLIPBOARD_FILES_PATH}/${
-                                    item.uri!!.path!!.split('/').last()
-                                }"
-                            )
-                        )
-                    }
-                    itemsToRestore.addAll(videos)
+                    itemsToRestore.addAll(
+                        clipboardItems.readJson<List<ClipboardItem>>().filter { it.type == ItemType.VIDEO }
+                    )
                 }
             }
-            // Replace ONLY the ticked categories whose backup data is present, awaiting deletion before
-            // inserting so unticked categories (and their media files) remain untouched.
+            // Replace ONLY the ticked categories whose backup data is present, copying media files
+            // solely for items accepted by the final history-limited restore plan so discarded media
+            // is never orphaned in persistent storage.
             if (replaceTypes.isNotEmpty() || itemsToRestore.isNotEmpty()) {
-                clipboardManager.restoreTypesSequential(replaceTypes, itemsToRestore)
+                clipboardManager.restoreTypesSequential(
+                    replaceTypes = replaceTypes,
+                    items = itemsToRestore,
+                    onCopyMediaForAcceptedItem = { item ->
+                        if (item.type == ItemType.IMAGE || item.type == ItemType.VIDEO) {
+                            ClipboardFileStorage.insertFileFromBackupIfNotExisting(
+                                context,
+                                clipboardFilesDir.subFile(
+                                    relPath = "${ClipboardFileStorage.CLIPBOARD_FILES_PATH}/${
+                                        item.uri!!.path!!.split('/').last()
+                                    }"
+                                )
+                            )
+                        }
+                    },
+                )
             }
         }
     }
@@ -524,9 +542,7 @@ fun RestoreScreen() = FlorisScreen {
                             e.printStackTrace()
                             failure = e
                         } finally {
-                            // Always wipe the unpacked plaintext archive (keys included) once the restore
-                            // finishes or fails (issue #470).
-                            runCatching { workspace.close() }
+                            // Workspace cleanup runs once via launchWithGuaranteedCleanup's guarded callback.
                             restoring = false
                         }
                         if (disposed) return@launchWithGuaranteedCleanup

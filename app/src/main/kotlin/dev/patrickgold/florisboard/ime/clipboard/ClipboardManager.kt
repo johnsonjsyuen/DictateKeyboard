@@ -101,11 +101,10 @@ internal data class ClipboardRestorePlan(
 /**
  * Pure plan for restoring clipboard items while replacing only [replaceTypes].
  *
- * - Any URI key that also appears in [incoming] is excluded from [itemsToClose] so media files
- *   restored into storage beforehand are never deleted when replacing a category.
- * - When [maxNonPinnedSize] is specified, incoming non-pinned items are capped to the remaining slots
- *   after accounting for existing unticked non-pinned items so automatic history-limit pruning can
- *   never evict existing unticked categories (such as older images or videos).
+ * - Incoming non-pinned items are capped to the remaining capacity after preserving existing unticked
+ *   non-pinned items so global history-limit pruning never evicts unticked categories.
+ * - Only URI keys that actually belong to accepted [itemsToInsert] are protected from [itemsToClose],
+ *   so discarded over-capacity incoming items cannot suppress cleanup of replaced media.
  */
 internal fun planClipboardRestore(
     existing: List<ClipboardItem>,
@@ -114,14 +113,6 @@ internal fun planClipboardRestore(
     maxNonPinnedSize: Int? = null,
     uriKey: (ClipboardItem) -> Any? = { it.uri },
 ): ClipboardRestorePlan {
-    val protectedUris = incoming.mapNotNull(uriKey).toSet()
-    val itemsToClose = if (replaceTypes.isEmpty()) {
-        emptyList()
-    } else {
-        existing.filter {
-            it.type in replaceTypes && (uriKey(it) == null || uriKey(it) !in protectedUris)
-        }
-    }
     val keptUnticked = existing.filter { it.type !in replaceTypes }
     val remaining = keptUnticked
         .map { it.copy(id = 0) }
@@ -130,27 +121,49 @@ internal fun planClipboardRestore(
         for (item in incoming) {
             val normalized = item.copy(id = 0)
             if (remaining.add(normalized)) {
-                add(normalized)
+                add(item to normalized)
             }
         }
     }
-    val itemsToInsert = if (maxNonPinnedSize != null) {
+    val acceptedPairs = if (maxNonPinnedSize != null) {
         val keptNonPinnedCount = keptUnticked.count { !it.isPinned }
         val allowedNewNonPinned = (maxNonPinnedSize - keptNonPinnedCount).coerceAtLeast(0)
-        val pinnedIncoming = dedupedIncoming.filter { it.isPinned }
+        val pinnedIncoming = dedupedIncoming.filter { it.first.isPinned }
         val nonPinnedIncoming = dedupedIncoming
-            .filterNot { it.isPinned }
-            .sortedByDescending { it.creationTimestampMs }
+            .filterNot { it.first.isPinned }
+            .sortedByDescending { it.first.creationTimestampMs }
             .take(allowedNewNonPinned)
         pinnedIncoming + nonPinnedIncoming
     } else {
         dedupedIncoming
+    }
+    val itemsToInsert = acceptedPairs.map { it.second }
+    val protectedUris = acceptedPairs.mapNotNull { uriKey(it.first) }.toSet()
+    val itemsToClose = if (replaceTypes.isEmpty()) {
+        emptyList()
+    } else {
+        existing.filter {
+            it.type in replaceTypes && (uriKey(it) == null || uriKey(it) !in protectedUris)
+        }
     }
     return ClipboardRestorePlan(
         itemsToClose = itemsToClose,
         typesToDelete = replaceTypes,
         itemsToInsert = itemsToInsert,
     )
+}
+
+/**
+ * Reconciles an imported or active clipboard history size limit against existing unticked non-pinned
+ * entries so restoring a smaller limit never causes automatic pruning to delete unticked categories.
+ */
+internal fun reconcileHistoryLimitForUnticked(
+    configuredLimit: Int,
+    existing: List<ClipboardItem>,
+    replaceTypes: Set<ItemType>,
+): Int {
+    val keptUntickedNonPinned = existing.count { it.type !in replaceTypes && !it.isPinned }
+    return maxOf(configuredLimit, keptUntickedNonPinned)
 }
 
 /**
@@ -552,18 +565,43 @@ class ClipboardManager(
      * Sequentially replaces any categories in [replaceTypes] (leaving unticked categories and their
      * media files intact) and then inserts [items], guaranteeing delete-before-insert ordering.
      */
+    /**
+     * Raises the stored history size limit if needed so an imported smaller limit cannot cause
+     * automatic pruning to evict existing unticked categories.
+     */
+    suspend fun preserveLimitForUnticked(replaceTypes: Set<ItemType>) = withContext(ioScope.coroutineContext) {
+        if (!prefs.clipboard.historySizeLimitEnabled.get()) return@withContext
+        val existingAll = clipHistoryDao?.getAll() ?: currentHistory.all
+        val currentLimit = prefs.clipboard.historySizeLimit.get()
+        val effectiveLimit = reconcileHistoryLimitForUnticked(currentLimit, existingAll, replaceTypes)
+        if (effectiveLimit > currentLimit) {
+            prefs.clipboard.historySizeLimit.set(effectiveLimit)
+        }
+    }
+
+    /**
+     * Sequentially replaces any categories in [replaceTypes] (leaving unticked categories and their
+     * media files intact), copies media ONLY for accepted items via [onCopyMediaForAcceptedItem], and
+     * inserts them, guaranteeing delete-before-insert ordering and no orphaned over-capacity media files.
+     */
     suspend fun restoreTypesSequential(
         replaceTypes: Set<ItemType>,
         items: List<ClipboardItem>,
+        onCopyMediaForAcceptedItem: (ClipboardItem) -> Unit = {},
     ) = withContext(ioScope.coroutineContext) {
         val dao = clipHistoryDao ?: return@withContext
         val existingAll = dao.getAll()
-        val maxNonPinnedSize = if (prefs.clipboard.historySizeLimitEnabled.get()) {
-            prefs.clipboard.historySizeLimit.get()
+        val effectiveMaxNonPinned = if (prefs.clipboard.historySizeLimitEnabled.get()) {
+            val currentLimit = prefs.clipboard.historySizeLimit.get()
+            val reconciled = reconcileHistoryLimitForUnticked(currentLimit, existingAll, replaceTypes)
+            if (reconciled > currentLimit) {
+                prefs.clipboard.historySizeLimit.set(reconciled)
+            }
+            reconciled
         } else {
             null
         }
-        val plan = planClipboardRestore(existingAll, replaceTypes, items, maxNonPinnedSize = maxNonPinnedSize)
+        val plan = planClipboardRestore(existingAll, replaceTypes, items, maxNonPinnedSize = effectiveMaxNonPinned)
         for (item in plan.itemsToClose) {
             item.close(appContext)
         }
@@ -571,6 +609,7 @@ class ClipboardManager(
             dao.deleteAllFromType(type)
         }
         for (item in plan.itemsToInsert) {
+            onCopyMediaForAcceptedItem(item)
             dao.insert(item)
         }
     }

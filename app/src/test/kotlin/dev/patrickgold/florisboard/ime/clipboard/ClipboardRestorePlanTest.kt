@@ -116,4 +116,55 @@ class ClipboardRestorePlanTest : FunSpec({
         plan.itemsToInsert.first().text shouldBe "clip-20"
         plan.itemsToInsert.last().text shouldBe "clip-2"
     }
+
+    test("exhausted capacity inserts zero media items and never protects discarded same-URI replacements") {
+        val existingUntickedTexts = (1..20).map { i -> textItem(i.toLong(), "t-$i", ts = 100L + i) }
+        val existingReplacedVideo = mediaItem(50, ItemType.VIDEO, ts = 50L)
+        val incomingVideos = listOf(
+            mediaItem(101, ItemType.VIDEO, ts = 500L), // same URI as existingReplacedVideo, but over capacity!
+            mediaItem(102, ItemType.VIDEO, ts = 600L),
+        )
+        val uriById = mapOf(
+            50L to "content://clips/video/50",
+            101L to "content://clips/video/50",
+            102L to "content://clips/video/102",
+        )
+
+        val plan = planClipboardRestore(
+            existing = existingUntickedTexts + existingReplacedVideo,
+            replaceTypes = setOf(ItemType.VIDEO),
+            incoming = incomingVideos,
+            maxNonPinnedSize = 20,
+            uriKey = { uriById[it.id] },
+        )
+
+        // All 20 slots are occupied by unticked text entries, so 0 incoming videos are accepted (none copied).
+        plan.itemsToInsert.shouldBeEmpty()
+        // Because incoming video 101 was discarded by the cap, existingReplacedVideo MUST still be closed.
+        plan.itemsToClose shouldContainExactly listOf(existingReplacedVideo)
+    }
+
+    test("importing a smaller history limit reconciles upward to protect existing unticked media") {
+        val existingImages = (1..15).map { i -> mediaItem(i.toLong(), ItemType.IMAGE, ts = 100L + i) }
+        val existingText = textItem(99L, "old-text", ts = 200L)
+        val allExisting = existingImages + existingText
+
+        // Imported preferences lowered the limit to 10 while restoring only TEXT in Erase mode.
+        val reconciledLimit = reconcileHistoryLimitForUnticked(
+            configuredLimit = 10,
+            existing = allExisting,
+            replaceTypes = setOf(ItemType.TEXT),
+        )
+        reconciledLimit shouldBe 15
+
+        // With the reconciled limit, no incoming non-pinned text can evict any of the 15 unticked images.
+        val plan = planClipboardRestore(
+            existing = allExisting,
+            replaceTypes = setOf(ItemType.TEXT),
+            incoming = listOf(textItem(200L, "new-text", ts = 999L)),
+            maxNonPinnedSize = reconciledLimit,
+        )
+        plan.itemsToInsert.shouldBeEmpty()
+        plan.itemsToClose shouldContainExactly listOf(existingText)
+    }
 })
