@@ -289,7 +289,8 @@ class DecodedAudioTest {
                 audio.use {
                     AudioWav.write(it, partial) {
                         windowsSeen++
-                        if (windowsSeen == 2) {
+                        // Checkpoint 1 = before window 1 slice, 2 = before window 1 write, 3 = after window 1 wrote to disk.
+                        if (windowsSeen == 3) {
                             existedMidWrite = partial.exists() && partial.length() > AudioWav.HEADER_SIZE
                             throw CancellationException("mid-write cancel")
                         }
