@@ -26,7 +26,9 @@ import androidx.room.withTransaction
 import androidx.sqlite.db.SupportSQLiteDatabase
 import dev.patrickgold.florisboard.app.FlorisPreferenceModel
 import dev.patrickgold.florisboard.dictate.provider.AudioContainer
+import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.withContext
 import kotlinx.serialization.Serializable
 import java.io.File
 
@@ -278,39 +280,89 @@ object DictateHistoryStore {
     ): RecordResult? {
         if (text.isBlank()) return null
         val dao = db(context).dao()
-        val id = dao.insert(
-            DictateHistoryEntry(
-                text = text,
-                originalText = originalText,
-                createdAt = nowMs,
-                providerId = providerId,
-                providerName = providerName.ifBlank { providerId },
-                model = model,
-                language = language,
-                durationSecs = durationSecs.coerceAtLeast(0L),
-                audioPath = null,
-                audioBytes = 0L,
-                source = source,
-                reworded = reworded,
-                failed = failed,
-            )
-        )
-        if ((forceAudio || prefs.dictate.historyAudioRetention.get()) && audioFile != null &&
+        val shouldCopyAudio = (forceAudio || prefs.dictate.historyAudioRetention.get()) && audioFile != null &&
             audioFile.exists() && audioFile.length() > 0L
-        ) {
-            val dest = File(audioDir(context).apply { mkdirs() }, audioFileName(id, audioFile))
-            runCatching { audioFile.copyTo(dest, overwrite = true) }
-                .onSuccess { dao.setAudio(id, dest.absolutePath, dest.length()) }
+        return executeGuardedRecord(
+            insertRow = {
+                dao.insert(
+                    DictateHistoryEntry(
+                        text = text,
+                        originalText = originalText,
+                        createdAt = nowMs,
+                        providerId = providerId,
+                        providerName = providerName.ifBlank { providerId },
+                        model = model,
+                        language = language,
+                        durationSecs = durationSecs.coerceAtLeast(0L),
+                        audioPath = null,
+                        audioBytes = 0L,
+                        source = source,
+                        reworded = reworded,
+                        failed = failed,
+                    )
+                )
+            },
+            copyAudio = if (shouldCopyAudio) {
+                { id ->
+                    val dest = File(audioDir(context).apply { mkdirs() }, audioFileName(id, audioFile!!))
+                    runCatching { audioFile.copyTo(dest, overwrite = true) }.getOrNull()
+                }
+            } else {
+                { null }
+            },
+            linkAudio = { id, dest -> dao.setAudio(id, dest.absolutePath, dest.length()) },
+            onPrune = if (!deferPruning) { { prune(context, prefs) } } else { {} },
+            readAudioKept = { id ->
+                dao.getById(id)?.audioPath?.let { path ->
+                    val file = File(path)
+                    file.exists() && file.length() > 0L
+                } == true
+            },
+            deleteRow = { id -> dao.delete(id) },
+            onSuccess = { id ->
+                // A failed row is a placeholder — either the "sent, no transcript yet" one from #358 or a genuine
+                // failure — and neither is something to hand a folder watcher (issue #379).
+                if (!failed) DictateHistoryExporter.enqueue(context, id)
+            },
+        )
+    }
+
+    /**
+     * Executes initial history insertion + optional audio copy + status verification safely:
+     * - If post-insert status read-back ([readAudioKept]) fails, preserves the inserted row ID and
+     *   conservatively reports `audioKept = false` so the caller can still roll back the entry if
+     *   sensitivity latched.
+     * - If [linkAudio] or [onPrune] throws after [insertRow], deletes the copied WAV and inserted DB
+     *   row under [NonCancellable] before rethrowing so no sensitive entry or audio file is orphaned.
+     */
+    internal suspend fun executeGuardedRecord(
+        insertRow: suspend () -> Long,
+        copyAudio: suspend (Long) -> File?,
+        linkAudio: suspend (Long, File) -> Unit,
+        onPrune: suspend () -> Unit,
+        readAudioKept: suspend (Long) -> Boolean,
+        deleteRow: suspend (Long) -> Unit,
+        onSuccess: (Long) -> Unit = {},
+    ): RecordResult {
+        val id = insertRow()
+        var copiedDest: File? = null
+        try {
+            val dest = copyAudio(id)
+            if (dest != null) {
+                copiedDest = dest
+                linkAudio(id, dest)
+            }
+            onPrune()
+            val audioKept = runCatching { readAudioKept(id) }.getOrDefault(false)
+            onSuccess(id)
+            return RecordResult(id = id, audioKept = audioKept)
+        } catch (t: Throwable) {
+            withContext(NonCancellable) {
+                copiedDest?.let { runCatching { it.delete() } }
+                runCatching { deleteRow(id) }
+            }
+            throw t
         }
-        if (!deferPruning) prune(context, prefs)
-        val audioKept = dao.getById(id)?.audioPath?.let { path ->
-            val file = File(path)
-            file.exists() && file.length() > 0L
-        } == true
-        // A failed row is a placeholder — either the "sent, no transcript yet" one from #358 or a genuine
-        // failure — and neither is something to hand a folder watcher (issue #379).
-        if (!failed) DictateHistoryExporter.enqueue(context, id)
-        return RecordResult(id = id, audioKept = audioKept)
     }
 
     internal class PrivacyAbortedException : RuntimeException("history prune aborted due to sensitivity latch")
@@ -397,12 +449,15 @@ object DictateHistoryStore {
                 }
                 if (!isStillAllowed()) throw PrivacyAbortedException()
                 val refreshedRow = getEntry(id)
-                if (!isStillAllowed()) throw PrivacyAbortedException()
                 val audioKept = refreshedRow?.audioPath?.let(fileExistsNonEmpty) == true
+                // Final privacy guard AFTER filesystem check and staging, immediately before
+                // returning from the transaction so zero I/O occurs between the guard and commit.
+                if (!isStillAllowed()) throw PrivacyAbortedException()
                 filesToDeleteAfterCommit.addAll(stagedFiles)
                 RecordResult(id = id, audioKept = audioKept)
             }
         } catch (_: PrivacyAbortedException) {
+            filesToDeleteAfterCommit.clear()
             return RecordResult(id = id, audioKept = false)
         }
         for (path in filesToDeleteAfterCommit) {

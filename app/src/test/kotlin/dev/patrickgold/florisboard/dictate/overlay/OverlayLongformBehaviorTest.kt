@@ -676,6 +676,137 @@ class OverlayLongformBehaviorTest {
         }
 
     @Test
+    fun `sensitivity latching inside fileExistsNonEmpty rolls back prune transaction and preserves existing history`() =
+        kotlinx.coroutines.runBlocking {
+            val tracker = DictateController.OverlaySensitivityTracker()
+            val tempDir = java.nio.file.Files.createTempDirectory("dictate-prune-fs-latch").toFile()
+            try {
+                val existingWav = java.io.File(tempDir, "1.wav").apply { writeBytes(ByteArray(128) { 1 }) }
+                val newWav = java.io.File(tempDir, "2.wav").apply { writeBytes(ByteArray(128) { 2 }) }
+                val dbRows = mutableMapOf(
+                    1L to dev.patrickgold.florisboard.dictate.data.history.DictateHistoryEntry(
+                        id = 1L,
+                        text = "Previous legitimate dictation",
+                        createdAt = 100L,
+                        providerId = "openai",
+                        providerName = "OpenAI",
+                        model = "whisper-1",
+                        language = "en",
+                        durationSecs = 5L,
+                        audioPath = existingWav.absolutePath,
+                        audioBytes = existingWav.length(),
+                        source = dev.patrickgold.florisboard.dictate.data.history.DictateHistorySource.OVERLAY,
+                        reworded = false,
+                    ),
+                    2L to dev.patrickgold.florisboard.dictate.data.history.DictateHistoryEntry(
+                        id = 2L,
+                        text = "New failed recording",
+                        createdAt = 200L,
+                        providerId = "openai",
+                        providerName = "OpenAI",
+                        model = "whisper-1",
+                        language = "en",
+                        durationSecs = 5L,
+                        audioPath = newWav.absolutePath,
+                        audioBytes = newWav.length(),
+                        source = dev.patrickgold.florisboard.dictate.data.history.DictateHistorySource.OVERLAY,
+                        reworded = false,
+                        failed = true,
+                    ),
+                )
+
+                val result = dev.patrickgold.florisboard.dictate.data.history.DictateHistoryStore.executeGuardedPrune(
+                    id = 2L,
+                    isStillAllowed = { !tracker.sensitive },
+                    runInTransaction = { block ->
+                        val snapshot = dbRows.toMap()
+                        try {
+                            block()
+                        } catch (t: Throwable) {
+                            dbRows.clear()
+                            dbRows.putAll(snapshot)
+                            throw t
+                        }
+                    },
+                    loadAll = { dbRows.values.sortedByDescending { it.createdAt } },
+                    maxEntries = 1,
+                    ageCutoff = Long.MIN_VALUE,
+                    budgetBytes = 10_000_000L,
+                    deleteRow = { rowId -> dbRows.remove(rowId) },
+                    clearAudioRow = { rowId ->
+                        dbRows[rowId]?.let { dbRows[rowId] = it.copy(audioPath = null, audioBytes = 0L) }
+                    },
+                    getEntry = { rowId -> dbRows[rowId] },
+                    fileExistsNonEmpty = { path ->
+                        // Sensitivity latches DURING the final filesystem existence check before commit.
+                        tracker.onFocusChanged(isPassword = true) {}
+                        java.io.File(path).let { it.exists() && it.length() > 0L }
+                    },
+                    deleteFile = { path -> java.io.File(path).delete() },
+                )
+
+                assertFalse(result.audioKept)
+                assertTrue(dbRows.containsKey(1L))
+                assertTrue(existingWav.exists() && existingWav.length() == 128L)
+            } finally {
+                tempDir.deleteRecursively()
+            }
+        }
+
+    @Test
+    fun `initial history write preserves id when read-back throws and cleans up row plus copied wav on link failure`() =
+        kotlinx.coroutines.runBlocking {
+            val tempDir = java.nio.file.Files.createTempDirectory("dictate-record-guard").toFile()
+            try {
+                // Case 1: readAudioKept (dao.getById) throws -> still returns RecordResult(id, audioKept=false)
+                // so persistFailedRecoveryGuarded can still roll back the inserted entry if sensitivity latched.
+                val tracker = DictateController.OverlaySensitivityTracker()
+                val rolledBack = mutableListOf<Long>()
+                val (recorded, retained) = DictateController.persistFailedRecoveryGuarded(
+                    isSensitiveNow = { tracker.sensitive },
+                    recordHistory = {
+                        dev.patrickgold.florisboard.dictate.data.history.DictateHistoryStore.executeGuardedRecord(
+                            insertRow = { 44L },
+                            copyAudio = { null },
+                            linkAudio = { _, _ -> },
+                            onPrune = {},
+                            readAudioKept = {
+                                tracker.onFocusChanged(isPassword = true) {}
+                                error("SQLite getById failure")
+                            },
+                            deleteRow = {},
+                        )
+                    },
+                    deleteHistory = { rolledBack.add(it.id) },
+                    markUnverifiedAudio = { it.copy(audioKept = false) },
+                    retainResend = { true },
+                )
+                assertTrue(recorded == null)
+                assertFalse(retained)
+                assertTrue(rolledBack == listOf(44L))
+
+                // Case 2: linkAudio throws after insert + copyAudio -> cleans up copied WAV and inserted row before rethrowing.
+                val copiedWav = java.io.File(tempDir, "45.wav").apply { writeBytes(ByteArray(64) { 7 }) }
+                val deletedRows = mutableListOf<Long>()
+                val err = runCatching {
+                    dev.patrickgold.florisboard.dictate.data.history.DictateHistoryStore.executeGuardedRecord(
+                        insertRow = { 45L },
+                        copyAudio = { copiedWav },
+                        linkAudio = { _, _ -> error("disk full on setAudio") },
+                        onPrune = {},
+                        readAudioKept = { true },
+                        deleteRow = { deletedRows.add(it) },
+                    )
+                }.exceptionOrNull()
+                assertTrue(err != null)
+                assertTrue(deletedRows == listOf(45L))
+                assertFalse(copiedWav.exists())
+            } finally {
+                tempDir.deleteRecursively()
+            }
+        }
+
+    @Test
     fun `exception during deferred pruning preserves entry id for rollback and reports audioKept false`() =
         kotlinx.coroutines.runBlocking {
             val tracker = DictateController.OverlaySensitivityTracker()
