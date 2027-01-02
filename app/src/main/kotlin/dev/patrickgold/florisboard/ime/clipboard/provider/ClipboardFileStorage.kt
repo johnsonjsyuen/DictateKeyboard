@@ -69,17 +69,58 @@ object ClipboardFileStorage {
      * @param file the file to be inserted
      */
     /**
-     * Copies [file] into clipboard storage when no file with the same name exists yet.
-     * Returns the newly created destination file so callers can roll it back if restore fails,
-     * or null when a pre-existing file was kept untouched.
+     * Atomically copies [file] into clipboard storage when no file with the same name exists yet,
+     * staging via an exclusively created temporary file so partial writes on error never leave a
+     * corrupt destination behind. Returns the newly published destination file for rollback on
+     * restore failure, or null when a pre-existing file was kept untouched.
      */
-    fun insertFileFromBackupIfNotExisting(context: Context, file: FsFile): FsFile? {
-        val dest = context.clipboardFilesDir.subFile(file.name)
-        if (!dest.isFile) {
-            file.copyTo(dest, overwrite = false)
+    fun insertFileFromBackupIfNotExisting(context: Context, file: FsFile): FsFile? =
+        copyBackupFileAtomically(file, context.clipboardFilesDir, file.name)
+
+    internal fun copyBackupFileAtomically(
+        src: FsFile,
+        destDir: FsFile,
+        fileName: String,
+        copyStream: (java.io.InputStream, java.io.OutputStream) -> Unit = { input, output -> input.copyTo(output) },
+    ): FsFile? {
+        destDir.mkdirs()
+        val dest = destDir.subFile(fileName)
+        if (dest.isFile) return null
+        val temp = java.io.File.createTempFile(".restore_", ".tmp", destDir)
+        var published = false
+        try {
+            src.inputStream().use { input ->
+                temp.outputStream().use { output ->
+                    copyStream(input, output)
+                    output.flush()
+                }
+            }
+            if (dest.isFile) {
+                return null
+            }
+            try {
+                java.nio.file.Files.move(
+                    temp.toPath(),
+                    dest.toPath(),
+                    java.nio.file.StandardCopyOption.ATOMIC_MOVE,
+                )
+                published = true
+            } catch (_: java.nio.file.FileAlreadyExistsException) {
+                return null
+            } catch (_: UnsupportedOperationException) {
+                if (dest.isFile) return null
+                if (!temp.renameTo(dest)) {
+                    if (dest.isFile) return null
+                    throw java.io.IOException("Failed to publish restored clipboard file: $fileName")
+                }
+                published = true
+            }
             return dest
+        } finally {
+            if (!published) {
+                runCatching { temp.delete() }
+            }
         }
-        return null
     }
 
     /**

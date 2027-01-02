@@ -219,10 +219,11 @@ class ClipboardRestorePlanTest : FunSpec({
 
         val reconciled = reconcileHistoryLimitForUnticked(10, allExisting, replaceTypes)
         reconciled shouldBe 15
+        val incomingPinnedText = textItem(99L, "pinned-new-text", ts = 900L).copy(isPinned = true)
         val plan = planClipboardRestore(
             existing = allExisting,
             replaceTypes = replaceTypes,
-            incoming = listOf(textItem(99L, "new-text", ts = 900L)),
+            incoming = listOf(incomingPinnedText, textItem(100L, "over-cap-text", ts = 901L)),
             maxNonPinnedSize = reconciled,
         )
 
@@ -247,7 +248,7 @@ class ClipboardRestorePlanTest : FunSpec({
             },
             insertItem = { item ->
                 if (!restoringFlag) pruningObservedDuringTx = true
-                events.add("insert:${item.type}")
+                events.add("insert:${item.type}:${item.text}")
             },
             closeObsoleteItem = { item -> events.add("close:${item.id}") },
         )
@@ -258,10 +259,92 @@ class ClipboardRestorePlanTest : FunSpec({
             "tx:begin",
             "delete:TEXT",
             "delete:IMAGE",
+            "insert:TEXT:pinned-new-text",
             "tx:commit",
             "restoring=false",
             "close:20",
             "close:21",
         )
+    }
+
+    test("concurrent clipboard change during preparation aborts before deletion and rolls back only newly created media") {
+        val existingImage = mediaItem(1L, ItemType.IMAGE, ts = 10L)
+        val preexistingAccepted = mediaItem(2L, ItemType.IMAGE, ts = 20L)
+        val newlyCreatedAccepted = mediaItem(3L, ItemType.IMAGE, ts = 30L)
+        val plan = planClipboardRestore(
+            existing = listOf(existingImage),
+            replaceTypes = setOf(ItemType.IMAGE),
+            incoming = listOf(preexistingAccepted, newlyCreatedAccepted),
+        )
+
+        val rolledBack = mutableListOf<String>()
+        val deletedTypes = mutableListOf<ItemType>()
+        val inserted = mutableListOf<ClipboardItem>()
+        val closedObsolete = mutableListOf<ClipboardItem>()
+
+        val err = runCatching {
+            executeClipboardRestore(
+                plan = plan,
+                // Pre-existing file returns null (never rolled back); newly created file returns handle.
+                prepareMedia = { item -> if (item.creationTimestampMs == 30L) "new-file-30" else null },
+                rollbackMedia = { rolledBack.add(it) },
+                onSetRestoring = {},
+                runInTransaction = { block -> block() },
+                isSnapshotStillCurrent = { false },
+                deleteType = { deletedTypes.add(it) },
+                insertItem = { inserted.add(it) },
+                closeObsoleteItem = { closedObsolete.add(it) },
+            )
+        }.exceptionOrNull()
+
+        (err is ConcurrentModificationException) shouldBe true
+        rolledBack shouldContainExactly listOf("new-file-30")
+        deletedTypes.shouldBeEmpty()
+        inserted.shouldBeEmpty()
+        closedObsolete.shouldBeEmpty()
+    }
+
+    test("atomic backup file copy removes partial temp file on IO error and succeeds on retry") {
+        val tempRoot = java.nio.file.Files.createTempDirectory("clipboard-atomic-copy").toFile()
+        try {
+            val src = java.io.File(tempRoot, "42").apply { writeText("COMPLETE-IMAGE-PAYLOAD") }
+            val destDir = java.io.File(tempRoot, "clipboard_files").apply { mkdirs() }
+
+            // First attempt writes partial bytes and fails with simulated ENOSPC.
+            val err = runCatching {
+                dev.patrickgold.florisboard.ime.clipboard.provider.ClipboardFileStorage.copyBackupFileAtomically(
+                    src = src,
+                    destDir = destDir,
+                    fileName = "42",
+                    copyStream = { _, output ->
+                        output.write("PARTIAL".toByteArray())
+                        throw java.io.IOException("No space left on device")
+                    },
+                )
+            }.exceptionOrNull()
+
+            (err is java.io.IOException) shouldBe true
+            java.io.File(destDir, "42").exists() shouldBe false
+            destDir.listFiles().orEmpty().size shouldBe 0
+
+            // Retry copies and publishes the complete file atomically.
+            val published = dev.patrickgold.florisboard.ime.clipboard.provider.ClipboardFileStorage.copyBackupFileAtomically(
+                src = src,
+                destDir = destDir,
+                fileName = "42",
+            )
+            (published != null) shouldBe true
+            published!!.readText() shouldBe "COMPLETE-IMAGE-PAYLOAD"
+
+            // A second call sees the existing destination and returns null without overwriting.
+            val duplicate = dev.patrickgold.florisboard.ime.clipboard.provider.ClipboardFileStorage.copyBackupFileAtomically(
+                src = src,
+                destDir = destDir,
+                fileName = "42",
+            )
+            duplicate shouldBe null
+        } finally {
+            tempRoot.deleteRecursively()
+        }
     }
 })
