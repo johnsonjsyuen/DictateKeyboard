@@ -177,13 +177,19 @@ private class SecretPreservingReader(
 private class HistoryLimitClampingReader(
     private val delegate: DataStoreReader,
     private val minLimit: Int,
+    private val defaultLimit: Int,
     private val insertIfMissing: Boolean,
     private val onRawImportedLimit: (Int?) -> Unit,
 ) : DataStoreReader {
     override suspend fun read(): String {
         val doc = delegate.read()
-        onRawImportedLimit(BackupRedaction.clipboardHistorySizeLimitFrom(doc))
-        return BackupRedaction.clampClipboardHistorySizeLimit(doc, minLimit, insertIfMissing = insertIfMissing)
+        onRawImportedLimit(BackupRedaction.clipboardHistorySizeLimitFrom(doc, defaultLimit = defaultLimit))
+        return BackupRedaction.clampClipboardHistorySizeLimit(
+            document = doc,
+            minLimit = minLimit,
+            defaultLimit = defaultLimit,
+            insertIfMissing = insertIfMissing,
+        )
     }
 }
 
@@ -354,6 +360,7 @@ fun RestoreScreen() = FlorisScreen {
                     val reader = HistoryLimitClampingReader(
                         delegate = baseReader,
                         minLimit = existingNonPinned,
+                        defaultLimit = defaultLimit,
                         insertIfMissing = (shouldReset && existingNonPinned > defaultLimit) ||
                             prefs.clipboard.historySizeLimit.get() < existingNonPinned,
                         onRawImportedLimit = { raw ->
@@ -490,14 +497,13 @@ fun RestoreScreen() = FlorisScreen {
                         intendedHistoryLimit = importedClipboardLimit,
                         prepareMediaForAcceptedItem = { item ->
                             if (item.type == ItemType.IMAGE || item.type == ItemType.VIDEO) {
-                                ClipboardFileStorage.insertFileFromBackupIfNotExisting(
-                                    context,
-                                    clipboardFilesDir.subFile(
-                                        relPath = "${ClipboardFileStorage.CLIPBOARD_FILES_PATH}/${
-                                            item.uri!!.path!!.split('/').last()
-                                        }"
-                                    )
+                                val srcFile = ClipboardFileStorage.resolveBackupMediaSource(
+                                    clipboardFilesDir = clipboardFilesDir,
+                                    rawUriPath = item.uri?.path.orEmpty(),
+                                ) ?: throw java.io.FileNotFoundException(
+                                    "Missing archived clipboard media file for ${item.uri}",
                                 )
+                                ClipboardFileStorage.insertFileFromBackupIfNotExisting(context, srcFile)
                             } else {
                                 null
                             }

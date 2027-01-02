@@ -18,6 +18,7 @@ import io.kotest.matchers.collections.shouldBeEmpty
 import io.kotest.matchers.shouldBe
 import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withTimeout
 
 class ClipboardRestorePlanTest : FunSpec({
@@ -477,30 +478,62 @@ class ClipboardRestorePlanTest : FunSpec({
         }
     }
 
-    test("post-commit onAfterCommit failure never rolls back newly committed media files") {
+    test("post-commit onAfterCommit failure never rolls back committed media and still cleans up obsolete media") {
+        val obsoleteExisting = mediaItem(99L, ItemType.IMAGE, ts = 5L)
         val incoming = mediaItem(1L, ItemType.IMAGE, ts = 20L)
-        val plan = planClipboardRestore(emptyList(), setOf(ItemType.IMAGE), listOf(incoming))
+        val storageKeyFor: (ClipboardItem) -> String? = { item -> item.id.toString() }
+        val plan = planClipboardRestore(
+            existing = listOf(obsoleteExisting),
+            replaceTypes = setOf(ItemType.IMAGE),
+            incoming = listOf(incoming),
+            uriKey = storageKeyFor,
+        )
         val rolledBack = mutableListOf<String>()
+        val closedObsolete = mutableListOf<ClipboardItem>()
         var committed = false
 
         val err = runCatching {
             executeClipboardRestore(
                 plan = plan,
-                prepareMedia = { "copied-42" },
+                prepareMedia = { "copied-1" },
                 rollbackMedia = { rolledBack.add(it); true },
                 onSetRestoring = {},
                 runInTransaction = { block -> block(); committed = true },
                 deleteType = {},
                 insertItem = {},
-                closeObsoleteItem = {},
+                closeObsoleteItem = { closedObsolete.add(it) },
                 onAfterCommit = { error("JetPref persistence failed after Room commit") },
                 readRemainingRows = { listOf(incoming) },
+                uriKey = storageKeyFor,
             )
         }.exceptionOrNull()
 
         (err != null) shouldBe true
         committed shouldBe true
         rolledBack.shouldBeEmpty()
+        closedObsolete.map { it.id } shouldContainExactly listOf(99L)
+
+        // When readRemainingRows also fails on a post-commit error, obsolete cleanup is deferred instead of dropped.
+        val deferredObsolete = mutableListOf<ClipboardItem>()
+        val err2 = runCatching {
+            executeClipboardRestore(
+                plan = plan,
+                prepareMedia = { "copied-1" },
+                rollbackMedia = { rolledBack.add(it); true },
+                onSetRestoring = {},
+                runInTransaction = { block -> block() },
+                deleteType = {},
+                insertItem = {},
+                closeObsoleteItem = { closedObsolete.add(it) },
+                onAfterCommit = { error("JetPref persistence failed after Room commit") },
+                readRemainingRows = { error("SQLite busy") },
+                uriKey = storageKeyFor,
+                onDeferUnverifiedCleanup = { deferredObsolete.addAll(it) },
+            )
+        }.exceptionOrNull()
+        (err2 != null) shouldBe true
+        rolledBack.shouldBeEmpty()
+        deferredObsolete.map { it.id } shouldContainExactly listOf(99L)
     }
 
     test("subsequent text-only restore reconciles rather than discarding unresolved journal entries from earlier failed restore") {
@@ -646,6 +679,107 @@ class ClipboardRestorePlanTest : FunSpec({
             insertIfMissing = true,
         )
         dev.patrickgold.florisboard.app.settings.advanced.BackupRedaction.clipboardHistorySizeLimitFrom(inserted) shouldBe 35
+
+        // Legacy migrated key clipboard__max_history_size=10 is normalized and clamped to >= 25.
+        val legacyDoc = "i;clipboard__max_history_size;10\n"
+        dev.patrickgold.florisboard.app.settings.advanced.BackupRedaction.clipboardHistorySizeLimitFrom(legacyDoc) shouldBe 10
+        val clampedLegacy = dev.patrickgold.florisboard.app.settings.advanced.BackupRedaction.clampClipboardHistorySizeLimit(
+            document = legacyDoc,
+            minLimit = 25,
+        )
+        clampedLegacy.contains("i;clipboard__history_size_limit;25") shouldBe true
+        clampedLegacy.contains("clipboard__max_history_size") shouldBe false
+
+        // Malformed integer (which JetPref falls back to default=20) is normalized and clamped to >= 25.
+        val malformedDoc = "i;clipboard__history_size_limit;not-an-int\n"
+        dev.patrickgold.florisboard.app.settings.advanced.BackupRedaction.clipboardHistorySizeLimitFrom(
+            malformedDoc,
+            defaultLimit = 20,
+        ) shouldBe 20
+        val clampedMalformed = dev.patrickgold.florisboard.app.settings.advanced.BackupRedaction.clampClipboardHistorySizeLimit(
+            document = malformedDoc,
+            minLimit = 25,
+            defaultLimit = 20,
+        )
+        clampedMalformed.contains("i;clipboard__history_size_limit;25") shouldBe true
+    }
+
+    test("resolveBackupMediaSource resolves canonical archive file written by ContentUris.parseId for leading-zero URI") {
+        val tempRoot = java.nio.file.Files.createTempDirectory("clipboard-archive-lookup").toFile()
+        try {
+            val clipboardDir = java.io.File(tempRoot, "clipboard").apply { mkdirs() }
+            val mediaDir = java.io.File(clipboardDir, dev.patrickgold.florisboard.ime.clipboard.provider.ClipboardFileStorage.CLIPBOARD_FILES_PATH)
+                .apply { mkdirs() }
+            // BackupScreen exports URI /clips/images/042 as canonical filename "42".
+            val archived42 = java.io.File(mediaDir, "42").apply { writeText("BACKUP-IMAGE-42") }
+            val resolved = dev.patrickgold.florisboard.ime.clipboard.provider.ClipboardFileStorage.resolveBackupMediaSource(
+                clipboardFilesDir = clipboardDir,
+                rawUriPath = "/clips/images/042",
+            )
+            resolved?.absolutePath shouldBe archived42.absolutePath
+
+            // Round-trip publish into clean destination directory succeeds as canonical "42".
+            val destDir = java.io.File(tempRoot, "dest_clipboard_files").apply { mkdirs() }
+            val published = dev.patrickgold.florisboard.ime.clipboard.provider.ClipboardFileStorage.copyBackupFileAtomically(
+                src = resolved!!,
+                destDir = destDir,
+                fileName = resolved.name,
+            )
+            published?.name shouldBe "42"
+            published?.readText() shouldBe "BACKUP-IMAGE-42"
+
+            // Path traversal segments are rejected.
+            dev.patrickgold.florisboard.ime.clipboard.provider.ClipboardFileStorage.resolveBackupMediaSource(
+                clipboardFilesDir = clipboardDir,
+                rawUriPath = "/clips/images/..",
+            ) shouldBe null
+        } finally {
+            tempRoot.deleteRecursively()
+        }
+    }
+
+    test("unpin mutation serialized under restoreMutex cannot race with preference import and post-commit reconciliation") {
+        val mutex = kotlinx.coroutines.sync.Mutex()
+        val events = mutableListOf<String>()
+        val restoreStarted = kotlinx.coroutines.CompletableDeferred<Unit>()
+        val releaseRestore = kotlinx.coroutines.CompletableDeferred<Unit>()
+        val unpinEntered = kotlinx.coroutines.CompletableDeferred<Unit>()
+        val items = mutableListOf(
+            textItem(1L, "pinned-1").copy(isPinned = true),
+            textItem(2L, "unpinned-2"),
+        )
+        var finalLimit = 0
+
+        withTimeout(5_000) {
+            val restoreJob = launch(start = CoroutineStart.UNDISPATCHED) {
+                runSerializedClipboardRestore(mutex) {
+                    events.add("restore:start")
+                    restoreStarted.complete(Unit)
+                    releaseRestore.await()
+                    finalLimit = reconcileHistoryLimitForUnticked(1, items, replaceTypes = emptySet())
+                    events.add("restore:end:limit=$finalLimit")
+                }
+            }
+            try {
+                restoreStarted.await()
+                val unpinJob = launch(start = CoroutineStart.UNDISPATCHED) {
+                    mutex.withLock {
+                        unpinEntered.complete(Unit)
+                        items[0] = items[0].copy(isPinned = false)
+                        events.add("unpin:applied")
+                    }
+                }
+                unpinEntered.isCompleted shouldBe false
+                releaseRestore.complete(Unit)
+                restoreJob.join()
+                unpinJob.join()
+            } finally {
+                releaseRestore.complete(Unit)
+            }
+        }
+
+        finalLimit shouldBe 1
+        events shouldContainExactly listOf("restore:start", "restore:end:limit=1", "unpin:applied")
     }
 
     test("canonical numeric storage ID protects shared media file across image and video categories") {

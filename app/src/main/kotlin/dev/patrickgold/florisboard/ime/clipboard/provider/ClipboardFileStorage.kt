@@ -87,6 +87,26 @@ object ClipboardFileStorage {
         return copyBackupFileAtomically(file, context.clipboardFilesDir, targetName)
     }
 
+    /**
+     * Resolves an archived clipboard media file from [clipboardFilesDir] using the canonical numeric
+     * ID first (matching `BackupScreen`'s `ContentUris.parseId()` export), with a validated fallback
+     * to the raw legacy filename segment if an older archive stored leading zeros.
+     */
+    internal fun resolveBackupMediaSource(clipboardFilesDir: FsFile, rawUriPath: String): FsFile? {
+        val rawSegment = rawUriPath.substringAfterLast('/').trim()
+        if (rawSegment.isEmpty() || '/' in rawSegment || '\\' in rawSegment || rawSegment == "." || rawSegment == "..") {
+            return null
+        }
+        val mediaDir = FsFile(clipboardFilesDir, CLIPBOARD_FILES_PATH)
+        val canonical = canonicalMediaFileName(rawSegment)
+        if (canonical != null && '/' !in canonical && '\\' !in canonical && canonical != "." && canonical != "..") {
+            val canonicalFile = mediaDir.subFile(canonical)
+            if (canonicalFile.isFile) return canonicalFile
+        }
+        val legacyFile = mediaDir.subFile(rawSegment)
+        return legacyFile.takeIf { it.isFile }
+    }
+
     fun recordPendingRestoreFiles(context: Context, fileNames: Collection<String>) {
         recordPendingRestoreFiles(context.clipboardFilesDir, fileNames)
     }
