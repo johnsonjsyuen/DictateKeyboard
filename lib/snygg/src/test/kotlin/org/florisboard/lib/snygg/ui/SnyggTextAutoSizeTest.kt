@@ -116,6 +116,9 @@ class SnyggTextAutoSizeTest {
         assertTrue(breaksWord(family, 3))
         val toned = "\uD83D\uDC4D\uD83C\uDFFD"
         assertTrue(breaksWord(toned, 2))
+        // Variation selector (heart + VS16) must stay attached to its base symbol.
+        val heartVs16 = "\u2764\uFE0F"
+        assertTrue(breaksWord(heartVs16, 1))
         val twoEmojis = "\uD83D\uDE00\uD83D\uDE01"
         assertFalse(breaksWord(twoEmojis, 2))
     }
