@@ -553,13 +553,17 @@ class EditorInstance(context: Context) : AbstractEditorInstance(context) {
      */
     fun replaceTextBeforeCursor(deleteBefore: Int, text: String): Boolean {
         val ic = currentInputConnection() ?: return false
-        ic.beginBatchEdit()
-        ic.finishComposingText()
-        if (deleteBefore > 0) ic.deleteSurroundingText(deleteBefore, 0)
-        if (text.isNotEmpty()) ic.commitText(text, 1)
-        ic.endBatchEdit()
-        updateLastCommitPosition()
-        return true
+        val ok = replaceBeforeCursorOnConnection(
+            deleteBefore = deleteBefore,
+            text = text,
+            beginBatchEdit = { ic.beginBatchEdit() },
+            finishComposingText = { ic.finishComposingText() },
+            deleteSurroundingText = { before, after -> ic.deleteSurroundingText(before, after) },
+            commitText = { value, pos -> ic.commitText(value, pos) },
+            endBatchEdit = { ic.endBatchEdit() },
+        )
+        if (ok) updateLastCommitPosition()
+        return ok
     }
 
     /**
@@ -1274,4 +1278,34 @@ class EditorInstance(context: Context) : AbstractEditorInstance(context) {
             state.set(0)
         }
     }
+}
+
+/**
+ * Executes an atomic delete-then-commit replacement on an InputConnection, propagating real mutation
+ * outcomes: if [deleteSurroundingText] is refused, [commitText] is skipped (preventing duplicate text),
+ * [endBatchEdit] always runs in `finally`, and the true Boolean success is returned to the caller.
+ */
+internal fun replaceBeforeCursorOnConnection(
+    deleteBefore: Int,
+    text: String,
+    beginBatchEdit: () -> Boolean,
+    finishComposingText: () -> Boolean,
+    deleteSurroundingText: (Int, Int) -> Boolean,
+    commitText: (CharSequence, Int) -> Boolean,
+    endBatchEdit: () -> Boolean,
+): Boolean {
+    beginBatchEdit()
+    var ok = true
+    try {
+        finishComposingText()
+        if (deleteBefore > 0) {
+            ok = deleteSurroundingText(deleteBefore, 0)
+        }
+        if (ok && text.isNotEmpty()) {
+            ok = commitText(text, 1)
+        }
+    } finally {
+        endBatchEdit()
+    }
+    return ok
 }

@@ -746,6 +746,19 @@ object DictateController {
     private var realtimeOriginFieldToken: String? = null
     private var realtimeOriginFieldGen: Long = 0L
     private var realtimeOriginSensitive: Boolean? = null
+    private var recordingOriginFieldToken: String? = null
+    private var recordingOriginFieldGen: Long = 0L
+    private var recordingOriginSensitive: Boolean? = null
+
+    /**
+     * Resolves sensitivity for a cloud-to-local rescue (`cancelAndTranscribeLocal`): preserves any
+     * already-resolved sensitivity decision and fails closed (`true`) for an unresolved overlay
+     * recording so moving focus to an ordinary field before rescue can never weaken privacy.
+     */
+    internal fun resolveRescuedOriginSensitivity(
+        inFlightOriginSensitive: Boolean?,
+        outputTarget: OutputTarget,
+    ): Boolean? = inFlightOriginSensitive ?: if (outputTarget == OutputTarget.OVERLAY) true else null
 
     // --- Long-form segmented dictation (issue #170) ---------------------------------------------
     // Segmented mode transcribes cut segments in the background while recording continues, appending raw
@@ -1900,6 +1913,9 @@ object DictateController {
         realtimeOriginFieldToken = null
         realtimeOriginFieldGen = 0L
         realtimeOriginSensitive = null
+        recordingOriginFieldToken = null
+        recordingOriginFieldGen = 0L
+        recordingOriginSensitive = null
         _pendingPrompts.value = emptyList()
     }
 
@@ -2009,6 +2025,11 @@ object DictateController {
         deferredOfferRequested = false
         stashJob?.cancel()
         stashJob = null
+        // Capture recording origin independently of whether realtime/segmented/batch setup succeeds
+        // so a realtime startup failure falling back to batch still preserves the originating field.
+        recordingOriginFieldToken = if (outputTarget == OutputTarget.IME) currentFieldToken(appContext) else null
+        recordingOriginFieldGen = imeFieldSessionGen.get()
+        recordingOriginSensitive = if (outputTarget == OutputTarget.IME) isImePreviewTargetSensitive(appContext) else null
         // A server that has to be woken (#189) gets the length of this dictation to do it in: the
         // transcription server whenever its own switch is on, the rewording server when a rewording
         // will follow.
@@ -2223,7 +2244,7 @@ object DictateController {
         val handedOverHistoryId = inFlightHistoryId
         val rescuedOriginFieldToken = inFlightOriginFieldToken
         val rescuedOriginFieldGen = inFlightOriginFieldGen
-        val rescuedOriginSensitive = inFlightOriginSensitive
+        val rescuedOriginSensitive = resolveRescuedOriginSensitivity(inFlightOriginSensitive, outputTarget)
         val rescuedHandedOver = inFlightHandedOver
         val rescued = File(context.applicationContext.cacheDir, RESCUED_AUDIO_NAME)
         runCatching { audio.copyTo(rescued, overwrite = true) }.getOrElse { return }
@@ -2267,6 +2288,14 @@ object DictateController {
         val routingCleanupStartedNanos = SystemClock.elapsedRealtimeNanos()
         cleanupAudioRouting()
         logLatency(latencyTrace, "audioRoutingCleaned", routingCleanupStartedNanos)
+        val appContext = context.applicationContext
+        val originFieldToken = recordingOriginFieldToken ?: currentFieldToken(appContext)
+        val originFieldGen = if (recordingOriginFieldToken != null) recordingOriginFieldGen else imeFieldSessionGen.get()
+        val originSensitive = recordingOriginSensitive
+            ?: (if (outputTarget == OutputTarget.IME) isImePreviewTargetSensitive(appContext) else null)
+        recordingOriginFieldToken = null
+        recordingOriginFieldGen = 0L
+        recordingOriginSensitive = null
         val carry = carryOverAudio
         carryOverAudio = null
         if (audioFile == null || !audioFile.exists() || audioFile.length() == 0L) {
@@ -2274,7 +2303,12 @@ object DictateController {
             // transcribing the carried-over segment alone rather than losing it.
             if (carry != null && carry.exists() && carry.length() > 0L) {
                 scope.launch { clearInterruptedAudioPref() }
-                transcribe(context, carry, carryOverSeconds, forceLocal = forceLocal, latencyTrace = latencyTrace)
+                transcribe(
+                    context, carry, carryOverSeconds, forceLocal = forceLocal, latencyTrace = latencyTrace,
+                    originFieldToken = originFieldToken,
+                    originFieldGen = originFieldGen,
+                    originSensitive = originSensitive,
+                )
             } else {
                 carry?.delete()
                 _state.value = UiState.Error(context.getString(R.string.dictate__error_no_audio))
@@ -2283,7 +2317,12 @@ object DictateController {
             return
         }
         if (carry == null) {
-            transcribe(context, audioFile, recordedSeconds, forceLocal = forceLocal, latencyTrace = latencyTrace)
+            transcribe(
+                context, audioFile, recordedSeconds, forceLocal = forceLocal, latencyTrace = latencyTrace,
+                originFieldToken = originFieldToken,
+                originFieldGen = originFieldGen,
+                originSensitive = originSensitive,
+            )
             return
         }
         // Continuation: stitch the carried-over segment and the new one into a single audio so the whole
@@ -2294,11 +2333,21 @@ object DictateController {
         carry.delete()
         if (ok && merged.exists() && merged.length() > 0L) {
             audioFile.delete()
-            transcribe(context, merged, recordedSeconds, forceLocal = forceLocal, latencyTrace = latencyTrace)
+            transcribe(
+                context, merged, recordedSeconds, forceLocal = forceLocal, latencyTrace = latencyTrace,
+                originFieldToken = originFieldToken,
+                originFieldGen = originFieldGen,
+                originSensitive = originSensitive,
+            )
         } else {
             // Merge failed (rare): transcribe at least the newly recorded segment.
             merged.delete()
-            transcribe(context, audioFile, recordedSeconds, forceLocal = forceLocal, latencyTrace = latencyTrace)
+            transcribe(
+                context, audioFile, recordedSeconds, forceLocal = forceLocal, latencyTrace = latencyTrace,
+                originFieldToken = originFieldToken,
+                originFieldGen = originFieldGen,
+                originSensitive = originSensitive,
+            )
         }
     }
 
@@ -2497,6 +2546,9 @@ object DictateController {
                 // Asked once, before anything leaves the phone, and by the field the dictation is for. A stop
                 // comes later, often from another app (#437), and the history rows below are decided now too.
                 sensitiveField = originSensitive ?: isSensitiveDictationField(appContext)
+                if (transcribeJob === coroutineContext[Job]) {
+                    inFlightOriginSensitive = sensitiveField
+                }
                 if (!sensitiveField) {
                     inFlightResend = RetainedAudio(
                         audioFile, RetainReason.FAILED, live, recordedSeconds,
@@ -3334,10 +3386,12 @@ object DictateController {
         val closed = CompletableDeferred<Unit>()
         realtimeClosed = closed
         val myRealtimeGen = ++realtimeSessionGen
-        val sessionOriginFieldToken = if (outputTarget == OutputTarget.IME) currentFieldToken(appContext) else null
+        val sessionOriginFieldToken = recordingOriginFieldToken
+            ?: (if (outputTarget == OutputTarget.IME) currentFieldToken(appContext) else null)
         realtimeOriginFieldToken = sessionOriginFieldToken
-        realtimeOriginFieldGen = imeFieldSessionGen.get()
-        realtimeOriginSensitive = if (outputTarget == OutputTarget.IME) isImePreviewTargetSensitive(appContext) else null
+        realtimeOriginFieldGen = if (recordingOriginFieldToken != null) recordingOriginFieldGen else imeFieldSessionGen.get()
+        realtimeOriginSensitive = recordingOriginSensitive
+            ?: (if (outputTarget == OutputTarget.IME) isImePreviewTargetSensitive(appContext) else null)
         // Read once for the whole session rather than per piece, so a subtype switch mid-dictation cannot
         // leave one transcript joined by two different conventions.
         val tightening = appContext.transcriptTighteningSymbols()
@@ -3559,6 +3613,9 @@ object DictateController {
         realtimeOriginFieldToken = null
         realtimeOriginFieldGen = 0L
         realtimeOriginSensitive = null
+        recordingOriginFieldToken = null
+        recordingOriginFieldGen = 0L
+        recordingOriginSensitive = null
         transcribeJob = scope.launch(start = CoroutineStart.UNDISPATCHED) {
             var wavHandedOff = false
             try {
@@ -3729,9 +3786,9 @@ object DictateController {
         // Reuse the realtime shown-text context so the existing cancel/interrupt cleanup clears the preview.
         realtimeContext = appContext
         realtimeCancelled = false
-        segmentOriginFieldToken = currentFieldToken(appContext)
-        segmentOriginFieldGen = imeFieldSessionGen.get()
-        segmentOriginSensitive = isImePreviewTargetSensitive(appContext)
+        segmentOriginFieldToken = recordingOriginFieldToken ?: currentFieldToken(appContext)
+        segmentOriginFieldGen = if (recordingOriginFieldToken != null) recordingOriginFieldGen else imeFieldSessionGen.get()
+        segmentOriginSensitive = recordingOriginSensitive ?: isImePreviewTargetSensitive(appContext)
         _segmentsInFlight.value = 0
         _segmentedRecording.value = true
     }

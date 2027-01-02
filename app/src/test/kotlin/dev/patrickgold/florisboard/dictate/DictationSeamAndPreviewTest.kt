@@ -426,6 +426,84 @@ class DictationSeamAndPreviewTest {
     }
 
     @Test
+    fun `replaceBeforeCursorOnConnection aborts commit on refused delete and propagates editor failures`() {
+        // Case 1: deleteSurroundingText returns false -> commitText is NOT invoked, endBatchEdit runs, returns false.
+        var commitCalled = false
+        var batchEnded = false
+        assertFalse(
+            dev.patrickgold.florisboard.ime.editor.replaceBeforeCursorOnConnection(
+                deleteBefore = 5,
+                text = "replacement",
+                beginBatchEdit = { true },
+                finishComposingText = { true },
+                deleteSurroundingText = { _, _ -> false },
+                commitText = { _, _ -> commitCalled = true; true },
+                endBatchEdit = { batchEnded = true; true },
+            ),
+        )
+        assertFalse(commitCalled)
+        assertTrue(batchEnded)
+
+        // Case 2: delete succeeds, commitText returns false -> returns false, endBatchEdit runs.
+        batchEnded = false
+        assertFalse(
+            dev.patrickgold.florisboard.ime.editor.replaceBeforeCursorOnConnection(
+                deleteBefore = 5,
+                text = "replacement",
+                beginBatchEdit = { true },
+                finishComposingText = { true },
+                deleteSurroundingText = { _, _ -> true },
+                commitText = { _, _ -> false },
+                endBatchEdit = { batchEnded = true; true },
+            ),
+        )
+        assertTrue(batchEnded)
+
+        // Case 3: both succeed -> returns true.
+        batchEnded = false
+        assertTrue(
+            dev.patrickgold.florisboard.ime.editor.replaceBeforeCursorOnConnection(
+                deleteBefore = 5,
+                text = "replacement",
+                beginBatchEdit = { true },
+                finishComposingText = { true },
+                deleteSurroundingText = { _, _ -> true },
+                commitText = { _, _ -> true },
+                endBatchEdit = { batchEnded = true; true },
+            ),
+        )
+        assertTrue(batchEnded)
+    }
+
+    @Test
+    fun `resolveRescuedOriginSensitivity preserves resolved overlay sensitivity and fails closed when unresolved`() {
+        // Resolved sensitive overlay recording stays sensitive after focus moves to an ordinary field.
+        assertEquals(
+            true,
+            DictateController.resolveRescuedOriginSensitivity(
+                inFlightOriginSensitive = true,
+                outputTarget = DictateController.OutputTarget.OVERLAY,
+            ),
+        )
+        // Resolved ordinary overlay recording stays ordinary so legitimate recovery is preserved.
+        assertEquals(
+            false,
+            DictateController.resolveRescuedOriginSensitivity(
+                inFlightOriginSensitive = false,
+                outputTarget = DictateController.OutputTarget.OVERLAY,
+            ),
+        )
+        // Unresolved overlay recording fails closed (true) so rescue can never weaken privacy.
+        assertEquals(
+            true,
+            DictateController.resolveRescuedOriginSensitivity(
+                inFlightOriginSensitive = null,
+                outputTarget = DictateController.OutputTarget.OVERLAY,
+            ),
+        )
+    }
+
+    @Test
     fun `final commit seam revalidation blocks insertion when focus moves during post-processing or dictionary lookup`() = runBlocking {
         // Case 1: Focus switches from field A to password field B during suspending post-processing
         // (before resolveFinalCommitSeam is even reached, after onImeFieldChanged relinquished preview).
