@@ -305,7 +305,7 @@ object DictateHistoryStore {
             copyAudio = if (shouldCopyAudio) {
                 { id ->
                     val dest = File(audioDir(context).apply { mkdirs() }, audioFileName(id, audioFile!!))
-                    runCatching { audioFile.copyTo(dest, overwrite = true) }.getOrNull()
+                    copyHistoryAudioSafely(audioFile, dest)
                 }
             } else {
                 { null }
@@ -325,6 +325,21 @@ object DictateHistoryStore {
                 if (!failed) DictateHistoryExporter.enqueue(context, id)
             },
         )
+    }
+
+    /**
+     * Copies [src] into history storage [dest], deleting any partial destination file immediately
+     * if copying throws so an I/O failure never orphans unlinked audio on disk.
+     */
+    internal fun copyHistoryAudioSafely(
+        src: File,
+        dest: File,
+        copy: (File, File) -> File = { s, d -> s.copyTo(d, overwrite = true) },
+    ): File? = try {
+        copy(src, dest)
+    } catch (_: Throwable) {
+        runCatching { dest.delete() }
+        null
     }
 
     /**
@@ -549,8 +564,35 @@ object DictateHistoryStore {
      */
     suspend fun deleteById(context: Context, id: Long) {
         val dao = db(context).dao()
-        dao.getById(id)?.audioPath?.let { runCatching { File(it).delete() } }
-        dao.delete(id)
+        executeDeleteById(
+            id = id,
+            lookupAudioPath = { dao.getById(id)?.audioPath },
+            findAudioById = { audioFileFor(audioDir(context), id) },
+            deleteFile = { file -> file.delete() },
+            deleteRow = { dao.delete(id) },
+        )
+    }
+
+    /**
+     * Removes a history entry's audio file and DB row independently of [lookupAudioPath]: if
+     * `dao.getById(id)` throws during rollback, still locates the `<id>.*` audio file directly on
+     * disk via [findAudioById], deletes it, and deletes the DB row unconditionally.
+     */
+    internal suspend fun executeDeleteById(
+        id: Long,
+        lookupAudioPath: suspend () -> String?,
+        findAudioById: () -> File?,
+        deleteFile: (File) -> Unit,
+        deleteRow: suspend () -> Unit,
+    ) {
+        val lookedUpPath = runCatching { lookupAudioPath() }.getOrNull()
+        val fileFromDb = lookedUpPath?.let { File(it) }
+        val fileById = runCatching { findAudioById() }.getOrNull()
+        fileFromDb?.let { runCatching { deleteFile(it) } }
+        if (fileById != null && fileById.absolutePath != fileFromDb?.absolutePath) {
+            runCatching { deleteFile(fileById) }
+        }
+        deleteRow()
     }
 
     /** Pins or unpins an entry; pinned entries survive pruning and are marked in the UI. */

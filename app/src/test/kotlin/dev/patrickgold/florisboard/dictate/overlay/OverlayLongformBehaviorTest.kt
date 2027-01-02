@@ -801,6 +801,34 @@ class OverlayLongformBehaviorTest {
                 assertTrue(err != null)
                 assertTrue(deletedRows == listOf(45L))
                 assertFalse(copiedWav.exists())
+
+                // Case 3: Repeated dao.getById() failures during rollback still delete both the
+                // ID-named audio file on disk AND the DB row independently of getById().
+                val audioOnDisk = java.io.File(tempDir, "46.wav").apply { writeBytes(ByteArray(32) { 9 }) }
+                var row46Deleted = false
+                dev.patrickgold.florisboard.dictate.data.history.DictateHistoryStore.executeDeleteById(
+                    id = 46L,
+                    lookupAudioPath = { error("SQLite getById still failing during rollback") },
+                    findAudioById = { audioOnDisk },
+                    deleteFile = { it.delete() },
+                    deleteRow = { row46Deleted = true },
+                )
+                assertTrue(row46Deleted)
+                assertFalse(audioOnDisk.exists())
+
+                // Case 4: Partial write followed by I/O exception during copyHistoryAudioSafely removes the partial file.
+                val srcWav = java.io.File(tempDir, "src.wav").apply { writeBytes(ByteArray(64) { 3 }) }
+                val partialDest = java.io.File(tempDir, "47.wav")
+                val copyResult = dev.patrickgold.florisboard.dictate.data.history.DictateHistoryStore.copyHistoryAudioSafely(
+                    src = srcWav,
+                    dest = partialDest,
+                    copy = { _, d ->
+                        d.writeBytes(ByteArray(16) { 5 })
+                        throw java.io.IOException("ENOSPC mid-copy")
+                    },
+                )
+                assertTrue(copyResult == null)
+                assertFalse(partialDest.exists())
             } finally {
                 tempDir.deleteRecursively()
             }
