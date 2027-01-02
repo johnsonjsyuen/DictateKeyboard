@@ -187,10 +187,11 @@ class DictateAccessibilityService : AccessibilityService() {
             AccessibilityEvent.TYPE_VIEW_FOCUSED,
             AccessibilityEvent.TYPE_VIEW_CLICKED,
             -> {
-                if (DictateController.isOverlaySessionActive() &&
-                    (event.isPassword || (!isForegroundAppBlocked() && event.source?.isPassword == true))
-                ) {
-                    DictateController.noteOverlayFieldSensitive(true)
+                if (DictateController.isOverlaySessionActive()) {
+                    val eventPkg = event.packageName?.toString()?.takeIf { it.isNotEmpty() && it != packageName }
+                    if (event.isPassword || (!isPackageBlocked(eventPkg) && event.source?.isPassword == true)) {
+                        DictateController.noteOverlayFieldSensitive(true)
+                    }
                 }
                 updateEditableFocusImmediately()
             }
@@ -354,11 +355,13 @@ class DictateAccessibilityService : AccessibilityService() {
         }
     }
 
-    private fun isForegroundAppBlocked(): Boolean = !BubbleApps.allows(
+    private fun isPackageBlocked(pkg: String?): Boolean = !BubbleApps.allows(
         scope = prefs.dictate.floatingButtonAppScope.get(),
         selected = prefs.dictate.floatingButtonApps.get().toSet(),
-        pkg = _foregroundPackage.value,
+        pkg = pkg ?: _foregroundPackage.value,
     )
+
+    private fun isForegroundAppBlocked(): Boolean = isPackageBlocked(_foregroundPackage.value)
 
     private fun updateEditableFocus() {
         // Re-read the screen here too, not only from the broadcast: every path that can make the bubble

@@ -359,6 +359,46 @@ object DictateController {
         overlayLatched: Boolean = overlaySensitivity.sensitive,
     ): Boolean = initialSensitive || (target == OutputTarget.OVERLAY && overlayLatched)
 
+    /**
+     * Latches any positive [liveSensitive] observation onto [latch] (and clears any visible live
+     * caption) so downstream overlay consumers — clipboard paste fallback, history, and recovery —
+     * inherit the password classification even if focus returns to an ordinary field immediately after.
+     */
+    internal fun resolveAndLatchOverlaySensitivity(
+        liveSensitive: Boolean,
+        latch: OverlaySensitivityTracker = overlaySensitivity,
+        onLatch: () -> Unit = { if (_interimText.value.isNotEmpty()) _interimText.value = "" },
+    ): Boolean {
+        if (liveSensitive) {
+            latch.onFocusChanged(isPassword = true, clearCaption = onLatch)
+        }
+        return latch.sensitive
+    }
+
+    /**
+     * Runs failed-recording recovery (persisting failed history + optional Resend retention) while
+     * rechecking [isSensitiveNow] across the suspending [recordHistory] call. If password sensitivity
+     * latches while writing failed history, removes the newly created entry (and its audio) under
+     * [NonCancellable] and suppresses Resend retention.
+     */
+    internal suspend fun <H> persistFailedRecoveryGuarded(
+        isSensitiveNow: () -> Boolean,
+        recordHistory: suspend () -> H?,
+        deleteHistory: suspend (H) -> Unit,
+        retainResend: (H?) -> Boolean,
+    ): Pair<H?, Boolean> {
+        if (isSensitiveNow()) return null to false
+        val recorded = recordHistory()
+        if (isSensitiveNow()) {
+            if (recorded != null) {
+                withContext(NonCancellable) { runCatching { deleteHistory(recorded) } }
+            }
+            return null to false
+        }
+        val retained = retainResend(recorded)
+        return recorded to retained
+    }
+
     internal fun shouldAllowOverlayClipboardPaste(
         capturedSensitive: Boolean,
         nodeIsPassword: Boolean,
@@ -3841,15 +3881,25 @@ object DictateController {
                 // A spoken command trigger detected inside finalizeAndCommit can throw from requestReword().
                 // Catch it here so the segmented finalizer never crashes uncaught or deletes recoverable audio.
                 Log.w(LATENCY_LOG_TAG, "segmented finalization failed: ${e.message}", e)
-                val sensitiveNow = isSessionSensitiveNow(sensitive)
-                val historyId = if (!sensitiveNow && recoveryWav != null) {
-                    recordFailedHistoryWithStatus(
-                        appContext, recoveryWav, account.providerId, providerName, model, language,
-                        recordedSeconds, source, sensitiveNow,
-                    )?.id
-                } else null
-                if (!sensitiveNow && recoveryWav != null && prefs.dictate.resendButton.get()) {
-                    retainedForResend = retainFailedAudio(recoveryWav, wasLive = false, recordedSeconds, historyId = historyId)
+                if (recoveryWav != null) {
+                    val (_, kept) = persistFailedRecoveryGuarded(
+                        isSensitiveNow = { isSessionSensitiveNow(sensitive) },
+                        recordHistory = {
+                            recordFailedHistoryWithStatus(
+                                appContext, recoveryWav, account.providerId, providerName, model, language,
+                                recordedSeconds, source, isSessionSensitiveNow(sensitive),
+                            )
+                        },
+                        deleteHistory = { result -> DictateHistoryStore.deleteById(appContext, result.id) },
+                        retainResend = { result ->
+                            if (finalizeGen == segmentGeneration && prefs.dictate.resendButton.get()) {
+                                retainFailedAudio(recoveryWav, wasLive = false, recordedSeconds, historyId = result?.id)
+                            } else {
+                                false
+                            }
+                        },
+                    )
+                    retainedForResend = kept
                 }
                 if (finalizeGen == segmentGeneration) {
                     _state.value = if (e is DictateApiException) {
@@ -3889,14 +3939,26 @@ object DictateController {
         finalizeGen: Int,
         audioIsComplete: Boolean,
     ): Boolean {
-        val sensitive = isSensitiveDictationField(appContext)
-        val historyResult = recordFailedHistoryWithStatus(
-            appContext, merged, providerId, providerName, model, language, recordedSeconds,
-            source, sensitive,
+        val initialSensitive = isSensitiveDictationField(appContext)
+        val (historyResult, kept) = persistFailedRecoveryGuarded(
+            isSensitiveNow = { isSessionSensitiveNow(initialSensitive) },
+            recordHistory = {
+                recordFailedHistoryWithStatus(
+                    appContext, merged, providerId, providerName, model, language, recordedSeconds,
+                    source, isSessionSensitiveNow(initialSensitive),
+                )
+            },
+            deleteHistory = { result -> DictateHistoryStore.deleteById(appContext, result.id) },
+            retainResend = { result ->
+                finalizeGen == segmentGeneration &&
+                    retainFailedAudio(merged, wasLive = false, recordedSeconds, historyId = result?.id)
+            },
         )
-        if (finalizeGen != segmentGeneration) return false
+        if (finalizeGen != segmentGeneration) {
+            if (!kept) merged.delete()
+            return false
+        }
         val historyAudioKept = historyResult?.audioKept == true && audioIsComplete
-        val kept = !sensitive && retainFailedAudio(merged, wasLive = false, recordedSeconds, historyId = historyResult?.id)
         if (!kept) merged.delete()
         // Straight from Transcribing, never through Idle (see [stopTranscription]).
         _state.value = when {
@@ -5007,12 +5069,17 @@ object DictateController {
             val liveSensitive = withContext(Dispatchers.IO) {
                 runCatching { DictateAccessibilityService.focusedFieldIsPassword() }.getOrDefault(false)
             }
-            // Read the session latch AFTER the suspending live-field check so any focus transition into
-            // a password field while awaiting IO is guaranteed to be observed.
-            resolveOverlayFieldSensitivity(
-                capturedSensitive = overlaySensitivity.sensitive,
-                liveSensitive = liveSensitive,
-            )
+            // Latch positive live observations onto the owning overlay session (and read the latch AFTER
+            // the suspending IO check) so downstream clipboard/history/recovery paths inherit sensitivity
+            // even if focus returns to an ordinary field before an accessibility event arrives.
+            if (outputTarget == OutputTarget.OVERLAY) {
+                resolveAndLatchOverlaySensitivity(liveSensitive)
+            } else {
+                resolveOverlayFieldSensitivity(
+                    capturedSensitive = overlaySensitivity.sensitive,
+                    liveSensitive = liveSensitive,
+                )
+            }
         }
         OutputTarget.RECOGNITION_SERVICE -> recognitionFieldSensitive
     }

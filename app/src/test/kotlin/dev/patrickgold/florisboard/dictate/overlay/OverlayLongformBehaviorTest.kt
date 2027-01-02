@@ -333,4 +333,70 @@ class OverlayLongformBehaviorTest {
             ),
         )
     }
+
+    @Test
+    fun `positive live password lookup latches overlay sensitivity for downstream consumers`() {
+        val tracker = DictateController.OverlaySensitivityTracker()
+        var caption = "visible words"
+
+        // Live IO lookup detects a password field before an accessibility event arrives.
+        val resolved = DictateController.resolveAndLatchOverlaySensitivity(
+            liveSensitive = true,
+            latch = tracker,
+            onLatch = { caption = "" },
+        )
+        assertTrue(resolved)
+        assertTrue(tracker.sensitive)
+        assertTrue(caption.isEmpty())
+
+        // Focus immediately returns to an ordinary field: downstream clipboard paste & session checks stay blocked.
+        tracker.onFocusChanged(isPassword = false) {}
+        assertTrue(tracker.sensitive)
+        assertFalse(
+            DictateController.shouldAllowOverlayClipboardPaste(
+                capturedSensitive = tracker.sensitive,
+                nodeIsPassword = false,
+            ),
+        )
+        assertTrue(
+            DictateController.isSessionSensitiveNow(
+                initialSensitive = false,
+                target = OutputTarget.OVERLAY,
+                overlayLatched = tracker.sensitive,
+            ),
+        )
+    }
+
+    @Test
+    fun `sensitivity latching during failed-history write deletes the new entry and suppresses Resend`() =
+        kotlinx.coroutines.runBlocking {
+            val tracker = DictateController.OverlaySensitivityTracker()
+            val deletedIds = mutableListOf<Long>()
+            var resendCalled = false
+
+            val (recorded, retained) = DictateController.persistFailedRecoveryGuarded(
+                isSensitiveNow = {
+                    DictateController.isSessionSensitiveNow(
+                        initialSensitive = false,
+                        target = OutputTarget.OVERLAY,
+                        overlayLatched = tracker.sensitive,
+                    )
+                },
+                recordHistory = {
+                    // Simulate password focus arriving while the DB/audio history write is suspended.
+                    tracker.onFocusChanged(isPassword = true) {}
+                    42L
+                },
+                deleteHistory = { id -> deletedIds.add(id) },
+                retainResend = {
+                    resendCalled = true
+                    true
+                },
+            )
+
+            assertTrue(recorded == null)
+            assertFalse(retained)
+            assertFalse(resendCalled)
+            assertTrue(deletedIds == listOf(42L))
+        }
 }
