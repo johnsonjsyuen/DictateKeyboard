@@ -578,20 +578,41 @@ class DictateAccessibilityService : AccessibilityService() {
                 DictateController.shouldAllowOverlayClipboardPaste(
                     capturedSensitive = !allowClipboardFallback || DictateController.isOverlayFieldSensitive(),
                     nodeIsPassword = nodeIsPassword,
-                ) &&
-                pasteIntoFocused(target, text)
+                )
             ) {
-                if (!verify ||
-                    landedInField(target, beforeText, null, text.length, pasteWriteAt, commitDeadline)
-                ) {
-                    logCommit("paste", content?.source ?: "unknown", text.length)
-                    clearOwnClipboardAfterPaste(
-                        text,
-                        allowKeepClipboard = allowClipboardFallback && !DictateController.isOverlayFieldSensitive(),
+                val pasted = pasteIntoFocused(target, text)
+                val landed = pasted && (
+                    !verify ||
+                        landedInField(target, beforeText, null, text.length, pasteWriteAt, commitDeadline)
                     )
+                observeTargetSensitivity(target)
+                val sensitiveNow = !allowClipboardFallback ||
+                    DictateController.isOverlayFieldSensitive() ||
+                    runCatching { target.isPassword }.getOrDefault(false)
+                if (landed) {
+                    logCommit("paste", content?.source ?: "unknown", text.length)
+                    if (sensitiveNow) {
+                        clearOwnedClipboardIfMatching(this, text)
+                    } else {
+                        clearOwnClipboardAfterPaste(
+                            text,
+                            allowKeepClipboard = allowClipboardFallback && !DictateController.isOverlayFieldSensitive(),
+                        )
+                    }
                     return true
                 }
-                flogDebug { "paste accepted but changed nothing len=${text.length}" }
+                if (shouldClearOwnedClipboardAfterPaste(
+                        pasteLanded = false,
+                        allowClipboardFallback = allowClipboardFallback,
+                        overlaySensitive = sensitiveNow,
+                        alwaysCopyEnabled = prefs.dictate.floatingButtonCopyToClipboard.get(),
+                    )
+                ) {
+                    clearOwnedClipboardIfMatching(this, text)
+                }
+                if (pasted) {
+                    flogDebug { "paste accepted but changed nothing len=${text.length}" }
+                }
             }
             // 4. Last resort: rebuild around what the node merely claims. Only reached when the field
             //    refuses everything else, and there a possible prepend still beats no insert at all.
@@ -600,11 +621,17 @@ class DictateAccessibilityService : AccessibilityService() {
                 if (!verify ||
                     landedInField(target, beforeText, null, text.length, lastResortWriteAt, commitDeadline)
                 ) {
+                    if (!allowClipboardFallback || DictateController.isOverlayFieldSensitive()) {
+                        clearOwnedClipboardIfMatching(this, text)
+                    }
                     logCommit("setText", "unproven", text.length)
                     return true
                 }
             }
             if (attempt < COMMIT_ATTEMPTS - 1) SystemClock.sleep(COMMIT_RETRY_DELAY_MS)
+        }
+        if (!allowClipboardFallback || DictateController.isOverlayFieldSensitive()) {
+            clearOwnedClipboardIfMatching(this, text)
         }
         flogDebug { "commit FAILED after $COMMIT_ATTEMPTS attempts len=${text.length}" }
         logCommit("none", lastSource, text.length)
@@ -774,6 +801,7 @@ class DictateAccessibilityService : AccessibilityService() {
     private fun observeTargetSensitivity(node: AccessibilityNodeInfo?) {
         if (node?.isPassword == true) {
             DictateController.noteOverlayFieldSensitive(true)
+            lastClipText?.let { clearOwnedClipboardIfMatching(this, it) }
         }
     }
 
@@ -1096,7 +1124,13 @@ class DictateAccessibilityService : AccessibilityService() {
             flogDebug { "clipboard: not ours to clear" }
             return
         }
-        if (allowKeepClipboard && prefs.dictate.floatingButtonCopyToClipboard.get()) {
+        if (!shouldClearOwnedClipboardAfterPaste(
+                pasteLanded = true,
+                allowClipboardFallback = allowKeepClipboard,
+                overlaySensitive = DictateController.isOverlayFieldSensitive(),
+                alwaysCopyEnabled = prefs.dictate.floatingButtonCopyToClipboard.get(),
+            )
+        ) {
             flogDebug { "clipboard: kept, the always-copy setting wants it there" }
             return
         }
@@ -1698,7 +1732,41 @@ class DictateAccessibilityService : AccessibilityService() {
 
         /** Remove the live preview entirely (recording cancelled). */
         fun clearPreview() { instance?.clearPreviewOnFocused() }
+
+        /**
+         * Immediately clears the system clipboard if it still holds the overlay's own fallback [text]
+         * (used when password sensitivity latches during paste verification or insertion failure).
+         */
+        fun clearOwnedClipboardIfMatching(context: Context, text: String) {
+            if (text.isEmpty() || lastClipText != text) return
+            val clipboard = context.getSystemService(ClipboardManager::class.java) ?: return
+            runCatching {
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+                    clipboard.clearPrimaryClip()
+                } else {
+                    clipboard.setPrimaryClip(ClipData.newPlainText("", ""))
+                }
+                if (lastClipText == text) lastClipText = null
+            }
+        }
     }
+}
+
+/**
+ * Decides whether an overlay-owned clipboard entry written for paste fallback must be cleared:
+ * - If sensitivity latched (`overlaySensitive`) or clipboard fallback was disallowed, ALWAYS clear
+ *   — even when paste failed — so sensitive text never lingers on the clipboard.
+ * - For ordinary non-sensitive dictations, keep on paste failure (recovery route) and respect the
+ *   always-copy preference on confirmed paste.
+ */
+internal fun shouldClearOwnedClipboardAfterPaste(
+    pasteLanded: Boolean,
+    allowClipboardFallback: Boolean,
+    overlaySensitive: Boolean,
+    alwaysCopyEnabled: Boolean,
+): Boolean {
+    if (!allowClipboardFallback || overlaySensitive) return true
+    return pasteLanded && !alwaysCopyEnabled
 }
 
 /**

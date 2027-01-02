@@ -736,6 +736,151 @@ class DictationSeamAndPreviewTest {
     }
 
     @Test
+    fun `failed overlay paste clears owned fallback clipboard when sensitivity latches during verification`() {
+        // Failed paste with latched sensitivity MUST clear the owned clip immediately.
+        assertTrue(
+            dev.patrickgold.florisboard.dictate.overlay.shouldClearOwnedClipboardAfterPaste(
+                pasteLanded = false,
+                allowClipboardFallback = true,
+                overlaySensitive = true,
+                alwaysCopyEnabled = true,
+            ),
+        )
+        // Confirmed paste with latched sensitivity MUST also clear even when always-copy is enabled.
+        assertTrue(
+            dev.patrickgold.florisboard.dictate.overlay.shouldClearOwnedClipboardAfterPaste(
+                pasteLanded = true,
+                allowClipboardFallback = true,
+                overlaySensitive = true,
+                alwaysCopyEnabled = true,
+            ),
+        )
+        // Ordinary failed paste preserves the clipboard as the recovery route.
+        assertFalse(
+            dev.patrickgold.florisboard.dictate.overlay.shouldClearOwnedClipboardAfterPaste(
+                pasteLanded = false,
+                allowClipboardFallback = true,
+                overlaySensitive = false,
+                alwaysCopyEnabled = false,
+            ),
+        )
+        // Ordinary confirmed paste keeps clip only when always-copy is enabled.
+        assertFalse(
+            dev.patrickgold.florisboard.dictate.overlay.shouldClearOwnedClipboardAfterPaste(
+                pasteLanded = true,
+                allowClipboardFallback = true,
+                overlaySensitive = false,
+                alwaysCopyEnabled = true,
+            ),
+        )
+        assertTrue(
+            dev.patrickgold.florisboard.dictate.overlay.shouldClearOwnedClipboardAfterPaste(
+                pasteLanded = true,
+                allowClipboardFallback = true,
+                overlaySensitive = false,
+                alwaysCopyEnabled = false,
+            ),
+        )
+    }
+
+    @Test
+    fun `active overlay snippet job keeps accessibility session tracking active and blocks competing claims`() {
+        // Overlay snippet insertion keeps isOverlaySessionActive true even while UiState is Idle.
+        assertTrue(
+            DictateController.isOverlaySessionActive(
+                target = DictateController.OutputTarget.OVERLAY,
+                startActive = false,
+                snippetActive = true,
+                state = DictateController.UiState.Idle,
+            ),
+        )
+        assertFalse(
+            DictateController.isOverlaySessionActive(
+                target = DictateController.OutputTarget.OVERLAY,
+                startActive = false,
+                snippetActive = false,
+                state = DictateController.UiState.Idle,
+            ),
+        )
+        // Competing output claims are rejected while a snippet job is in flight.
+        assertFalse(
+            DictateController.canClaimOutputTarget(
+                startInFlight = false,
+                state = DictateController.UiState.Idle,
+                snippetInFlight = true,
+            ),
+        )
+    }
+
+    @Test
+    fun `pending history completion rolls back and skips export when sensitivity latches mid-update`() = runBlocking {
+        val sensitivityLatched = java.util.concurrent.atomic.AtomicBoolean(false)
+        var updated = false
+        var audioCleared = false
+        var deleted = false
+        var exported = false
+
+        val completed = dev.patrickgold.florisboard.dictate.data.history.DictateHistoryStore.executeCompletePending(
+            text = "bank password",
+            keepAudio = false,
+            isStillAllowed = { !sensitivityLatched.get() },
+            updateText = {
+                updated = true
+                // Simulate password sensitivity latching while DB update is in flight.
+                sensitivityLatched.set(true)
+            },
+            clearAudio = { audioCleared = true },
+            deleteRow = { deleted = true },
+            enqueueExport = { exported = true },
+        )
+
+        assertFalse(completed)
+        assertTrue(updated)
+        assertTrue(audioCleared)
+        assertTrue(deleted)
+        assertFalse(exported)
+    }
+
+    @Test
+    fun `cancellation during failure recovery suppresses obsolete error publication and runs finally cleanup`() = runBlocking {
+        val recoveryStarted = kotlinx.coroutines.CompletableDeferred<Unit>()
+        val allowNonCancellableDone = kotlinx.coroutines.CompletableDeferred<Unit>()
+        var publishedError = false
+        var finallyDeletedPending = false
+        var jobStillOwnsController = true
+
+        val job = launch {
+            try {
+                DictateController.executeBatchFailureCleanupAndPublish(
+                    isStillOwner = { jobStillOwnsController },
+                    runRecovery = {
+                        recoveryStarted.complete(Unit)
+                        kotlinx.coroutines.withContext(kotlinx.coroutines.NonCancellable) {
+                            allowNonCancellableDone.await()
+                        }
+                        false
+                    },
+                    publishError = { publishedError = true },
+                )
+            } finally {
+                kotlinx.coroutines.withContext(kotlinx.coroutines.NonCancellable) {
+                    finallyDeletedPending = true
+                }
+            }
+        }
+
+        recoveryStarted.await()
+        // Cancel while NonCancellable cleanup is running and hand controller ownership to a replacement job.
+        jobStillOwnsController = false
+        job.cancel()
+        allowNonCancellableDone.complete(Unit)
+        job.join()
+
+        assertFalse(publishedError)
+        assertTrue(finallyDeletedPending)
+    }
+
+    @Test
     fun `final commit seam revalidation blocks insertion when focus moves during post-processing or dictionary lookup`() = runBlocking {
         // Case 1: Focus switches from field A to password field B during suspending post-processing
         // (before resolveFinalCommitSeam is even reached, after onImeFieldChanged relinquished preview).

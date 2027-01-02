@@ -542,18 +542,54 @@ object DictateHistoryStore {
         text: String,
         originalText: String = "",
         keepAudio: Boolean,
-    ) {
-        if (text.isBlank()) return
+        isStillAllowed: () -> Boolean = { true },
+    ): Boolean {
         val dao = db(context).dao()
-        dao.updateText(id, text, originalText)
+        return executeCompletePending(
+            text = text,
+            keepAudio = keepAudio,
+            isStillAllowed = isStillAllowed,
+            updateText = { dao.updateText(id, text, originalText) },
+            clearAudio = {
+                dao.getById(id)?.audioPath?.let { runCatching { File(it).delete() } }
+                dao.clearAudio(id)
+            },
+            deleteRow = { deleteById(context, id) },
+            enqueueExport = { DictateHistoryExporter.enqueue(context, id) },
+        )
+    }
+
+    /**
+     * Completes a pending history row while rechecking [isStillAllowed] both before mutation and
+     * immediately before enqueuing external export. If sensitivity latches before or during the update,
+     * rolls back by deleting the row and its audio inside [NonCancellable] and never enqueues export.
+     */
+    internal suspend fun executeCompletePending(
+        text: String,
+        keepAudio: Boolean,
+        isStillAllowed: () -> Boolean,
+        updateText: suspend () -> Unit,
+        clearAudio: suspend () -> Unit,
+        deleteRow: suspend () -> Unit,
+        enqueueExport: () -> Unit,
+    ): Boolean {
+        if (text.isBlank() || !isStillAllowed()) {
+            withContext(NonCancellable) { runCatching { deleteRow() } }
+            return false
+        }
+        updateText()
         if (!keepAudio) {
-            dao.getById(id)?.audioPath?.let { runCatching { File(it).delete() } }
-            dao.clearAudio(id)
+            clearAudio()
+        }
+        if (!isStillAllowed()) {
+            withContext(NonCancellable) { runCatching { deleteRow() } }
+            return false
         }
         // Only now is there a transcript to export (issue #379) — the placeholder written when the audio
-        // was sent carried a caption, not a dictation. Queued after the audio decision above, so an entry
-        // whose recording is about to be dropped cannot have it copied into the folder on the way out.
-        DictateHistoryExporter.enqueue(context, id)
+        // was sent carried a caption, not a dictation. Queued after the audio and sensitivity checks above,
+        // so a sensitive session or dropped recording cannot be exported on the way out.
+        enqueueExport()
+        return true
     }
 
     /**
