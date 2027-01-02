@@ -44,12 +44,14 @@ import androidx.compose.material.icons.filled.FastForward
 import androidx.compose.material.icons.filled.Cloud
 import androidx.compose.material.icons.filled.Dns
 import androidx.compose.material.icons.automirrored.filled.KeyboardReturn
+import androidx.compose.material.icons.automirrored.filled.ShortText
 import androidx.compose.material.icons.filled.AudioFile
 import androidx.compose.material.icons.filled.History
 import androidx.compose.material.icons.filled.Insights
 import androidx.compose.material.icons.filled.Key
 import androidx.compose.material.icons.filled.Keyboard
 import androidx.compose.material.icons.filled.SwapHoriz
+import androidx.compose.material.icons.filled.TextFields
 import androidx.compose.material.icons.filled.TouchApp
 import androidx.compose.material.icons.filled.Mic
 import androidx.compose.material.icons.filled.ModelTraining
@@ -562,6 +564,20 @@ fun DictateOutputScreen() = FlorisScreen {
             min = 0,
             max = 100,
             stepIncrement = 5,
+        )
+        SwitchPreference(
+            prefs.dictate.dropFinalFullStop,
+            icon = Icons.AutoMirrored.Filled.ShortText,
+            modifier = Modifier.settingsSearchAnchor("dictate__drop_final_full_stop_title"),
+            title = stringRes(R.string.dictate__drop_final_full_stop_title),
+            summary = stringRes(R.string.dictate__drop_final_full_stop_summary),
+        )
+        SwitchPreference(
+            prefs.dictate.seamCase,
+            icon = Icons.Default.TextFields,
+            modifier = Modifier.settingsSearchAnchor("dictate__seam_case_title"),
+            title = stringRes(R.string.dictate__seam_case_title),
+            summary = stringRes(R.string.dictate__seam_case_summary),
         )
         SwitchPreference(
             prefs.dictate.resendButton,

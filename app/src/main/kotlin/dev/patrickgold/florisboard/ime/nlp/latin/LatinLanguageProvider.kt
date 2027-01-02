@@ -35,6 +35,7 @@ import dev.patrickgold.florisboard.ime.nlp.SuggestionProvider
 import dev.patrickgold.florisboard.ime.nlp.WordOrigin
 import dev.patrickgold.florisboard.ime.nlp.WordSuggestionCandidate
 import dev.patrickgold.florisboard.lib.devtools.flogDebug
+import dev.patrickgold.florisboard.lib.uppercase
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
@@ -114,6 +115,22 @@ class LatinLanguageProvider(context: Context) : SpellingProvider, SuggestionProv
                 val initial = DictFold.foldFrench(suffix.take(1)).firstOrNull() ?: return@mapNotNull null
                 if (initial in FRENCH_ELISION_INITIALS) prefix to suffix else null
             }
+        }
+
+        /**
+         * The [attested] French elisions ([ElisionEvidence]) whose second half the word list knows, with the
+         * spelling to show and the frequency of that second half.
+         */
+        internal fun frenchElisionForms(
+            attested: Set<String>,
+            freq: Map<String, Int>,
+            canonical: Map<String, String>,
+        ): List<ApostropheForms.Extra> = attested.mapNotNull { key ->
+            val at = key.indexOf('\'')
+            if (at <= 0 || key.substring(0, at) !in FRENCH_ELISION_PREFIXES) return@mapNotNull null
+            val suffix = key.substring(at + 1)
+            val shown = canonical[suffix] ?: return@mapNotNull null
+            ApostropheForms.Extra(key, key.substring(0, at + 1) + shown, freq[suffix] ?: 0)
         }
 
         // Bigram context model (Tier 2): weight on ln(bigram-count+1) added to a candidate that commonly
@@ -336,6 +353,20 @@ class LatinLanguageProvider(context: Context) : SpellingProvider, SuggestionProv
             word == "i" -> "I"
             else -> null
         }
+
+        /**
+         * Whether [word] (lowercase) is as usual with a capital as without in [language], while its
+         * dictionary entry is the small one: nothing about it says which a dictation opening with it in
+         * the middle of a sentence meant, so it keeps the capital its provider gave it (#476). German formal
+         * address, and „Guten Morgen“ — measured on the emulator as „Ich glaube, sie kommen“ and „Guten
+         * morgen“ before this list (2026-11-11). The bigram table cannot decide it: it is stored small.
+         * A language with a measured list beside its dictionary has that as well ([mixedCaseFor]).
+         */
+        internal fun capitalAlsoUsualIn(word: String, language: String): Boolean =
+            language.equals("de", ignoreCase = true) && word in GERMAN_CAPITAL_ALSO_USUAL
+
+        private val GERMAN_CAPITAL_ALSO_USUAL =
+            setOf("sie", "ihnen", "ihr", "ihre", "ihrem", "ihren", "ihrer", "ihres", "morgen")
 
         // Legacy ISO-639 codes that java.util.Locale still reports; map them to the modern code the
         // dictionary files use.
@@ -691,6 +722,14 @@ class LatinLanguageProvider(context: Context) : SpellingProvider, SuggestionProv
         /** Every dictionary spelling that folds to [key], most frequent first. */
         fun formsOf(key: String): List<String> = variants[key] ?: listOfNotNull(canonical[key])
 
+        /**
+         * Whether this dictionary writes any word with a capital at all, i.e. whether a word it stores small
+         * is small for a reason. The bundled English list stored everything small, `tuesday` included, until
+         * tools/glide-dict/recase.py gave it its capitals (#476); generate.py still writes a language without
+         * a Hunspell dictionary all in lowercase.
+         */
+        val knowsCase: Boolean by lazy { canonical.values.any { it.firstOrNull()?.isUpperCase() == true } }
+
         companion object {
             /** For a subtype whose language has no dictionary at all — see [dictLangFor]. */
             val EMPTY = LowerIndex("", emptyMap(), emptyMap(), emptySet())
@@ -698,6 +737,23 @@ class LatinLanguageProvider(context: Context) : SpellingProvider, SuggestionProv
     }
 
     private val lowerIndexByLang = guardedByLock { mutableMapOf<String, LowerIndex>() }
+
+    private val mixedCaseByLang = guardedByLock { mutableMapOf<String, Set<String>>() }
+
+    /**
+     * The words [lang]'s dictionary stores small although a corpus writes them with a capital mid-sentence at
+     * least half the time — `ben`, `terry`, `frank`, and `north` from North Carolina (#476). Too often small
+     * to be capitalised when typed, too often a name for a dictation to take a provider's capital off them.
+     * Measured by tools/glide-dict/recase.py --mixed into `ime/dict/<lang>_case_mixed.txt`, so far for the
+     * bundled English list only; empty for every other language.
+     */
+    private suspend fun mixedCaseFor(lang: String): Set<String> = mixedCaseByLang.withLock { cache ->
+        cache.getOrPut(lang) {
+            runCatching { appContext.assets.readText("ime/dict/${lang}_case_mixed.txt") }.getOrNull()
+                ?.lineSequence()?.map { it.trim() }?.filter { it.isNotEmpty() }?.toSet()
+                .orEmpty()
+        }
+    }
 
     // Lexicographically sorted word list per language, used by the beam decoder to prune partial paths that
     // are no longer a prefix of any real word (issue #242). Shares its strings with the LowerIndex, so this
@@ -707,14 +763,33 @@ class LatinLanguageProvider(context: Context) : SpellingProvider, SuggestionProv
     private suspend fun prefixIndexFor(subtype: Subtype): TouchBeamDecoder.PrefixIndex? {
         val lang = dictLangFor(subtype) ?: return null
         val index = lowerIndexFor(subtype)
+        val apostrophes = apostropheFormsFor(subtype)
         return prefixIndexByLang.withLock { cache ->
-            cache[lang] ?: run {
-                val words = index.freq.keys.toTypedArray().apply { sort() }
-                // Each word's frequency beside it, so completions can rank a range without a lookup per entry.
-                TouchBeamDecoder.PrefixIndex(words, IntArray(words.size) { index.freq.getValue(words[it]) })
-            }.also { cache[lang] = it }
+            cache.getOrPut(lang) { CorrectionReaders.prefixIndexOf(index.freq, apostrophes) }
         }
     }
+
+    private val apostropheFormsByLang = guardedByLock { mutableMapOf<String, ApostropheForms>() }
+
+    /**
+     * [subtype]'s words with an apostrophe, by what is typed for them. Read from the word list — and for
+     * French from the corpus, whose elisions the word list does not hold: the attested ones ([elisionsFor]),
+     * ranked by the word behind the apostrophe like the restoration in [suggest] ranks them.
+     */
+    private suspend fun apostropheFormsFor(subtype: Subtype): ApostropheForms {
+        val lang = dictLangFor(subtype) ?: return ApostropheForms.EMPTY
+        val index = lowerIndexFor(subtype)
+        val elisions = elisionsFor(subtype)
+        return apostropheFormsByLang.withLock { cache ->
+            cache.getOrPut(lang) {
+                ApostropheForms.build(index.freq, frenchElisionForms(elisions.keys, index.freq, index.canonical))
+            }
+        }
+    }
+
+    /** How to show the dictionary word or elision behind a fold key a correction reader found. */
+    private fun shownFor(key: String, index: LowerIndex, apostrophes: ApostropheForms): String =
+        index.canonical[key] ?: apostrophes.shown(key) ?: key
 
     private fun startDictionaryWatcher() {
         // When a dictionary finishes downloading, drop the resolved-language cache so the active subtype
@@ -735,6 +810,7 @@ class LatinLanguageProvider(context: Context) : SpellingProvider, SuggestionProv
                 lowerIndexByLang.withLock { it.clear() }
                 bigramsByLang.withLock { it.clear() }
                 trigramsByLang.withLock { it.clear() }
+                apostropheFormsByLang.withLock { it.clear() }
                 prefixIndexByLang.withLock { it.clear() }
             }
         }
@@ -808,6 +884,37 @@ class LatinLanguageProvider(context: Context) : SpellingProvider, SuggestionProv
         return false
     }
 
+    /**
+     * Which words a dictation may write small when it opens in the middle of a sentence (#476): those one
+     * of the user's keyboard languages writes small, and none only with a capital. The dictionaries store a
+     * word capitalised exactly when its lowercase spelling is wrong, so a German noun, a name or English `I`
+     * keep their capital; a word no dictionary knows keeps it too.
+     *
+     * Only dictionaries that write some words with a capital have a say ([LowerIndex.knowsCase]): the
+     * bundled English list used to store every word small, could not tell `again` from `tuesday`, and took
+     * the capital off every name (emulator, 2026-11-11) until it was re-cased. English `I` keeps its
+     * capital by the same rule that capitalises it when typed ([standaloneCapitalizationIn]), and a word as
+     * usual with a capital as without keeps the provider's ([capitalAlsoUsualIn], [mixedCaseFor]).
+     *
+     * Every configured keyboard language counts, not just the active one: a dictation is in whichever
+     * language the user spoke. Each index is loaded once and then shared with typing.
+     */
+    suspend fun writtenSmallMidSentence(): (String) -> Boolean {
+        val langs = LinkedHashSet<String>()
+        runCatching { subtypeManager.subtypes.forEach { s -> dictLangFor(s)?.let { langs.add(it) } } }
+        val indexes = langs.map { lowerIndexForLang(it) }.filter { it.freq.isNotEmpty() && it.knowsCase }
+        val mixed = langs.map { mixedCaseFor(it) }
+        return { word ->
+            val lower = word.lowercase()
+            val standalone = mixed.any { lower in it } ||
+                langs.any { standaloneCapitalizationIn(lower, it) != null || capitalAlsoUsualIn(lower, it) }
+            val spellings = indexes.mapNotNull { index ->
+                index.formsOf(index.fold(word)).firstOrNull { it.equals(word, ignoreCase = true) }
+            }
+            !standalone && spellings.isNotEmpty() && spellings.none { it.first().isUpperCase() }
+        }
+    }
+
     /** True if [word] is a known dictionary word in any accepted language, or in the user dictionary. */
     private suspend fun isKnownWord(word: String, subtype: Subtype): Boolean {
         for (lang in acceptedDictLangs(subtype)) {
@@ -836,6 +943,7 @@ class LatinLanguageProvider(context: Context) : SpellingProvider, SuggestionProv
         word: String,
         index: LowerIndex,
         prefixIndex: TouchBeamDecoder.PrefixIndex?,
+        apostrophes: ApostropheForms,
         maxCount: Int,
         allowDistance2: Boolean,
         contextScore: (cand: String) -> Double = { 0.0 },
@@ -848,7 +956,8 @@ class LatinLanguageProvider(context: Context) : SpellingProvider, SuggestionProv
         allowDistance2 = allowDistance2,
         sqDistance = KeyProximityInfo::normSqDistance,
         contextScore = contextScore,
-    ).map { index.canonical[it] ?: it }
+        apostrophes = apostrophes,
+    ).map { shownFor(it, index, apostrophes) }
 
     // --- Next-word prediction (issue #245) ----------------------------------------------------------
 
@@ -963,6 +1072,7 @@ class LatinLanguageProvider(context: Context) : SpellingProvider, SuggestionProv
         val points = TouchTrace.pointsFor(word) ?: return null
         val layout = KeyProximityInfo.snapshot() ?: return null
         val prefixIndex = prefixIndexFor(subtype) ?: return null
+        val apostrophes = apostropheFormsFor(subtype)
         val reading = CorrectionReaders.byTouch(
             points = points,
             typed = word,
@@ -973,9 +1083,10 @@ class LatinLanguageProvider(context: Context) : SpellingProvider, SuggestionProv
             layout = layout,
             maxCount = maxCount,
             contextScore = contextScore,
+            apostrophes = apostrophes,
         ) ?: return null
         return CorrectionReaders.TouchReading(
-            words = reading.words.map { index.canonical[it] ?: it },
+            words = reading.words.map { shownFor(it, index, apostrophes) },
             topCost = reading.topCost,
         )
     }
@@ -1250,8 +1361,8 @@ class LatinLanguageProvider(context: Context) : SpellingProvider, SuggestionProv
             ?.let { index.fold(it) }?.takeIf { it.isNotEmpty() }
         val bigrams = if (prevWord != null) bigramsFor(subtype) else NgramIndex.EMPTY
         val suggestions = correctionsFor(
-            trimmed, index, prefixIndexFor(subtype), maxSuggestionCount, allowDistance2 = true,
-            bigramContextScore(prevWord, bigrams),
+            trimmed, index, prefixIndexFor(subtype), apostropheFormsFor(subtype), maxSuggestionCount,
+            allowDistance2 = true, bigramContextScore(prevWord, bigrams),
         )
         return SpellingResult.typo(suggestions.toTypedArray())
     }
@@ -1321,13 +1432,8 @@ class LatinLanguageProvider(context: Context) : SpellingProvider, SuggestionProv
         // Nothing being composed: offer likely continuations of the previous word instead (issue #245).
         if (word.isEmpty()) return nextWordPredictions(subtype, content, maxCandidateCount)
 
-        val wantCapitalized = word.first().isUpperCase()
         fun cased(dictWord: String): String =
-            if (wantCapitalized && dictWord.firstOrNull()?.isLowerCase() == true) {
-                dictWord.replaceFirstChar { it.uppercaseChar() }
-            } else {
-                dictWord
-            }
+            casedLikeTyped(word, dictWord) { it.uppercase(subtype.primaryLocale) }
 
         // Dedup by lowercase key, preserving order: German umlaut/ß restoration first (so it leads the
         // strip), then the user's personal dictionary, then the main dictionary ranked by frequency.
@@ -1509,7 +1615,7 @@ class LatinLanguageProvider(context: Context) : SpellingProvider, SuggestionProv
             forms.forEach { (key, entry) ->
                 val (freq, canonical) = entry
                 // English "I" contractions are stored lowercase in the dictionary; show them capitalised.
-                val display = if (canonical.startsWith("i'")) "I" + canonical.substring(1) else cased(canonical)
+                val display = cased(if (canonical.startsWith("i'")) "I" + canonical.substring(1) else canonical)
                 out.putIfAbsent(
                     display.lowercase(),
                     WordSuggestionCandidate(
@@ -1820,6 +1926,8 @@ class LatinLanguageProvider(context: Context) : SpellingProvider, SuggestionProv
             // `growl`, and `hello` — one letter away — never reached the strip. It gets one slot of its own
             // but never the first, so what Space may take is decided exactly as before; distance 2 still
             // runs only where the beam had nothing, because beside a beam it costs much and finds nothing.
+            // Words with an apostrophe are typed without it, and both readers look for them that way.
+            val apostrophes = apostropheFormsFor(subtype)
             val stringReading = CorrectionReaders.byString(
                 folded = index.fold(word),
                 freq = index.freq,
@@ -1828,11 +1936,12 @@ class LatinLanguageProvider(context: Context) : SpellingProvider, SuggestionProv
                 sqDistance = KeyProximityInfo::normSqDistance,
                 contextScore = ctx,
                 allowDistance2 = touchCorrections == null,
+                apostrophes = apostrophes,
             )
             val distance1Empty = stringReading.distance1Empty
             val corrections = CorrectionReaders.merge(
                 touch = touchCorrections?.words.orEmpty(),
-                text = stringReading.words.map { index.canonical[it] ?: it },
+                text = stringReading.words.map { shownFor(it, index, apostrophes) },
                 maxCount = CORRECTION_MAX,
             )
             // And the longer words a half-typed word with a slip in it was probably on its way to (issue
@@ -1939,8 +2048,9 @@ class LatinLanguageProvider(context: Context) : SpellingProvider, SuggestionProv
         val beam = TouchBeamDecoder.decode(points, word, prefixIndex, layout, CorrectionReaders.BEAM_CANDIDATES)
         var best: TouchBeamDecoder.Candidate? = null
         var bestScore = Double.NEGATIVE_INFINITY
+        val apostrophes = apostropheFormsFor(subtype)
         for (candidate in beam) {
-            val freq = index.freq[candidate.word] ?: continue
+            val freq = index.freq[candidate.word] ?: apostrophes.of(candidate.word).firstOrNull()?.freq ?: continue
             val score = TouchScoring.score(freq, candidate.cost, 0.0)
             if (score > bestScore) {
                 bestScore = score

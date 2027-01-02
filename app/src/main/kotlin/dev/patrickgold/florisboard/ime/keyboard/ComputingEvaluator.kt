@@ -30,6 +30,7 @@ import androidx.compose.material.icons.automirrored.filled.KeyboardReturn
 import androidx.compose.material.icons.automirrored.filled.Redo
 import androidx.compose.material.icons.automirrored.filled.Send
 import androidx.compose.material.icons.automirrored.filled.Undo
+import androidx.compose.material.icons.automirrored.filled.WrapText
 import androidx.compose.material.icons.automirrored.outlined.Assignment
 import androidx.compose.material.icons.automirrored.outlined.Backspace
 import androidx.compose.material.icons.filled.Close
@@ -110,6 +111,9 @@ interface ComputingEvaluator {
     fun context(): Context?
 
     fun displayLanguageNamesIn(): DisplayLanguageNamesIn
+
+    /** Whether Enter is a key press, which turns its long-press entry into the line break (see KeyboardManager). */
+    fun enterSendsKeyPress(): Boolean = false
 
     fun evaluateEnabled(data: KeyData): Boolean
 
@@ -321,6 +325,16 @@ fun ComputingEvaluator.computeImageVector(data: KeyData): ImageVector? {
                     ImeOptions.Action.SEND -> Icons.AutoMirrored.Filled.Send
                     ImeOptions.Action.UNSPECIFIED -> Icons.AutoMirrored.Filled.KeyboardReturn
                 }
+            }
+        }
+        // The return arrow, whatever the field's own action: this variant never sends, searches or moves on —
+        // it presses Enter, which is what the arrow means on a keyboard. While Enter itself is the key press,
+        // the entry types the line break instead, and shows the wrapping line.
+        KeyCode.ENTER_KEY_PRESS -> {
+            if (evaluator.enterSendsKeyPress()) {
+                Icons.AutoMirrored.Filled.WrapText
+            } else {
+                Icons.AutoMirrored.Filled.KeyboardReturn
             }
         }
         KeyCode.FORWARD_DELETE -> {

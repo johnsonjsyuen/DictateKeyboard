@@ -1266,7 +1266,16 @@ class KeyboardManager(context: Context) : InputKeyEventReceiver {
         if (editorInstance.tryPerformEnterCommitRaw()) {
             return
         }
+        // "Enter as a key press" (a second terminal user, e-mail 2026-12-15): where Enter would type a line
+        // break, it presses the key instead, as the long-press ↵ does. A field's own action (send, search, go)
+        // is untouched, and Shift held still types the line break. No snippet expands, for the reason the
+        // long-press variant gives: this Enter runs the line, and would run an expansion unread.
+        val asKeyPress = prefs.keyboard.enterSendsKeyPress.get() && !isShiftPressed
         if (info.imeOptions.flagNoEnterAction || info.inputAttributes.flagTextMultiLine && isShiftPressed) {
+            if (asKeyPress) {
+                editorInstance.performEnterKeyPress()
+                return
+            }
             if (expandSnippet("\n")) return
             editorInstance.performEnter()
         } else {
@@ -1282,11 +1291,39 @@ class KeyboardManager(context: Context) : InputKeyEventReceiver {
                     editorInstance.performEnterAction(action)
                 }
                 else -> {
+                    if (asKeyPress) {
+                        editorInstance.performEnterKeyPress()
+                        return
+                    }
                     if (expandSnippet("\n")) return
                     editorInstance.performEnter()
                 }
             }
         }
+    }
+
+    /**
+     * The long-press entry of Enter while "Enter as a key press" is on: the line break that a plain Enter no
+     * longer types. The entry always offers the other Enter, so a multi-line prompt in a terminal stays
+     * possible with the switch on, as a submitting one is with it off.
+     */
+    private fun handleEnterLineBreak() {
+        if (pendingSnippetTrigger() == null) offerFinishedWordForLearning()
+        TouchTrace.reset() // word boundary (issue #242)
+        if (editorInstance.tryPerformEnterCommitRaw()) return
+        if (expandSnippet("\n")) return
+        editorInstance.performEnter()
+    }
+
+    /**
+     * Handles a [KeyCode.ENTER_KEY_PRESS] event: Enter as a key press, never as a typed line break or the
+     * field's IME action (see [EditorInstance.performEnterKeyPress]). The word before it is offered for
+     * learning as [handleEnter] does; no snippet expands, since this Enter is meant to run the line.
+     */
+    private fun handleEnterKeyPress() {
+        if (pendingSnippetTrigger() == null) offerFinishedWordForLearning()
+        TouchTrace.reset() // word boundary (issue #242)
+        editorInstance.performEnterKeyPress()
     }
 
     /**
@@ -1694,7 +1731,8 @@ class KeyboardManager(context: Context) : InputKeyEventReceiver {
         }
         when (data.code) {
             KeyCode.SPACE -> if (!translating || !autoCorrectTranslateWord()) setFieldText(field, current.insert(" "))
-            KeyCode.ENTER -> {
+            // The key-press variant is for the app's field; in one of ours it is simply Enter.
+            KeyCode.ENTER, KeyCode.ENTER_KEY_PRESS -> {
                 when {
                     field == InternalField.TRANSLATE && translateKeepsLineBreaks() -> {
                         setFieldText(field, current.insert("\n"))
@@ -2074,6 +2112,11 @@ class KeyboardManager(context: Context) : InputKeyEventReceiver {
             KeyCode.DELETE -> handleBackwardDelete(OperationUnit.CHARACTERS)
             KeyCode.DELETE_WORD -> handleBackwardDelete(OperationUnit.WORDS)
             KeyCode.ENTER -> handleEnter()
+            KeyCode.ENTER_KEY_PRESS -> if (prefs.keyboard.enterSendsKeyPress.get()) {
+                handleEnterLineBreak()
+            } else {
+                handleEnterKeyPress()
+            }
             KeyCode.FORWARD_DELETE -> handleForwardDelete(OperationUnit.CHARACTERS)
             KeyCode.FORWARD_DELETE_WORD -> handleForwardDelete(OperationUnit.WORDS)
             KeyCode.IME_SHOW_UI -> FlorisImeService.showUi()
@@ -2434,6 +2477,8 @@ class KeyboardManager(context: Context) : InputKeyEventReceiver {
         override fun displayLanguageNamesIn(): DisplayLanguageNamesIn {
             return prefs.localization.displayLanguageNamesIn.get()
         }
+
+        override fun enterSendsKeyPress(): Boolean = prefs.keyboard.enterSendsKeyPress.get()
 
         override fun evaluateEnabled(data: KeyData): Boolean {
             return when (data.code) {

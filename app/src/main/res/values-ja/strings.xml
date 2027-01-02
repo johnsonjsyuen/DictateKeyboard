@@ -138,6 +138,8 @@
     <string name="settings__search__keywords__text_expansion" comment="NOT SHOWN ANYWHERE — extra search terms that lead to the typing-shortcut setting, which lets a short trigger expand into a saved block of text. Translate as the words people in your language would actually type when looking for that feature, separated by spaces. Do not translate word for word; add or drop terms as makes sense.">定型文 テキスト展開 短縮 スニペット マクロ 単語登録 snippet text expansion</string>
     <string name="settings__search__keywords__selection_metrics" comment="NOT SHOWN ANYWHERE — extra search terms that lead to the setting which shows how many words and characters are selected. Translate as the words people in your language would actually type when looking for it, separated by spaces. Do not translate word for word.">文字数 単語数 カウント 統計</string>
     <string name="settings__search__keywords__trim_on_copy" comment="NOT SHOWN ANYWHERE — extra search terms that lead to the setting which removes spaces and line breaks at the ends of copied text. Translate as the words people in your language would actually type when looking for it, separated by spaces. Do not translate word for word.">トリミング 空白 削除 コピー 切り取り</string>
+    <string name="settings__search__keywords__seam_case" comment="NOT SHOWN ANYWHERE — extra search terms that lead to the setting which writes a dictation's first letter small inside a sentence and as a capital after its end. Translate as the words people in your language would actually type when looking for it, separated by spaces. Do not translate word for word.">大文字 小文字 頭文字 先頭の文字</string>
+    <string name="settings__search__keywords__final_full_stop" comment="NOT SHOWN ANYWHERE — extra search terms that lead to the setting which leaves the full stop off a dictation of one sentence. Translate as the words people in your language would actually type when looking for it, separated by spaces. Do not translate word for word.">句点 句読点 ピリオド まる 文末 句点なし</string>
     <string name="settings__search__keywords__clear_cache">キャッシュ ストレージ 空き容量 一時ファイル 削除 クリア 掃除</string>
     <string name="settings__search__keywords__momentary_layer">長押し スライド 記号 レイヤー 一時 句読点 123 iphone</string>
     <string name="settings__search__keywords__emoji_row">絵文字 行 バー 最近 使った キーボード 上 クイック</string>
@@ -465,6 +467,9 @@
     <string name="pref__keyboard__long_press_delay__label" comment="Preference title">キー長押しの遅延時間</string>
     <string name="pref__keyboard__space_bar_switches_to_characters__label" comment="Preference title">スペースバーで文字に戻る</string>
     <string name="pref__keyboard__space_bar_switches_to_characters__summary" comment="Preference summary">記号／数字レイアウトで、スペースバーを押すと文字キーボードに戻ります。</string>
+    <string name="pref__keyboard__enter_sends_key_press__label">Enter をキー入力として送信</string>
+    <string name="pref__keyboard__enter_sends_key_press__summary">ターミナル向け：Enter で行を実行します。長押しで改行します。</string>
+    <string name="settings__search__keywords__enter_key_press">ターミナル Termius Termux SSH コマンドライン コンソール Enter キー Return 実行 送信</string>
     <string name="pref__keyboard__incognito_indicator__label" comment="Preference title">シークレットインジケーター</string>
     <!-- Smartbar strings -->
     <string name="settings__smartbar__title" comment="Title of Smartbar screen">スマートバー</string>
@@ -1410,6 +1415,10 @@
     <string name="dictate__paragraph_split_title">段落に分割</string>
     <string name="dictate__paragraph_split_off">オフ</string>
     <string name="dictate__paragraph_split_value">{n}語以降</string>
+    <string name="dictate__drop_final_full_stop_title">文末の句点を省く</string>
+    <string name="dictate__seam_case_title">最初の文字を文に合わせる</string>
+    <string name="dictate__seam_case_summary">文の途中では小文字、文の終わりの後は大文字</string>
+    <string name="dictate__drop_final_full_stop_summary">音声入力が1文だけのときに限ります。複数の文では句読点をすべて残します</string>
     <string name="dictate__realtime_title">リアルタイム文字起こし</string>
     <string name="dictate__realtime_summary">対応するプロバイダーで、停止後ではなく話しながら文字起こしします。</string>
     <string name="dictate__realtime_mode_off">オフ</string>
