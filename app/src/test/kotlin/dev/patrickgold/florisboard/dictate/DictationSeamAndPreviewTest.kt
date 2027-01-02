@@ -1083,6 +1083,142 @@ class DictationSeamAndPreviewTest {
         assertEquals(listOf(2L), committedDb.map { it.id })
         assertTrue("/history/1.wav" in deletedFiles)
         assertEquals(listOf(2L), exportedIds)
+
+        // Case 3: maxEntries = 1 with an existing NEWER timestamp -> fresh entry itself is evicted by prune;
+        // commit-time rejection MUST NOT reinsert the rejected fresh entry from the restoration snapshot!
+        val newerExisting = existingEntry.copy(id = 10L, createdAt = 999L, audioPath = "/history/10.wav")
+        committedDb.clear()
+        committedDb.add(newerExisting)
+        deletedFiles.clear()
+        exportedIds.clear()
+        sensitivityLatched.set(false)
+        val selfEvictedRejected = dev.patrickgold.florisboard.dictate.data.history.DictateHistoryStore.executeAtomicFreshRecord(
+            isStillAllowed = { !sensitivityLatched.get() },
+            stageAudio = { null },
+            runInTransaction = { block ->
+                val result = block()
+                sensitivityLatched.set(true)
+                result
+            },
+            insertRow = {
+                committedDb.add(newerExisting.copy(id = 11L, text = "older-clock secret", createdAt = 200L, audioPath = null))
+                11L
+            },
+            publishAudio = { _, _ -> null },
+            linkAudio = { _, _ -> },
+            loadAll = { committedDb.sortedByDescending { it.createdAt } },
+            maxEntries = 1,
+            ageCutoff = 0L,
+            budgetBytes = 10_000L,
+            deleteRow = { rowId -> committedDb.removeAll { it.id == rowId } },
+            clearAudioRow = { },
+            getEntry = { rowId -> committedDb.firstOrNull { it.id == rowId } },
+            compensatePostCommitRollback = { committedId, evicted, _ ->
+                committedDb.removeAll { it.id == committedId }
+                for (entry in evicted) {
+                    if (committedDb.none { it.id == entry.id }) committedDb.add(entry)
+                }
+            },
+            fileExistsNonEmpty = { false },
+            deleteFile = { path -> deletedFiles.add(path) },
+            enqueueExport = { id -> exportedIds.add(id) },
+        )
+        assertNull(selfEvictedRejected)
+        assertEquals(listOf(10L), committedDb.map { it.id })
+        assertTrue(exportedIds.isEmpty())
+
+        // Case 4: failed compensation leaves PendingRollback queued so readers hide committedId and retry succeeds.
+        committedDb.clear()
+        committedDb.add(existingEntry)
+        val pendingRollbacks = mutableMapOf<Long, dev.patrickgold.florisboard.dictate.data.history.DictateHistoryStore.PendingRollback>()
+        var failCompensationOnce = true
+        sensitivityLatched.set(false)
+        val failedComp = dev.patrickgold.florisboard.dictate.data.history.DictateHistoryStore.executeAtomicFreshRecord(
+            isStillAllowed = { !sensitivityLatched.get() },
+            pendingRollbacks = pendingRollbacks,
+            stageAudio = { null },
+            runInTransaction = { block ->
+                val result = block()
+                sensitivityLatched.set(true)
+                result
+            },
+            insertRow = {
+                committedDb.add(existingEntry.copy(id = 30L, text = "secret", createdAt = 500L, audioPath = null))
+                30L
+            },
+            publishAudio = { _, _ -> null },
+            linkAudio = { _, _ -> },
+            loadAll = { committedDb.sortedByDescending { it.createdAt } },
+            maxEntries = 1,
+            ageCutoff = 0L,
+            budgetBytes = 10_000L,
+            deleteRow = { rowId -> committedDb.removeAll { it.id == rowId } },
+            clearAudioRow = { },
+            getEntry = { rowId -> committedDb.firstOrNull { it.id == rowId } },
+            compensatePostCommitRollback = { committedId, evicted, _ ->
+                if (failCompensationOnce) {
+                    failCompensationOnce = false
+                    throw IllegalStateException("transient db error")
+                }
+                committedDb.removeAll { it.id == committedId }
+                for (entry in evicted) {
+                    if (committedDb.none { it.id == entry.id }) committedDb.add(entry)
+                }
+            },
+            fileExistsNonEmpty = { false },
+            deleteFile = { },
+            enqueueExport = { id -> exportedIds.add(id) },
+        )
+        assertNull(failedComp)
+        assertTrue(30L in pendingRollbacks)
+        // Snapshot reader filters out uncompensated sensitive row 30L immediately.
+        assertTrue(
+            dev.patrickgold.florisboard.dictate.data.history.DictateHistoryStore
+                .filterPendingRollbacks(committedDb, pendingRollbacks.keys)
+                .none { it.id == 30L },
+        )
+        // Retry via drainPendingRollbacks deletes 30L, restores existingEntry, and clears queue.
+        dev.patrickgold.florisboard.dictate.data.history.DictateHistoryStore.drainPendingRollbacks(pendingRollbacks) { p ->
+            committedDb.removeAll { it.id == p.committedId }
+            for (entry in p.evictedEntries) {
+                if (committedDb.none { it.id == entry.id }) committedDb.add(entry)
+            }
+        }
+        assertTrue(pendingRollbacks.isEmpty())
+        assertEquals(listOf(existingEntry), committedDb)
+
+        // Case 5: sensitivity latching during post-commit filesystem cleanup suppresses export.
+        committedDb.clear()
+        committedDb.add(existingEntry)
+        exportedIds.clear()
+        sensitivityLatched.set(false)
+        val latchedDuringCleanup = dev.patrickgold.florisboard.dictate.data.history.DictateHistoryStore.executeAtomicFreshRecord(
+            isStillAllowed = { !sensitivityLatched.get() },
+            stageAudio = { null },
+            runInTransaction = { block -> block() },
+            insertRow = {
+                committedDb.add(existingEntry.copy(id = 40L, text = "ordinary", createdAt = 500L, audioPath = null))
+                40L
+            },
+            publishAudio = { _, _ -> null },
+            linkAudio = { _, _ -> },
+            loadAll = { committedDb.sortedByDescending { it.createdAt } },
+            maxEntries = 1,
+            ageCutoff = 0L,
+            budgetBytes = 10_000L,
+            deleteRow = { rowId -> committedDb.removeAll { it.id == rowId } },
+            clearAudioRow = { },
+            getEntry = { rowId -> committedDb.firstOrNull { it.id == rowId } },
+            compensatePostCommitRollback = { _, _, _ -> },
+            fileExistsNonEmpty = { false },
+            deleteFile = {
+                // Latch sensitivity while deleting evicted WAVs after commit.
+                sensitivityLatched.set(true)
+            },
+            enqueueExport = { id -> exportedIds.add(id) },
+        )
+        assertNotNull(latchedDuringCleanup)
+        assertTrue(exportedIds.isEmpty())
     }
 
     @Test

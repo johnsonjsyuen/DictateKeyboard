@@ -31,6 +31,9 @@ import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.Serializable
 import java.io.File
@@ -213,6 +216,55 @@ object DictateHistoryStore {
      */
     private val uniqueAudioSeq = java.util.concurrent.atomic.AtomicLong(0L)
 
+    /**
+     * Coordinates fresh history publication (commit + post-commit sensitivity validation/compensation)
+     * with snapshot readers ([exportAll]) so a backup export can never observe a rejected sensitive row
+     * in the window between commit and compensating rollback.
+     */
+    private val publishMutex = Mutex()
+
+    internal data class PendingRollback(
+        val committedId: Long,
+        val evictedEntries: List<DictateHistoryEntry>,
+        val clearedAudioEntries: List<DictateHistoryEntry>,
+    )
+
+    private val pendingRollbacks = java.util.concurrent.ConcurrentHashMap<Long, PendingRollback>()
+
+    internal fun filterPendingRollbacks(
+        entries: List<DictateHistoryEntry>,
+        blockedIds: Set<Long> = pendingRollbacks.keys,
+    ): List<DictateHistoryEntry> =
+        if (blockedIds.isEmpty()) entries else entries.filter { it.id !in blockedIds }
+
+    internal suspend fun drainPendingRollbacks(
+        rollbacks: MutableMap<Long, PendingRollback> = pendingRollbacks,
+        compensate: suspend (PendingRollback) -> Unit,
+    ) {
+        for (pending in rollbacks.values.toList()) {
+            val ok = runCatching { compensate(pending) }.isSuccess
+            if (ok) rollbacks.remove(pending.committedId, pending)
+        }
+    }
+
+    private suspend fun drainPendingRollbacks(context: Context) {
+        if (pendingRollbacks.isEmpty()) return
+        val database = db(context)
+        val dao = database.dao()
+        drainPendingRollbacks { pending ->
+            database.withTransaction {
+                dao.delete(pending.committedId)
+                if (pending.evictedEntries.isNotEmpty()) {
+                    dao.restoreEntries(pending.evictedEntries)
+                }
+                for (entry in pending.clearedAudioEntries) {
+                    val path = entry.audioPath ?: continue
+                    dao.setAudio(entry.id, path, entry.audioBytes)
+                }
+            }
+        }
+    }
+
     private fun audioFileName(id: Long, audio: File): String {
         val container = AudioContainer.of(audio)
         val extension = container.extension.ifEmpty { audio.extension.lowercase().ifEmpty { "bin" } }
@@ -238,7 +290,8 @@ object DictateHistoryStore {
     }
 
     /** Reactive stream of all entries, newest first — for the settings screen and the in-keyboard panel. */
-    fun flow(context: Context): Flow<List<DictateHistoryEntry>> = db(context).dao().getAllAsFlow()
+    fun flow(context: Context): Flow<List<DictateHistoryEntry>> =
+        db(context).dao().getAllAsFlow().map { entries -> filterPendingRollbacks(entries) }
 
     suspend fun getById(context: Context, id: Long): DictateHistoryEntry? = db(context).dao().getById(id)
 
@@ -585,8 +638,22 @@ object DictateHistoryStore {
         val ageCutoff = if (maxAgeMs > 0L) nowMs - maxAgeMs else Long.MIN_VALUE
         val database = db(context)
         val dao = database.dao()
+        val compensate: suspend (PendingRollback) -> Unit = { pending ->
+            database.withTransaction {
+                dao.delete(pending.committedId)
+                if (pending.evictedEntries.isNotEmpty()) {
+                    dao.restoreEntries(pending.evictedEntries)
+                }
+                for (entry in pending.clearedAudioEntries) {
+                    val path = entry.audioPath ?: continue
+                    dao.setAudio(entry.id, path, entry.audioBytes)
+                }
+            }
+        }
         return executeAtomicFreshRecord(
             isStillAllowed = isStillAllowed,
+            publishLock = publishMutex,
+            pendingRollbacks = pendingRollbacks,
             stageAudio = if (shouldCopyAudio) {
                 {
                     val ext = audioFile!!.extension.takeIf { it.isNotEmpty() && it.length <= 8 } ?: "wav"
@@ -633,16 +700,7 @@ object DictateHistoryStore {
             clearAudioRow = { rowId -> dao.clearAudio(rowId) },
             getEntry = { rowId -> dao.getById(rowId) },
             compensatePostCommitRollback = { committedId, evictedEntries, clearedAudioEntries ->
-                database.withTransaction {
-                    dao.delete(committedId)
-                    if (evictedEntries.isNotEmpty()) {
-                        dao.restoreEntries(evictedEntries)
-                    }
-                    for (entry in clearedAudioEntries) {
-                        val path = entry.audioPath ?: continue
-                        dao.setAudio(entry.id, path, entry.audioBytes)
-                    }
-                }
+                compensate(PendingRollback(committedId, evictedEntries, clearedAudioEntries))
             },
             fileExistsNonEmpty = { path ->
                 val file = File(path)
@@ -655,6 +713,8 @@ object DictateHistoryStore {
 
     internal suspend fun executeAtomicFreshRecord(
         isStillAllowed: () -> Boolean,
+        publishLock: Mutex = Mutex(),
+        pendingRollbacks: MutableMap<Long, PendingRollback> = java.util.concurrent.ConcurrentHashMap(),
         stageAudio: () -> File?,
         runInTransaction: suspend (suspend () -> RecordResult) -> RecordResult,
         insertRow: suspend () -> Long,
@@ -686,76 +746,99 @@ object DictateHistoryStore {
         val filesToDeleteAfterCommit = mutableListOf<String>()
         var evictedEntriesSnapshot: List<DictateHistoryEntry> = emptyList()
         var clearedAudioEntriesSnapshot: List<DictateHistoryEntry> = emptyList()
-        val committed = try {
-            runInTransaction {
-                if (!isStillAllowed()) throw PrivacyAbortedException()
-                val id = insertRow()
-                if (stagedCacheFile != null) {
+        val committed = publishLock.withLock {
+            // Drain any previously failed compensating rollbacks before mutating history.
+            drainPendingRollbacks(pendingRollbacks) { pending ->
+                compensatePostCommitRollback(pending.committedId, pending.evictedEntries, pending.clearedAudioEntries)
+            }
+            val txResult = try {
+                runInTransaction {
                     if (!isStillAllowed()) throw PrivacyAbortedException()
-                    val dest = publishAudio(id, stagedCacheFile)
-                    if (dest != null) {
-                        publishedAudioPath = dest.absolutePath
-                        linkAudio(id, dest)
+                    val id = insertRow()
+                    if (stagedCacheFile != null) {
+                        if (!isStillAllowed()) throw PrivacyAbortedException()
+                        val dest = publishAudio(id, stagedCacheFile)
+                        if (dest != null) {
+                            publishedAudioPath = dest.absolutePath
+                            linkAudio(id, dest)
+                        }
                     }
-                }
-                if (!isStillAllowed()) throw PrivacyAbortedException()
-                val all = loadAll()
-                if (!isStillAllowed()) throw PrivacyAbortedException()
-                val plan = computePrunePlan(all, maxEntries, ageCutoff, budgetBytes)
-                val stagedEvicted = mutableListOf<String>()
-                for (entry in plan.entriesToDelete) {
                     if (!isStillAllowed()) throw PrivacyAbortedException()
-                    deleteRow(entry.id)
-                    entry.audioPath?.let { stagedEvicted.add(it) }
-                }
-                for (entry in plan.audioToClear) {
+                    val all = loadAll()
                     if (!isStillAllowed()) throw PrivacyAbortedException()
-                    clearAudioRow(entry.id)
-                    entry.audioPath?.let { stagedEvicted.add(it) }
+                    val plan = computePrunePlan(all, maxEntries, ageCutoff, budgetBytes)
+                    val stagedEvicted = mutableListOf<String>()
+                    for (entry in plan.entriesToDelete) {
+                        if (!isStillAllowed()) throw PrivacyAbortedException()
+                        deleteRow(entry.id)
+                        entry.audioPath?.let { stagedEvicted.add(it) }
+                    }
+                    for (entry in plan.audioToClear) {
+                        if (!isStillAllowed()) throw PrivacyAbortedException()
+                        clearAudioRow(entry.id)
+                        entry.audioPath?.let { stagedEvicted.add(it) }
+                    }
+                    if (!isStillAllowed()) throw PrivacyAbortedException()
+                    val audioKept = getEntry(id)?.audioPath?.let(fileExistsNonEmpty) == true
+                    // Final privacy check immediately before transaction commit — zero I/O or Room
+                    // mutations happen after this check, so rejected entries never commit or evict.
+                    if (!isStillAllowed()) throw PrivacyAbortedException()
+                    // Exclude the newly inserted row [id] itself from restoration snapshots so a
+                    // clock-skew eviction of [id] can never cause compensation to reinsert it.
+                    evictedEntriesSnapshot = plan.entriesToDelete.filter { it.id != id }
+                    clearedAudioEntriesSnapshot = plan.audioToClear.filter { it.id != id }
+                    filesToDeleteAfterCommit.addAll(stagedEvicted)
+                    RecordResult(id = id, audioKept = audioKept)
                 }
-                if (!isStillAllowed()) throw PrivacyAbortedException()
-                val audioKept = getEntry(id)?.audioPath?.let(fileExistsNonEmpty) == true
-                // Final privacy check immediately before transaction commit — zero I/O or Room
-                // mutations happen after this check, so rejected entries never commit or evict.
-                if (!isStillAllowed()) throw PrivacyAbortedException()
-                evictedEntriesSnapshot = plan.entriesToDelete.toList()
-                clearedAudioEntriesSnapshot = plan.audioToClear.toList()
-                filesToDeleteAfterCommit.addAll(stagedEvicted)
-                RecordResult(id = id, audioKept = audioKept)
+            } catch (_: PrivacyAbortedException) {
+                filesToDeleteAfterCommit.clear()
+                stagedCacheFile?.let { runCatching { deleteFile(it.absolutePath) } }
+                publishedAudioPath?.let { runCatching { deleteFile(it) } }
+                return@withLock null
+            } catch (t: Throwable) {
+                filesToDeleteAfterCommit.clear()
+                stagedCacheFile?.let { runCatching { deleteFile(it.absolutePath) } }
+                publishedAudioPath?.let { runCatching { deleteFile(it) } }
+                throw t
             }
-        } catch (_: PrivacyAbortedException) {
-            filesToDeleteAfterCommit.clear()
-            stagedCacheFile?.let { runCatching { deleteFile(it.absolutePath) } }
-            publishedAudioPath?.let { runCatching { deleteFile(it) } }
-            return null
-        } catch (t: Throwable) {
-            filesToDeleteAfterCommit.clear()
-            stagedCacheFile?.let { runCatching { deleteFile(it.absolutePath) } }
-            publishedAudioPath?.let { runCatching { deleteFile(it) } }
-            throw t
-        }
-        // If sensitivity latched while Room was committing the transaction, compensate BEFORE
-        // deleting any evicted WAV files: delete the sensitive row and its unique audio file,
-        // and restore every evicted legitimate row & audio link.
-        if (!isStillAllowed()) {
-            runCatching {
-                compensatePostCommitRollback(
-                    committed.id,
-                    evictedEntriesSnapshot,
-                    clearedAudioEntriesSnapshot,
+            // Hold [publishLock] through post-commit validation and any compensating rollback so
+            // concurrent snapshot readers (e.g. BackupScreen) can never observe a rejected row.
+            if (!isStillAllowed()) {
+                val pending = PendingRollback(
+                    committedId = txResult.id,
+                    evictedEntries = evictedEntriesSnapshot,
+                    clearedAudioEntries = clearedAudioEntriesSnapshot,
                 )
+                // Record before attempting compensation so readers exclude committedId immediately
+                // even if compensation throws and must be retried on the next DB access.
+                pendingRollbacks[txResult.id] = pending
+                val compensated = runCatching {
+                    compensatePostCommitRollback(
+                        pending.committedId,
+                        pending.evictedEntries,
+                        pending.clearedAudioEntries,
+                    )
+                }.isSuccess
+                if (compensated) {
+                    pendingRollbacks.remove(txResult.id, pending)
+                }
+                stagedCacheFile?.let { runCatching { deleteFile(it.absolutePath) } }
+                publishedAudioPath?.let { runCatching { deleteFile(it) } }
+                return@withLock null
             }
-            stagedCacheFile?.let { runCatching { deleteFile(it.absolutePath) } }
-            publishedAudioPath?.let { runCatching { deleteFile(it) } }
-            return null
-        }
+            txResult
+        } ?: return null
         stagedCacheFile?.let {
             if (it.absolutePath != publishedAudioPath) runCatching { deleteFile(it.absolutePath) }
         }
         for (path in filesToDeleteAfterCommit) {
             runCatching { deleteFile(path) }
         }
-        enqueueExport(committed.id)
+        // Re-check sensitivity immediately before enqueuing export so a latch during filesystem
+        // cleanup never hands the entry to the external exporter.
+        if (isStillAllowed()) {
+            enqueueExport(committed.id)
+        }
         return committed
     }
 
@@ -944,8 +1027,11 @@ object DictateHistoryStore {
         runCatching { audioDir(context).deleteRecursively() }
     }
 
-    /** All entries (newest first) — for a backup export. */
-    suspend fun exportAll(context: Context): List<DictateHistoryEntry> = db(context).dao().getAllNewestFirst()
+    /** All entries (newest first) — for a backup export; serialized with fresh publication/compensation. */
+    suspend fun exportAll(context: Context): List<DictateHistoryEntry> = publishMutex.withLock {
+        drainPendingRollbacks(context)
+        filterPendingRollbacks(db(context).dao().getAllNewestFirst())
+    }
 
     /**
      * Restores backed-up [entries] (backup/restore). Each is re-inserted with a fresh id; when
