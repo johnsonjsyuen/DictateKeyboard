@@ -112,8 +112,9 @@ object BackupRedaction {
     /**
      * Parses the effective imported clipboard history size limit from [document], recognizing both
      * the current key ([CLIPBOARD_HISTORY_SIZE_LIMIT_KEY]) and legacy migrated key
-     * ([LEGACY_CLIPBOARD_HISTORY_SIZE_LIMIT_KEY]). Matches JetPref's sequential import semantics:
-     * the last applicable entry wins, and a malformed integer/type resolves to [defaultLimit].
+     * ([LEGACY_CLIPBOARD_HISTORY_SIZE_LIMIT_KEY]). Matches JetPref 0.3.0's exact integer parsing
+     * (`toIntOrNull(10)` without trimming) and sequential import semantics: the last applicable
+     * entry wins, and a malformed or whitespace-padded integer resolves to [defaultLimit].
      * Returns null when neither key appears in [document].
      */
     fun clipboardHistorySizeLimitFrom(document: String, defaultLimit: Int = 20): Int? {
@@ -121,17 +122,17 @@ object BackupRedaction {
         for (line in document.lineSequence()) {
             val (type, key, value) = split(line) ?: continue
             if (key in CLIPBOARD_HISTORY_SIZE_LIMIT_KEYS) {
-                effective = if (type == "i") value.trim().toIntOrNull() ?: defaultLimit else defaultLimit
+                effective = if (type == "i") value.toIntOrNull(10) ?: defaultLimit else defaultLimit
             }
         }
         return effective
     }
 
     /**
-     * Normalizes legacy (`clipboard__max_history_size`) and malformed clipboard history size limit
-     * entries in [document] and raises every applicable entry to at least [minLimit] BEFORE JetPref
-     * persists imported preferences to disk, so process death or preferences-only restore can never
-     * leave a smaller limit persisted on disk that would prune existing rows.
+     * Normalizes legacy (`clipboard__max_history_size`), malformed, and whitespace-padded clipboard
+     * history size limit entries in [document] and emits the canonical integer line raised to at
+     * least [minLimit] BEFORE JetPref persists imported preferences to disk, so process death or
+     * preferences-only restore can never leave a smaller limit persisted on disk.
      */
     fun clampClipboardHistorySizeLimit(
         document: String,
@@ -144,14 +145,11 @@ object BackupRedaction {
         val rewritten = rewrite(document) { line, type, key, value ->
             if (key in CLIPBOARD_HISTORY_SIZE_LIMIT_KEYS) {
                 found = true
-                val parsed = if (type == "i") value.trim().toIntOrNull() else null
+                // Match JetPref 0.3.0 IntegerDeserializer: toIntOrNull(10) without trimming.
+                val parsed = if (type == "i") value.toIntOrNull(10) else null
                 val effective = parsed ?: defaultLimit
                 val safe = maxOf(effective, minLimit)
-                if (key != CLIPBOARD_HISTORY_SIZE_LIMIT_KEY || type != "i" || parsed == null || safe != effective) {
-                    "i$DELIMITER$CLIPBOARD_HISTORY_SIZE_LIMIT_KEY$DELIMITER$safe"
-                } else {
-                    line
-                }
+                "i$DELIMITER$CLIPBOARD_HISTORY_SIZE_LIMIT_KEY$DELIMITER$safe"
             } else {
                 line
             }

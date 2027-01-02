@@ -702,6 +702,49 @@ class ClipboardRestorePlanTest : FunSpec({
             defaultLimit = 20,
         )
         clampedMalformed.contains("i;clipboard__history_size_limit;25") shouldBe true
+
+        // Whitespace-padded integer (" 30", "30 ", " 10 ") fails JetPref's toIntOrNull(10) and falls back
+        // to default=20 unless rewritten canonically -> must be parsed as default=20 and emitted as 25!
+        for (raw in listOf(" 30", "30 ", " 10 ")) {
+            val paddedDoc = "i;clipboard__history_size_limit;$raw\n"
+            dev.patrickgold.florisboard.app.settings.advanced.BackupRedaction.clipboardHistorySizeLimitFrom(
+                paddedDoc,
+                defaultLimit = 20,
+            ) shouldBe 20
+            val clampedPadded = dev.patrickgold.florisboard.app.settings.advanced.BackupRedaction.clampClipboardHistorySizeLimit(
+                document = paddedDoc,
+                minLimit = 25,
+                defaultLimit = 20,
+            )
+            clampedPadded.contains("i;clipboard__history_size_limit;25") shouldBe true
+        }
+    }
+
+    test("startup automatic pruning stays gated until preferences finish loading") {
+        // Delayed preference initialization: Room emits 35 rows before JetPref finishes loading (default 20).
+        canRunAutomaticClipboardPruning(prefsLoaded = false, restoringClipboard = false) shouldBe false
+        // Active restore session suppresses automatic pruning even after preferences are loaded.
+        canRunAutomaticClipboardPruning(prefsLoaded = true, restoringClipboard = true) shouldBe false
+        // Once preferences are loaded and no restore is running, pruning is permitted with real limit.
+        canRunAutomaticClipboardPruning(prefsLoaded = true, restoringClipboard = false) shouldBe true
+    }
+
+    test("initializeClipboardDbGuarded propagates init error to awaiting restore without crashing standalone launcher") {
+        val ready = kotlinx.coroutines.CompletableDeferred<String>()
+        var loggedError: Throwable? = null
+
+        // Standalone launcher receives null and never throws an uncaught exception.
+        val opened = initializeClipboardDbGuarded(
+            ready = ready,
+            openAndReconcile = { error("SQLite open failed") },
+            onFailure = { loggedError = it },
+        )
+        opened shouldBe null
+        (loggedError?.message == "SQLite open failed") shouldBe true
+
+        // Restore caller awaiting dbReady receives the initialization failure explicitly.
+        val awaitedErr = runCatching { ready.await() }.exceptionOrNull()
+        (awaitedErr?.message == "SQLite open failed") shouldBe true
     }
 
     test("resolveBackupMediaSource resolves canonical archive file written by ContentUris.parseId for leading-zero URI") {
@@ -763,7 +806,7 @@ class ClipboardRestorePlanTest : FunSpec({
             try {
                 restoreStarted.await()
                 val unpinJob = launch(start = CoroutineStart.UNDISPATCHED) {
-                    mutex.withLock {
+                    runSerializedClipboardMutation(mutex) {
                         unpinEntered.complete(Unit)
                         items[0] = items[0].copy(isPinned = false)
                         events.add("unpin:applied")
