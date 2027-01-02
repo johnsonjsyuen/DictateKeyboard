@@ -16,17 +16,22 @@
 
 package dev.patrickgold.florisboard.ime.window
 
+import androidx.compose.ui.unit.Density
+import androidx.compose.ui.unit.IntRect
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.width
 import dev.patrickgold.florisboard.app.FlorisPreferenceModel
 import dev.patrickgold.jetpref.datastore.jetprefDataStoreOf
 import io.kotest.assertions.assertSoftly
 import io.kotest.core.spec.style.FunSpec
+import io.kotest.core.test.testCoroutineScheduler
 import io.kotest.engine.coroutines.backgroundScope
 import io.kotest.matchers.shouldBe
 import io.kotest.matchers.types.shouldBeInstanceOf
 import io.kotest.property.Arb
 import io.kotest.property.checkAll
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.yield
 
 class ImeWindowControllerTest : FunSpec({
     val tolerance = 1e-3f.dp
@@ -84,7 +89,8 @@ class ImeWindowControllerTest : FunSpec({
                 val spec = windowController.activeWindowSpec.first { it !== ImeWindowSpec.Fallback }
 
                 assertSoftly {
-                    val constraints = ImeWindowConstraints.of(rootInsets, windowConfig.fixedMode)
+                    val shown = windowConfig.shownIn(rootInsets.boundsDp.width)
+                    val constraints = ImeWindowConstraints.of(rootInsets, shown.fixedMode)
                     val spec = spec.shouldBeInstanceOf<ImeWindowSpec.Fixed>()
                     spec.props.shouldBeConstrainedTo(constraints, tolerance)
                 }
@@ -109,6 +115,104 @@ class ImeWindowControllerTest : FunSpec({
                     spec.props.shouldBeConstrainedTo(constraints, tolerance)
                 }
             }
+        }
+    }
+
+    context("a split keyboard on a foldable") {
+        val inside = with(Density(2.625f)) { ImeInsets.Root.of(IntRect(0, 0, 1968, 2184)) }
+        val outside = with(Density(2.625f)) { ImeInsets.Root.of(IntRect(0, 0, 1080, 2520)) }
+        val split = ImeWindowConfig(ImeWindowMode.FIXED, fixedMode = ImeWindowMode.Fixed.THUMBS)
+
+        test("is put back together on the narrow screen and stays saved") {
+            // What a user who split the inner screen has saved from when the two screens shared one config.
+            val saved = mapOf(ImeFormFactor.Type.PHONE_PORTRAIT to split)
+            val prefs by jetprefDataStoreOf(FlorisPreferenceModel::class)
+            prefs.keyboard.windowConfig.set(saved)
+            val windowController = ImeWindowController(prefs, backgroundScope)
+            windowController.updateRootInsets(outside)
+
+            val spec = windowController.activeWindowSpec.first { it !== ImeWindowSpec.Fallback }
+            spec.shouldBeInstanceOf<ImeWindowSpec.Fixed>().fixedMode shouldBe ImeWindowMode.Fixed.NORMAL
+            windowController.activeWindowConfig.value.fixedMode shouldBe ImeWindowMode.Fixed.NORMAL
+            prefs.keyboard.windowConfig.get() shouldBe saved
+        }
+
+        test("stays split on the wide one") {
+            val prefs by jetprefDataStoreOf(FlorisPreferenceModel::class)
+            prefs.keyboard.windowConfig.set(mapOf(ImeFormFactor.Type.TABLET_PORTRAIT to split))
+            val windowController = ImeWindowController(prefs, backgroundScope)
+            windowController.updateRootInsets(inside)
+
+            val spec = windowController.activeWindowSpec.first { it !== ImeWindowSpec.Fallback }
+            spec.shouldBeInstanceOf<ImeWindowSpec.Fixed>().fixedMode shouldBe ImeWindowMode.Fixed.THUMBS
+        }
+
+        test("cannot be switched on where it is not shown") {
+            val prefs by jetprefDataStoreOf(FlorisPreferenceModel::class)
+            val windowController = ImeWindowController(prefs, backgroundScope)
+            windowController.updateRootInsets(outside)
+            windowController.activeWindowSpec.first { it !== ImeWindowSpec.Fallback }
+            windowController.actions.toggleSplitLayout()
+            testCoroutineScheduler.advanceUntilIdle()
+            yield()
+            windowController.activeWindowConfig.value.fixedMode shouldBe ImeWindowMode.Fixed.NORMAL
+            prefs.keyboard.windowConfig.get() shouldBe emptyMap()
+        }
+
+        test("narrow-screen resize preserves saved split mode in the same form-factor bucket") {
+            val wideLandscape = with(Density(1f)) { ImeInsets.Root.of(IntRect(0, 0, 700, 400)) }
+            val narrowLandscape = with(Density(1f)) { ImeInsets.Root.of(IntRect(0, 0, 550, 400)) }
+            wideLandscape.formFactor.typeGuess shouldBe ImeFormFactor.Type.PHONE_LANDSCAPE
+            narrowLandscape.formFactor.typeGuess shouldBe ImeFormFactor.Type.PHONE_LANDSCAPE
+
+            val prefs by jetprefDataStoreOf(FlorisPreferenceModel::class)
+            val windowController = ImeWindowController(prefs, backgroundScope)
+            windowController.updateRootInsets(wideLandscape)
+            windowController.activeWindowSpec.first { it !== ImeWindowSpec.Fallback }
+
+            windowController.actions.toggleSplitLayout()
+            windowController.activeWindowConfig.first { it.fixedMode == ImeWindowMode.Fixed.THUMBS }
+            prefs.keyboard.windowConfig.asFlow().first {
+                it[ImeFormFactor.Type.PHONE_LANDSCAPE]?.fixedMode == ImeWindowMode.Fixed.THUMBS
+            }
+
+            windowController.updateRootInsets(narrowLandscape)
+            val narrowSpec = windowController.activeWindowSpec
+                .first { it is ImeWindowSpec.Fixed && it.fixedMode == ImeWindowMode.Fixed.NORMAL }
+                .shouldBeInstanceOf<ImeWindowSpec.Fixed>()
+
+            val resizedProps = narrowSpec.props.copy(
+                keyboardHeight = (narrowSpec.props.keyboardHeight + 20.dp)
+                    .coerceAtMost(narrowSpec.constraints.maxKeyboardHeight),
+            )
+            val subtypeId = prefs.localization.activeSubtypeId.get()
+            windowController.editor.endResizeGesture(narrowSpec.copy(props = resizedProps))
+            val afterResize = prefs.keyboard.windowConfig.asFlow().first {
+                it[ImeFormFactor.Type.PHONE_LANDSCAPE]?.subtypeProps?.get(subtypeId) == resizedProps
+            }
+            afterResize[ImeFormFactor.Type.PHONE_LANDSCAPE]?.fixedMode shouldBe ImeWindowMode.Fixed.THUMBS
+
+            val defaultNormalProps = ImeWindowConstraints.of(narrowLandscape, ImeWindowMode.Fixed.NORMAL).defaultProps
+            windowController.actions.resetFixedSize()
+            val afterReset = prefs.keyboard.windowConfig.asFlow().first {
+                it[ImeFormFactor.Type.PHONE_LANDSCAPE]?.subtypeProps?.get(subtypeId) == defaultNormalProps
+            }
+            afterReset[ImeFormFactor.Type.PHONE_LANDSCAPE]?.fixedMode shouldBe ImeWindowMode.Fixed.THUMBS
+
+            windowController.updateRootInsets(wideLandscape)
+            val restoredSpec = windowController.activeWindowSpec
+                .first { it is ImeWindowSpec.Fixed && it.fixedMode == ImeWindowMode.Fixed.THUMBS }
+                .shouldBeInstanceOf<ImeWindowSpec.Fixed>()
+            restoredSpec.fixedMode shouldBe ImeWindowMode.Fixed.THUMBS
+            windowController.activeWindowConfig.value.fixedMode shouldBe ImeWindowMode.Fixed.THUMBS
+        }
+
+        test("a window not measured yet decides nothing") {
+            split.shownIn(0.dp) shouldBe split
+            split.shownIn(599.dp).fixedMode shouldBe ImeWindowMode.Fixed.NORMAL
+            split.shownIn(600.dp) shouldBe split
+            val oneHanded = split.copy(fixedMode = ImeWindowMode.Fixed.COMPACT)
+            oneHanded.shownIn(411.dp) shouldBe oneHanded
         }
     }
 })

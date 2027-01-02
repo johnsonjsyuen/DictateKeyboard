@@ -54,17 +54,12 @@ jobs:
           base64 --decode .github/ci/debug.keystore.base64 > "$HOME/.android/debug.keystore"
           chmod 600 "$HOME/.android/debug.keystore"
 
-      - name: On-device model and glide unit tests
+      - name: Debug unit tests
         run: |
           bash .github/ci/gradle.sh :lib:dictate-core:testDebugUnitTest --no-daemon --no-configuration-cache --max-workers=2 \
             -Dorg.gradle.jvmargs=-Xmx2048m -Pkotlin.compiler.execution.strategy=in-process
           bash .github/ci/gradle.sh :app:testDebugUnitTest --no-daemon --no-configuration-cache --max-workers=2 \
-            -Dorg.gradle.jvmargs=-Xmx2048m -Pkotlin.compiler.execution.strategy=in-process \
-            --tests 'dev.patrickgold.florisboard.dictate.provider.*' \
-            --tests 'dev.patrickgold.florisboard.dictate.audio.*' \
-            --tests 'dev.patrickgold.florisboard.app.setup.ProviderConfiguredTest' \
-            --tests 'dev.patrickgold.florisboard.ime.text.gestures.*' \
-            --tests 'dev.patrickgold.florisboard.ime.nlp.latin.GlideContextTest'
+            -Dorg.gradle.jvmargs=-Xmx2048m -Pkotlin.compiler.execution.strategy=in-process
 
       - name: Build debug APK
         run: |
