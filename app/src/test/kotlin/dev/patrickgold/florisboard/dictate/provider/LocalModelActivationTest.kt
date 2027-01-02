@@ -16,6 +16,12 @@ import kotlin.test.assertFalse
 import kotlin.test.assertNotNull
 import kotlin.test.assertNull
 import kotlin.test.assertTrue
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.runBlocking
 
 /** A downloaded model fills the gap when nothing can transcribe, and never takes a working setup's place. */
 class LocalModelActivationTest {
@@ -130,5 +136,59 @@ class LocalModelActivationTest {
         assertFalse(LocalModelActivation.canTranscribe(accountsOf(), local, installed()))
         val picked = accountsOf(ProviderAccount(providerId = local, transcriptionModel = batch))
         assertTrue(LocalModelActivation.canTranscribe(picked, local, installed(batch)))
+        val liveOnly = accountsOf(ProviderAccount(providerId = local, realtimeModel = live))
+        assertTrue(LocalModelActivation.canTranscribe(liveOnly, local, installed(live)))
+
+        // Deleted/missing custom provider or unknown provider ID must NOT block activation.
+        val deletedCustomId = ProviderAccount.newCustomId()
+        assertFalse(LocalModelActivation.canTranscribe(accountsOf(), deletedCustomId, installed()))
+        val blankCustom = ProviderAccount(providerId = deletedCustomId, customBaseUrl = "   ")
+        assertFalse(LocalModelActivation.canTranscribe(accountsOf(blankCustom), deletedCustomId, installed()))
+        assertFalse(LocalModelActivation.canTranscribe(accountsOf(), "nonexistent-provider", installed()))
+
+        // Valid keyless custom server and Ollama remain transcribable.
+        val validCustom = ProviderAccount(providerId = deletedCustomId, customBaseUrl = "http://192.168.1.5:8000/v1/")
+        assertTrue(LocalModelActivation.canTranscribe(accountsOf(validCustom), deletedCustomId, installed()))
+        assertTrue(LocalModelActivation.canTranscribe(accountsOf(), ProviderRegistry.OLLAMA.id, installed()))
+    }
+
+    @Test
+    fun `a deleted custom provider allows downloaded model to take over`() {
+        val deletedCustomId = ProviderAccount.newCustomId()
+        val change = assertNotNull(afterDownload(batch, accountsOf(), active = deletedCustomId))
+        assertTrue(change.takesOver)
+        assertEquals(batch, change.accounts.getOrEmpty(local).transcriptionModel)
+    }
+
+    @Test
+    fun `concurrent download completions preserve both batch and live selections`() = runBlocking {
+        var accounts = accountsOf()
+        var active = openai
+        val installedIds = mutableSetOf(batch, live)
+        val startGate = CompletableDeferred<Unit>()
+
+        val jobs = listOf(batch, live).map { id ->
+            async(Dispatchers.Default) {
+                startGate.await()
+                LocalModelActivation.applyAfterDownload(
+                    modelId = id,
+                    readAccounts = {
+                        val snapshot = accounts
+                        delay(15)
+                        snapshot
+                    },
+                    writeAccounts = { updated -> accounts = updated },
+                    readActiveProviderId = { active },
+                    writeActiveProviderId = { active = it },
+                    isModelInstalled = { it != id && it in installedIds },
+                )
+            }
+        }
+        startGate.complete(Unit)
+        jobs.awaitAll()
+
+        assertEquals(local, active)
+        assertEquals(batch, accounts.getOrEmpty(local).transcriptionModel)
+        assertEquals(live, accounts.getOrEmpty(local).realtimeModel)
     }
 }

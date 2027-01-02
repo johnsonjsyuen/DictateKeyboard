@@ -2752,18 +2752,32 @@ object DictateController {
      * when the hard cap ran out. The transcript is then known to be missing its end, and the caller has a
      * complete recording to transcribe instead.
      */
-    private suspend fun awaitRealtimeTail(closed: CompletableDeferred<Unit>?): Boolean {
-        val startedAt = SystemClock.elapsedRealtime()
+    internal suspend fun awaitRealtimeTail(
+        closed: CompletableDeferred<Unit>?,
+        requireClosed: Boolean = false,
+        idleMs: Long = REALTIME_TAIL_IDLE_MS,
+        maxMs: Long = REALTIME_TAIL_MAX_MS,
+        nowMs: () -> Long = { SystemClock.elapsedRealtime() },
+        lastTextAtMs: () -> Long = { realtimeLastTextAt },
+        onOutcome: (endedBy: String, elapsedMs: Long) -> Unit = { endedBy, elapsedMs ->
+            Log.i(LATENCY_LOG_TAG, "phase=realtimeTail endedBy=$endedBy phaseMs=$elapsedMs")
+        },
+    ): Boolean {
+        val startedAt = nowMs()
         // Whatever the provider said while the microphone was open says nothing about how long its closing
         // words will take, so the idle window starts fresh at the stop.
         realtimeLastTextAt = startedAt
         var endedBy = "cap"
         while (true) {
-            val now = SystemClock.elapsedRealtime()
-            val idleUntil = realtimeLastTextAt + REALTIME_TAIL_IDLE_MS
-            val until = minOf(idleUntil, startedAt + REALTIME_TAIL_MAX_MS)
+            val now = nowMs()
+            val idleUntil = maxOf(startedAt, lastTextAtMs()) + idleMs
+            val capUntil = startedAt + maxMs
+            // A local streaming session can hold up to 30 s of queued audio draining on CPU: silence
+            // between partials only means the worker is still catching up, so require onClosed() before
+            // treating the transcript as complete; hitting the cap falls back to batch WAV.
+            val until = if (requireClosed) capUntil else minOf(idleUntil, capUntil)
             if (until <= now) {
-                if (idleUntil <= now) endedBy = "silence"
+                if (!requireClosed && idleUntil <= now) endedBy = "silence"
                 break
             }
             if (withTimeoutOrNull(until - now) { closed?.await(); true } != null) {
@@ -2771,10 +2785,7 @@ object DictateController {
                 break
             }
         }
-        Log.i(
-            LATENCY_LOG_TAG,
-            "phase=realtimeTail endedBy=$endedBy phaseMs=${SystemClock.elapsedRealtime() - startedAt}",
-        )
+        onOutcome(endedBy, nowMs() - startedAt)
         return endedBy != "cap"
     }
 
@@ -2812,7 +2823,7 @@ object DictateController {
                 // last word or two of a dictation only reach us in the closing segment, so a fixed budget
                 // committed a sentence one word short whenever the stream was running behind (#372). So
                 // the clock is restarted by every piece of text and only silence ends it early.
-                val tailComplete = awaitRealtimeTail(closed)
+                val tailComplete = awaitRealtimeTail(closed, requireClosed = session is LocalRealtimeSession)
                 runCatching { session?.cancel() }
                 // From here the transcript is read, and nothing that arrives later may touch the field.
                 // `close(1000)` keeps frames coming until the server's own close, and a final that lands

@@ -89,6 +89,7 @@ import dev.patrickgold.florisboard.app.settings.dictate.ProviderSetupHandoff
 import dev.patrickgold.florisboard.app.settings.dictate.modelLanguagesAndSize
 import dev.patrickgold.florisboard.app.settings.dictate.providerIcon
 import dev.patrickgold.florisboard.app.Routes
+import dev.patrickgold.florisboard.dictate.provider.LocalModelActivation
 import dev.patrickgold.florisboard.dictate.provider.LocalModelCatalog
 import dev.patrickgold.florisboard.dictate.provider.LocalModelDownloads
 import dev.patrickgold.florisboard.dictate.provider.LocalModelManager
@@ -222,17 +223,7 @@ internal fun isProviderConfigured(
     accounts: ProviderAccounts,
     providerId: String,
     isModelInstalled: (String) -> Boolean,
-): Boolean {
-    val account = accounts.getOrEmpty(providerId)
-    if (ProviderRegistry.byId(providerId)?.transcriptionApi == TranscriptionApi.LOCAL_ONDEVICE) {
-        // Same resolution as the dictation path: a blank pick means the preset's default model.
-        val model = account.transcriptionModel
-            .ifBlank { ProviderRegistry.LOCAL.defaultTranscriptionModel.orEmpty() }
-        return model.isNotBlank() && isModelInstalled(model)
-    }
-    if (account.hasKey) return true
-    return !account.requiresCredential
-}
+): Boolean = LocalModelActivation.canTranscribe(accounts, providerId, isModelInstalled)
 
 @Composable
 private fun FlorisScreenScope.content(

@@ -36,14 +36,29 @@ object RecognizerInput {
      * so its peak lands on [target], by at most [maxGain], so a recording of near-nothing is not blown up
      * into loud noise. Silence stays silence.
      */
-    fun raiseQuiet(samples: FloatArray, target: Float = TARGET, maxGain: Float = MAX_GAIN): FloatArray {
+    fun gainFor(peak: Float, target: Float = TARGET, maxGain: Float = MAX_GAIN): Float =
+        if (peak <= 0f || peak >= target || maxGain <= 1f) 1f else minOf(target / peak, maxGain)
+
+    /**
+     * Peak amplitude and gain applied to [samples], returning `(raisedSamples, appliedGain)`.
+     * Tracking `appliedGain` lets callers that run a second per-piece normalization cap the second stage
+     * to `MAX_GAIN / appliedGain`, so the combined amplification never exceeds [MAX_GAIN].
+     */
+    fun raiseQuietWithGain(
+        samples: FloatArray,
+        target: Float = TARGET,
+        maxGain: Float = MAX_GAIN,
+    ): Pair<FloatArray, Float> {
         var peak = 0f
         for (s in samples) {
             val a = abs(s)
             if (a > peak) peak = a
         }
-        if (peak <= 0f || peak >= target) return samples
-        val gain = minOf(target / peak, maxGain)
-        return FloatArray(samples.size) { samples[it] * gain }
+        val gain = gainFor(peak, target, maxGain)
+        if (gain == 1f) return samples to 1f
+        return FloatArray(samples.size) { samples[it] * gain } to gain
     }
+
+    fun raiseQuiet(samples: FloatArray, target: Float = TARGET, maxGain: Float = MAX_GAIN): FloatArray =
+        raiseQuietWithGain(samples, target, maxGain).first
 }

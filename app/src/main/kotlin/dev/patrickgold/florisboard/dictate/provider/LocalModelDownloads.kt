@@ -84,14 +84,14 @@ object LocalModelDownloads {
     /** Selects a model that has just landed, and lets it transcribe, where nothing did: [LocalModelActivation]. */
     private suspend fun useIfNeeded(context: Context, spec: LocalModelSpec) {
         val prefs by FlorisPreferenceStore
-        val change = LocalModelActivation.afterDownload(
+        LocalModelActivation.applyAfterDownload(
             modelId = spec.id,
-            accounts = prefs.dictate.providerAccounts.get(),
-            activeProviderId = prefs.dictate.transcriptionProviderId.get(),
+            readAccounts = { prefs.dictate.providerAccounts.get() },
+            writeAccounts = { prefs.dictate.providerAccounts.set(it) },
+            readActiveProviderId = { prefs.dictate.transcriptionProviderId.get() },
+            writeActiveProviderId = { prefs.dictate.transcriptionProviderId.set(it) },
             isModelInstalled = { it != spec.id && LocalModelManager.isInstalled(context, it) },
-        ) ?: return
-        prefs.dictate.providerAccounts.set(change.accounts)
-        if (change.takesOver) prefs.dictate.transcriptionProviderId.set(ProviderRegistry.LOCAL.id)
+        )
     }
 
     /** Cancels an in-flight download and clears its state (staging dir is cleaned up by the manager). */

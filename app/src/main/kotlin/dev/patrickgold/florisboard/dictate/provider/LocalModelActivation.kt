@@ -10,6 +10,9 @@
 
 package dev.patrickgold.florisboard.dictate.provider
 
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
+
 /**
  * What a downloaded on-device model is used for, once it has landed.
  *
@@ -32,6 +35,35 @@ object LocalModelActivation {
     /** The keyring to store, and whether the on-device engine becomes the transcription provider with it. */
     data class Change(val accounts: ProviderAccounts, val takesOver: Boolean)
 
+    /** Serializes read-modify-write updates to provider accounts and active transcription provider. */
+    private val preferenceMutex = Mutex()
+
+    /** Runs [block] under [preferenceMutex] so concurrent downloads and UI saves never clobber each other. */
+    suspend fun <T> withPreferenceLock(block: suspend () -> T): T = preferenceMutex.withLock { block() }
+
+    /**
+     * Serialized helper for post-download activation: reads fresh state under [preferenceMutex], computes
+     * [afterDownload], and writes back only the updated fields.
+     */
+    suspend fun applyAfterDownload(
+        modelId: String,
+        readAccounts: suspend () -> ProviderAccounts,
+        writeAccounts: suspend (ProviderAccounts) -> Unit,
+        readActiveProviderId: suspend () -> String,
+        writeActiveProviderId: suspend (String) -> Unit,
+        isModelInstalled: (String) -> Boolean,
+    ): Change? = withPreferenceLock {
+        val change = afterDownload(
+            modelId = modelId,
+            accounts = readAccounts(),
+            activeProviderId = readActiveProviderId(),
+            isModelInstalled = isModelInstalled,
+        ) ?: return@withPreferenceLock null
+        writeAccounts(change.accounts)
+        if (change.takesOver) writeActiveProviderId(ProviderRegistry.LOCAL.id)
+        change
+    }
+
     /**
      * Whether [providerId] could transcribe right now: its credential is there, or it needs none, or for
      * the on-device engine one of its two models is on disk (the dictation path falls back from the
@@ -45,6 +77,12 @@ object LocalModelActivation {
         if (providerId == ProviderRegistry.LOCAL.id) {
             return ProviderListing.isSetUp(ProviderRegistry.LOCAL, accounts, isModelInstalled)
         }
+        if (providerId == ProviderAccount.LEGACY_CUSTOM_ID || providerId.startsWith(ProviderAccount.CUSTOM_PREFIX)) {
+            val stored = accounts[providerId] ?: return false
+            return stored.customBaseUrl.isNotBlank()
+        }
+        // Reject unknown/stale provider IDs rather than synthesizing an empty account.
+        if (ProviderRegistry.byId(providerId) == null) return false
         val account = accounts.getOrEmpty(providerId)
         return account.hasKey || !account.requiresCredential
     }

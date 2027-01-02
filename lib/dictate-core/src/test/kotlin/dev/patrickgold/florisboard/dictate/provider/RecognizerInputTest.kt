@@ -53,6 +53,28 @@ class RecognizerInputTest {
     }
 
     @Test
+    fun `two-stage recording and piece normalization never exceeds MAX_GAIN`() {
+        // Near-silence peaking at 0.00002 hits the 500x cap in stage 1 (0.01); stage 2 gets remaining
+        // budget 500 / 500 = 1x and must NOT re-amplify to 0.5 (25,000x total).
+        val hiss = floatArrayOf(1e-5f, -2e-5f, 1e-5f)
+        val (stage1, wholeGain) = RecognizerInput.raiseQuietWithGain(hiss)
+        assertEquals(RecognizerInput.MAX_GAIN, wholeGain, 1e-5f)
+        val remaining = RecognizerInput.MAX_GAIN / wholeGain
+        val stage2 = RecognizerInput.raiseQuiet(stage1, maxGain = remaining)
+        assertSame(stage1, stage2)
+        assertEquals(2e-5f * RecognizerInput.MAX_GAIN, peakOf(stage2), 1e-7f)
+
+        // Recording with a moderately quiet peak (0.02 -> 25x in stage 1) and a much quieter piece
+        // (0.0002 -> 0.005 after stage 1) gets at most 20x in stage 2 so total gain stays <= 500x.
+        val mixed = floatArrayOf(0.02f, 0.0002f)
+        val (raisedMixed, mixedGain) = RecognizerInput.raiseQuietWithGain(mixed)
+        assertEquals(25f, mixedGain, 1e-5f)
+        val quietPiece = floatArrayOf(raisedMixed[1])
+        val raisedPiece = RecognizerInput.raiseQuiet(quietPiece, maxGain = RecognizerInput.MAX_GAIN / mixedGain)
+        assertEquals(0.0002f * RecognizerInput.MAX_GAIN, peakOf(raisedPiece), 1e-6f)
+    }
+
+    @Test
     fun `silence stays silence`() {
         val silence = FloatArray(16)
         assertSame(silence, RecognizerInput.raiseQuiet(silence))

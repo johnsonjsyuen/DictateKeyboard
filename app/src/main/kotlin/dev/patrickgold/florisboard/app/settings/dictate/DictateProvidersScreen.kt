@@ -325,19 +325,23 @@ fun DictateProvidersScreen() = FlorisScreen {
                     localFromSetup = false
                 },
                 onSave = { updated, makeActive ->
-                    writeKeyring(accounts.put(updated))
-                    // A server of the user's own speaks both halves of the OpenAI API, and someone who
-                    // added one during setup meant it to be the way the app works from now on.
-                    if (activateOnSave) {
-                        scope.launch {
-                            prefs.dictate.transcriptionProviderId.set(id)
-                            prefs.dictate.rewordingProviderId.set(id)
-                        }
-                    } else if (makeActive && (
-                            localFromSetup ||
-                                !LocalModelActivation.canTranscribe(accounts, activeTranscriptionId, isInstalled)
-                            )
-                    ) {
+                    val shouldActivateOnSave = activateOnSave
+                    val fromSetup = localFromSetup
+                    scope.launch {
+                        LocalModelActivation.withPreferenceLock {
+                            val currentAccounts = prefs.dictate.providerAccounts.get()
+                            val currentActiveId = prefs.dictate.transcriptionProviderId.get()
+                            prefs.dictate.providerAccounts.set(currentAccounts.put(updated))
+                            // A server of the user's own speaks both halves of the OpenAI API, and someone who
+                            // added one during setup meant it to be the way the app works from now on.
+                            if (shouldActivateOnSave) {
+                                prefs.dictate.transcriptionProviderId.set(id)
+                                prefs.dictate.rewordingProviderId.set(id)
+                            } else if (makeActive && (
+                                    fromSetup ||
+                                        !LocalModelActivation.canTranscribe(currentAccounts, currentActiveId, isInstalled)
+                                    )
+                            ) {
                         // Coming out of the setup wizard, picking an on-device model *is* answering "how
                         // should this app transcribe" — the wizard's own two recommendations already work
                         // that way, and the full list, one tap further on, used to leave the user with a
@@ -350,7 +354,9 @@ fun DictateProvidersScreen() = FlorisScreen {
                         // someone who came to try a second model, on a screen they might not look at
                         // again. Rewording is left alone in any case: the on-device engine has no chat
                         // side to offer.
-                        scope.launch { prefs.dictate.transcriptionProviderId.set(id) }
+                                prefs.dictate.transcriptionProviderId.set(id)
+                            }
+                        }
                     }
                     editingId = null
                     activateOnSave = false
@@ -358,7 +364,12 @@ fun DictateProvidersScreen() = FlorisScreen {
                 },
                 onDelete = if (preset == null) {
                     {
-                        writeKeyring(accounts.remove(id))
+                        scope.launch {
+                            LocalModelActivation.withPreferenceLock {
+                                val currentAccounts = prefs.dictate.providerAccounts.get()
+                                prefs.dictate.providerAccounts.set(currentAccounts.remove(id))
+                            }
+                        }
                         editingId = null
                         activateOnSave = false
                         localFromSetup = false

@@ -148,7 +148,7 @@ class LocalRealtimeSession(
         worker.execute {
             val rec = recognizer
             val s = stream
-            if (rec != null && s != null && !failed) {
+            if (rec != null && s != null && !failed && !cancelled) {
                 try {
                     // Tail padding: the encoder needs a little audio past the last word before it will
                     // emit it, so without this the final word of the dictation is regularly swallowed.
@@ -157,9 +157,11 @@ class LocalRealtimeSession(
                         AudioDecode.TARGET_SAMPLE_RATE,
                     )
                     s.inputFinished()
-                    while (rec.isReady(s)) rec.decode(s)
-                    val text = rec.getResult(s).text
-                    if (text.isNotBlank()) callbacks.onFinalSegment(text)
+                    while (!cancelled && rec.isReady(s)) rec.decode(s)
+                    if (!cancelled) {
+                        val text = rec.getResult(s).text
+                        if (text.isNotBlank()) callbacks.onFinalSegment(text)
+                    }
                 } catch (t: Throwable) {
                     failed = true
                     callbacks.onError(t)
@@ -172,9 +174,11 @@ class LocalRealtimeSession(
     }
 
     override fun cancel() {
+        // Always mark cancelled even if finish() already set `ended`: a slow local session that timed
+        // out in awaitRealtimeTail() must abort queued frames and stop decoding so WAV fallback runs.
+        cancelled = true
         if (ended) return
         ended = true
-        cancelled = true
         // Queued frames now short-circuit, so this returns quickly. The release still runs *on* the
         // worker so native objects are never freed underneath a decode that is already in flight.
         worker.execute {
