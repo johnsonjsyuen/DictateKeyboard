@@ -373,6 +373,7 @@ object DictateController {
     private var segmentFinalizeJob: Job? = null
     private var stashJob: Job? = null
     private val stashDestLock = Any()
+    private var stashDestOwnerGen: Int? = null
     private var segmentStashingGeneration: Int? = null
     private val segmentFailedIndices = HashSet<Int>()
     private val segmentMutex = Mutex()        // orders index assignment + rotate + the commit drain
@@ -4045,40 +4046,57 @@ object DictateController {
                 val stamp = SystemClock.elapsedRealtimeNanos()
                 val mergedTemp = File(appContext.cacheDir, "dictate_stash_${stamp}.wav")
                 val stagedDest = File(appContext.cacheDir, "dictate_stash_staged_${stamp}.wav")
-                val kept = withContext(NonCancellable + Dispatchers.IO) {
-                    val staged = LongformRecovery.stashOrderedParts(
-                        parts = orderedParts,
-                        mergedTemp = mergedTemp,
-                        dest = stagedDest,
-                    )
-                    if (!staged) {
-                        runCatching { stagedDest.delete() }
-                        return@withContext false
-                    }
-                    synchronized(stashDestLock) {
-                        if (stashGen != segmentGeneration || prefs.dictate.instantRecording.get()) {
+                var published = false
+                try {
+                    val kept = withContext(NonCancellable + Dispatchers.IO) {
+                        val staged = LongformRecovery.stashOrderedParts(
+                            parts = orderedParts,
+                            mergedTemp = mergedTemp,
+                            dest = stagedDest,
+                        )
+                        if (!staged) {
                             runCatching { stagedDest.delete() }
-                            false
-                        } else {
-                            LongformRecovery.moveIntoPlace(stagedDest, dest)
+                            return@withContext false
+                        }
+                        synchronized(stashDestLock) {
+                            if (stashGen != segmentGeneration || prefs.dictate.instantRecording.get()) {
+                                runCatching { stagedDest.delete() }
+                                false
+                            } else {
+                                LongformRecovery.moveIntoPlace(stagedDest, dest).also { moved ->
+                                    if (moved) stashDestOwnerGen = stashGen
+                                }
+                            }
                         }
                     }
-                }
-                if (stashGen != segmentGeneration) return@launch
-                val keptSeconds: Long? = when {
-                    kept && (newValid || priorSegments.isNotEmpty()) -> seconds
-                    kept && carry != null -> savedCarrySeconds
-                    else -> null
-                }
-                if (keptSeconds == null) {
-                    clearInterruptedAudioPref()
-                } else {
-                    prefs.dictate.interruptedAudioSeconds.set(keptSeconds)
-                    prefs.dictate.interruptedAudioLive.set(wasLive)
-                    prefs.dictate.interruptedAudioPending.set(true)
-                    // If the keyboard reopened while the merge was still running, surface the offer now.
-                    if (!prefs.dictate.instantRecording.get()) {
-                        maybeOfferInterruptedRecording(appContext)
+                    if (!isActive || stashGen != segmentGeneration) return@launch
+                    val keptSeconds: Long? = when {
+                        kept && (newValid || priorSegments.isNotEmpty()) -> seconds
+                        kept && carry != null -> savedCarrySeconds
+                        else -> null
+                    }
+                    if (keptSeconds == null) {
+                        clearInterruptedAudioPref()
+                    } else {
+                        prefs.dictate.interruptedAudioSeconds.set(keptSeconds)
+                        prefs.dictate.interruptedAudioLive.set(wasLive)
+                        prefs.dictate.interruptedAudioPending.set(true)
+                        published = true
+                        // If the keyboard reopened while the merge was still running, surface the offer now.
+                        if (!prefs.dictate.instantRecording.get()) {
+                            maybeOfferInterruptedRecording(appContext)
+                        }
+                    }
+                } finally {
+                    if (!published) {
+                        withContext(NonCancellable + Dispatchers.IO) {
+                            synchronized(stashDestLock) {
+                                if (stashDestOwnerGen == stashGen) {
+                                    runCatching { dest.delete() }
+                                    stashDestOwnerGen = null
+                                }
+                            }
+                        }
                     }
                 }
             }
@@ -4109,7 +4127,9 @@ object DictateController {
                 parts = orderedParts,
                 mergedTemp = mergedTemp,
                 dest = dest,
-            )
+            ).also { moved ->
+                if (moved) stashDestOwnerGen = plainStashGen
+            }
         }
         val keptSeconds: Long? = when {
             kept && newValid -> seconds
@@ -4125,7 +4145,17 @@ object DictateController {
         }
         // Persist the marker + metadata so the offer can be restored even after a process death.
         scope.launch {
-            if (plainStashGen != segmentGeneration) return@launch
+            if (plainStashGen != segmentGeneration) {
+                withContext(NonCancellable + Dispatchers.IO) {
+                    synchronized(stashDestLock) {
+                        if (stashDestOwnerGen == plainStashGen) {
+                            runCatching { dest.delete() }
+                            stashDestOwnerGen = null
+                        }
+                    }
+                }
+                return@launch
+            }
             prefs.dictate.interruptedAudioSeconds.set(keptSeconds)
             prefs.dictate.interruptedAudioLive.set(wasLive)
             prefs.dictate.interruptedAudioPending.set(true)
