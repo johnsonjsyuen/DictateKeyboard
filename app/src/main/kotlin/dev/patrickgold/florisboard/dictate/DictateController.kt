@@ -2816,7 +2816,8 @@ object DictateController {
         realtimeClosed = null
         setTranscribing(localModel = localModel)
         val appContext = context.applicationContext
-        transcribeJob = scope.launch {
+        transcribeJob = scope.launch(start = CoroutineStart.UNDISPATCHED) {
+            var wavHandedOff = false
             try {
                 runCatching { session?.finish() }
                 // Wait for the provider to flush the last words, then force-close the socket — several
@@ -2863,6 +2864,7 @@ object DictateController {
                     realtimeTranscript.setLength(0)
                     if (wavFile != null && wavFile.exists() && wavFile.length() > 0L) {
                         livePromptArmed = live
+                        wavHandedOff = true
                         transcribe(context, wavFile, recordedSeconds, gate = false, handedOver = handedOver)
                     } else {
                         _state.value = UiState.Error(appContext.getString(R.string.dictate__error_no_audio))
@@ -2887,7 +2889,6 @@ object DictateController {
                     appContext, transcript, recordedSeconds, live, alreadyFormatted = false,
                     finalizeViaComposing = true, capture = rtCapture, handedOver = realtimeHandedOver,
                 )
-                wavFile?.delete()
             } catch (c: CancellationException) {
                 throw c
             } catch (t: Throwable) {
@@ -2896,9 +2897,14 @@ object DictateController {
                 realtimeTranscript.setLength(0)
                 if (wavFile != null && wavFile.exists() && wavFile.length() > 0L) {
                     livePromptArmed = live
+                    wavHandedOff = true
                     transcribe(context, wavFile, recordedSeconds, gate = false, handedOver = handedOver)
                 } else {
                     _state.value = UiState.Error(appContext.getString(R.string.dictate__error_unknown))
+                }
+            } finally {
+                if (!wavHandedOff) {
+                    wavFile?.let { withContext(NonCancellable + Dispatchers.IO) { runCatching { it.delete() } } }
                 }
             }
         }
@@ -2990,7 +2996,8 @@ object DictateController {
                 if (generation != segmentGeneration || !segmentedActive || _state.value !is UiState.Recording) {
                     return@withLock null
                 }
-                val w = withContext(Dispatchers.IO) { recorder?.rotate() }
+                val activeRec = recorder ?: return@withLock null
+                val w = withContext(Dispatchers.IO) { activeRec.rotate() }
                 if (generation != segmentGeneration || !segmentedActive) {
                     w?.let { withContext(NonCancellable + Dispatchers.IO) { runCatching { it.delete() } } }
                     return@withLock null
