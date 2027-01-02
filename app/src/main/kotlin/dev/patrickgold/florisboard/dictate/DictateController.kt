@@ -376,6 +376,8 @@ object DictateController {
     private var stashDestOwnerGen: Int? = null
     @Volatile
     private var stashPublishingGen: Int? = null
+    @Volatile
+    private var deferredOfferRequested: Boolean = false
     private var segmentStashingGeneration: Int? = null
     private val segmentFailedIndices = HashSet<Int>()
     private val segmentMutex = Mutex()        // orders index assignment + rotate + the commit drain
@@ -1578,6 +1580,7 @@ object DictateController {
         }
         // Invalidate any older long-form finalizer or in-flight stash so neither can race this recording.
         segmentGeneration++
+        deferredOfferRequested = false
         stashJob?.cancel()
         stashJob = null
         // A server that has to be woken (#189) gets the length of this dictation to do it in: the
@@ -3900,6 +3903,7 @@ object DictateController {
      * turning off.
      */
     fun stashRecordingOnHide(context: Context) {
+        deferredOfferRequested = false
         if (foreignDictationInFlight()) return
         stashRecording(context)
     }
@@ -4017,6 +4021,7 @@ object DictateController {
             // before stop() is collected in order instead of lost or transcribed by a stale coroutine.
             // Stage into a unique file first and commit to [dest] under [stashDestLock] only if this
             // generation is still current, preventing races with a later recording or stash.
+            deferredOfferRequested = false
             stashJob?.cancel()
             stashJob = scope.launch(start = CoroutineStart.UNDISPATCHED) {
                 val priorSegments = withContext(NonCancellable) {
@@ -4089,9 +4094,12 @@ object DictateController {
                     }
                     if (stashPublishingGen == stashGen) stashPublishingGen = null
                 }
-                // If the keyboard reopened while the merge or pref write was running, surface the offer now
-                // that persistence succeeded and the publishing gate is open.
-                if (published && stashGen == segmentGeneration && !prefs.dictate.instantRecording.get()) {
+                // Only surface the offer if the keyboard actually reopened while publication was in
+                // flight and is still visible; staying Idle while hidden avoids blocking instant
+                // recording if the user toggles it on before reopening the keyboard.
+                val shouldOffer = deferredOfferRequested
+                deferredOfferRequested = false
+                if (shouldOffer && published && stashGen == segmentGeneration && !prefs.dictate.instantRecording.get()) {
                     maybeOfferInterruptedRecording(appContext)
                 }
             }
@@ -4141,6 +4149,7 @@ object DictateController {
         // Persist the marker + metadata so the offer can be restored even after a process death.
         // Tracked in [stashJob] with UNDISPATCHED so a new recording cancelling before or during any
         // pref write rolls back and removes [dest] cleanly unless superseded by a newer stash.
+        deferredOfferRequested = false
         stashJob?.cancel()
         stashJob = scope.launch(start = CoroutineStart.UNDISPATCHED) {
             var published = false
@@ -4153,7 +4162,9 @@ object DictateController {
                 }
                 if (stashPublishingGen == plainStashGen) stashPublishingGen = null
             }
-            if (published && plainStashGen == segmentGeneration && !prefs.dictate.instantRecording.get()) {
+            val shouldOffer = deferredOfferRequested
+            deferredOfferRequested = false
+            if (shouldOffer && published && plainStashGen == segmentGeneration && !prefs.dictate.instantRecording.get()) {
                 maybeOfferInterruptedRecording(appContext)
             }
         }
@@ -4212,7 +4223,11 @@ object DictateController {
      */
     fun maybeOfferInterruptedRecording(context: Context): Boolean {
         if (_state.value !is UiState.Idle) return false
-        if (stashPublishingGen != null) return false
+        if (stashPublishingGen != null) {
+            deferredOfferRequested = true
+            return false
+        }
+        deferredOfferRequested = false
         if (!prefs.dictate.interruptedAudioPending.get()) return false
         val file = interruptedAudioFile(context)
         if (!file.exists() || file.length() == 0L) {
