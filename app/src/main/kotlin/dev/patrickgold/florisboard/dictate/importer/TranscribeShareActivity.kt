@@ -61,6 +61,7 @@ class TranscribeShareActivity : ComponentActivity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        openScreens++
 
         // Only what another app can honestly share: not a file:// path and not one of our own Uris (#383).
         val incoming = incomingUris(intent).filter { acceptsSharedUri(it) }
@@ -97,11 +98,16 @@ class TranscribeShareActivity : ComponentActivity() {
         // Finished with, one way or another: transcript read, cancelled, or backed out of. The copy in
         // the cache existed for this screen alone — the history keeps its own in filesDir — and a
         // shared video can be a hundred megabytes, so it goes with the screen rather than lying there
-        // until the next cold start clears the cache.
-        if (isFinishing) ImportTranscriber.clearCache(this)
+        // until the next cold start clears the cache. Not while another of these screens is open, though: a second
+        // file shared right after closing the first is already being copied there when this one is destroyed.
+        openScreens--
+        if (isFinishing && openScreens == 0) ImportTranscriber.clearCache(this)
     }
 
     companion object {
+        /** How many of these screens exist right now; only touched on the main thread. */
+        private var openScreens = 0
+
         /** Extra carrying an already-picked file, used by the in-app "Transcribe a file" entry. */
         const val EXTRA_PICKED_URI = "dictate.pickedUri"
 

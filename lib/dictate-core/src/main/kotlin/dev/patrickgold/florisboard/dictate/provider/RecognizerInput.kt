@@ -36,8 +36,22 @@ object RecognizerInput {
      * so its peak lands on [target], by at most [maxGain], so a recording of near-nothing is not blown up
      * into loud noise. Silence stays silence.
      */
+    /**
+     * What [raiseQuiet] multiplies a recording peaking at [peak] with; 1 leaves it alone. On its own for one
+     * too long to be handled as a single array (#537).
+     */
     fun gainFor(peak: Float, target: Float = TARGET, maxGain: Float = MAX_GAIN): Float =
         if (peak <= 0f || peak >= target || maxGain <= 1f) 1f else minOf(target / peak, maxGain)
+
+    /**
+     * The maximum gain a second (per-piece) pass may still apply after [appliedGain] was already applied
+     * to the whole recording, so the combined amplification never exceeds [maxGain].
+     */
+    fun remainingMaxGain(appliedGain: Float, maxGain: Float = MAX_GAIN): Float {
+        if (maxGain <= 1f) return 1f
+        if (appliedGain <= 1f) return maxGain
+        return (maxGain / appliedGain).coerceAtLeast(1f)
+    }
 
     /**
      * Peak amplitude and gain applied to [samples], returning `(raisedSamples, appliedGain)`.

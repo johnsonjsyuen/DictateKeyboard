@@ -32,4 +32,24 @@ class SpeechGateTest {
         assertTrue(SpeechGate.countsAsSpeech(listOf(word)))
         assertTrue(SpeechGate.countsAsSpeech(listOf(click, word)))
     }
+
+    @Test
+    fun `speech analysis closes underlying decoded audio and delegates hasSpeech`() {
+        val samples = FloatArray(1_000) { 0.1f }
+        val audio = DecodedAudio.Builder(memorySamples = 100).use { builder ->
+            builder.append(samples, samples.size)
+            builder.build()
+        }
+        assertTrue(audio.isLong)
+        SpeechGate.SpeechAnalysis(audio, listOf(click)).use { noSpeech ->
+            assertFalse(noSpeech.hasSpeech)
+        }
+        val speechAudio = DecodedAudio.Builder().use { builder ->
+            builder.append(samples, samples.size)
+            builder.build()
+        }
+        SpeechGate.SpeechAnalysis(speechAudio, listOf(word)).use { speech ->
+            assertTrue(speech.hasSpeech)
+        }
+    }
 }

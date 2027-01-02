@@ -81,4 +81,32 @@ class RecognizerInputTest {
         val empty = FloatArray(0)
         assertSame(empty, RecognizerInput.raiseQuiet(empty))
     }
+
+    @Test
+    fun `gainFor and remainingMaxGain preserve the 500x ceiling across streaming windows`() {
+        assertEquals(1f, RecognizerInput.gainFor(0f), 1e-6f)
+        assertEquals(1f, RecognizerInput.gainFor(-0.1f), 1e-6f)
+        assertEquals(1f, RecognizerInput.gainFor(RecognizerInput.TARGET), 1e-6f)
+        assertEquals(1f, RecognizerInput.gainFor(0.8f), 1e-6f)
+        assertEquals(25f, RecognizerInput.gainFor(0.02f), 1e-5f)
+        assertEquals(RecognizerInput.MAX_GAIN, RecognizerInput.gainFor(1e-5f), 1e-5f)
+        assertEquals(1f, RecognizerInput.gainFor(0.01f, maxGain = 1f), 1e-6f)
+
+        assertEquals(RecognizerInput.MAX_GAIN, RecognizerInput.remainingMaxGain(1f), 1e-6f)
+        assertEquals(RecognizerInput.MAX_GAIN, RecognizerInput.remainingMaxGain(0.5f), 1e-6f)
+        assertEquals(20f, RecognizerInput.remainingMaxGain(25f), 1e-5f)
+        assertEquals(1f, RecognizerInput.remainingMaxGain(RecognizerInput.MAX_GAIN), 1e-6f)
+        assertEquals(1f, RecognizerInput.remainingMaxGain(1000f), 1e-6f)
+
+        // Simulate streaming whole-recording gain from DecodedAudio.peak() followed by per-piece raiseQuiet.
+        val recordingPeak = 0.01f
+        val wholeGain = RecognizerInput.gainFor(recordingPeak)
+        assertEquals(50f, wholeGain, 1e-5f)
+        val remaining = RecognizerInput.remainingMaxGain(wholeGain)
+        assertEquals(10f, remaining, 1e-5f)
+
+        val quietPieceAfterStage1 = floatArrayOf(0.0001f * wholeGain, -0.0001f * wholeGain)
+        val raisedPiece = RecognizerInput.raiseQuiet(quietPieceAfterStage1, maxGain = remaining)
+        assertEquals(0.0001f * RecognizerInput.MAX_GAIN, peakOf(raisedPiece), 1e-6f)
+    }
 }
