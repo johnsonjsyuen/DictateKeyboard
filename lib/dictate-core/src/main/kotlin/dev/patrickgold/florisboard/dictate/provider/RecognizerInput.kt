@@ -45,12 +45,17 @@ object RecognizerInput {
 
     /**
      * The maximum gain a second (per-piece) pass may still apply after [appliedGain] was already applied
-     * to the whole recording, so the combined amplification never exceeds [maxGain].
+     * to the whole recording, rounded downward if needed so `appliedGain * remainingMaxGain` never
+     * exceeds [maxGain] even under float rounding.
      */
     fun remainingMaxGain(appliedGain: Float, maxGain: Float = MAX_GAIN): Float {
         if (maxGain <= 1f) return 1f
         if (appliedGain <= 1f) return maxGain
-        return (maxGain / appliedGain).coerceAtLeast(1f)
+        var remaining = (maxGain.toDouble() / appliedGain.toDouble()).toFloat()
+        while (remaining > 1f && appliedGain * remaining > maxGain) {
+            remaining = Math.nextDown(remaining)
+        }
+        return remaining.coerceAtLeast(1f)
     }
 
     /**

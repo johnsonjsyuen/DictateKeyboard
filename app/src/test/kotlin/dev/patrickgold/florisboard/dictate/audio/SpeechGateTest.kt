@@ -10,7 +10,11 @@
 
 package dev.patrickgold.florisboard.dictate.audio
 
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.runBlocking
+import java.io.IOException
 import kotlin.test.Test
+import kotlin.test.assertFailsWith
 import kotlin.test.assertFalse
 import kotlin.test.assertTrue
 
@@ -34,7 +38,7 @@ class SpeechGateTest {
     }
 
     @Test
-    fun `speech analysis closes underlying decoded audio and delegates hasSpeech`() {
+    fun `speech analysis closes underlying decoded audio descriptor and delegates hasSpeech`() {
         val samples = FloatArray(1_000) { 0.1f }
         val audio = DecodedAudio.Builder(memorySamples = 100).use { builder ->
             builder.append(samples, samples.size)
@@ -43,13 +47,47 @@ class SpeechGateTest {
         assertTrue(audio.isLong)
         SpeechGate.SpeechAnalysis(audio, listOf(click)).use { noSpeech ->
             assertFalse(noSpeech.hasSpeech)
+            assertTrue(noSpeech.audio.slice(0, 10).size == 10)
         }
-        val speechAudio = DecodedAudio.Builder().use { builder ->
+        // Reading past the cached read-ahead buffer or reopening after close must fail because the
+        // underlying RandomAccessFile descriptor was closed.
+        assertFailsWith<IOException> {
+            // Position 0..10 was buffered, so read a fresh file descriptor check via a fresh disk-backed audio:
+            val audio2 = DecodedAudio.Builder(memorySamples = 100).use { builder ->
+                builder.append(samples, samples.size)
+                builder.build()
+            }
+            SpeechGate.SpeechAnalysis(audio2, listOf(word)).use { speech ->
+                assertTrue(speech.hasSpeech)
+            }
+            audio2.slice(0, 10)
+        }
+    }
+
+    @Test
+    fun `runWithOwnedAnalysis closes produced analysis when cancelled before caller block runs`() = runBlocking {
+        val samples = FloatArray(1_000) { 0.2f }
+        val audio = DecodedAudio.Builder(memorySamples = 100).use { builder ->
             builder.append(samples, samples.size)
             builder.build()
         }
-        SpeechGate.SpeechAnalysis(speechAudio, listOf(word)).use { speech ->
-            assertTrue(speech.hasSpeech)
+        assertTrue(audio.isLong)
+        var blockCalled = false
+        assertFailsWith<CancellationException> {
+            SpeechGate.runWithOwnedAnalysis(
+                produce = { owned ->
+                    val created = SpeechGate.SpeechAnalysis(audio, listOf(word))
+                    owned.set(created)
+                    throw CancellationException("cancelled during dispatcher switch")
+                },
+                block = {
+                    blockCalled = true
+                },
+            )
         }
+        assertFalse(blockCalled)
+        // Because the underlying file descriptor was closed in runWithOwnedAnalysis's finally,
+        // attempting to fill from disk throws IOException.
+        assertFailsWith<IOException> { audio.slice(0, 10) }
     }
 }

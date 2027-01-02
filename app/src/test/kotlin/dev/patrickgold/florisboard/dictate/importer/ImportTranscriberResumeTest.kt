@@ -11,6 +11,9 @@
 package dev.patrickgold.florisboard.dictate.importer
 
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.async
 import kotlinx.coroutines.runBlocking
 import java.io.File
 import java.io.IOException
@@ -42,10 +45,11 @@ class ImportTranscriberResumeTest {
             val jobKey = listOf(original.path, original.length(), original.lastModified(), 3, "openai", "", "whisper-1", "en", 100)
 
             // First attempt: piece 0 succeeds, piece 1 is silent (""), piece 2 fails.
-            val attempt1Pieces = (1..3).map { File(dir, "part_$it.wav").apply { writeText("p$it") } }
+            val partsDir1 = File(dir, "parts_1").apply { mkdirs() }
+            val attempt1Pieces = (1..3).map { File(partsDir1, "part_$it.wav").apply { writeText("p$it") } }
             val sentAttempt1 = mutableListOf<Int>()
             assertFailsWith<IOException> {
-                ImportTranscriber.transcribePieces(original, attempt1Pieces, jobKey) { index, _ ->
+                ImportTranscriber.transcribePieces(original, attempt1Pieces, jobKey, ownedDir = partsDir1) { index, _ ->
                     sentAttempt1.add(index)
                     when (index) {
                         0 -> "First part."
@@ -55,18 +59,21 @@ class ImportTranscriberResumeTest {
                 }
             }
             assertEquals(listOf(0, 1, 2), sentAttempt1)
-            // Temp chunk files must be cleaned up on failure, while the original remains untouched.
+            // Temp chunk files and ownedDir must be cleaned up on failure, while the original remains untouched.
             assertTrue(original.exists())
             assertTrue(attempt1Pieces.none { it.exists() })
+            assertFalse(partsDir1.exists())
 
             // Second attempt ("Try again"): resumes at index 2 and only sends piece 2.
-            val attempt2Pieces = (1..3).map { File(dir, "part_$it.wav").apply { writeText("p$it") } }
+            val partsDir2 = File(dir, "parts_2").apply { mkdirs() }
+            val attempt2Pieces = (1..3).map { File(partsDir2, "part_$it.wav").apply { writeText("p$it") } }
             val sentAttempt2 = mutableListOf<Int>()
             var resumedFrom = -1
             val texts = ImportTranscriber.transcribePieces(
                 audio = original,
                 pieces = attempt2Pieces,
                 job = jobKey,
+                ownedDir = partsDir2,
                 onResume = { done, _ -> resumedFrom = done },
             ) { index, _ ->
                 sentAttempt2.add(index)
@@ -77,16 +84,19 @@ class ImportTranscriberResumeTest {
             assertEquals(listOf("First part.", "", "Third part."), texts)
             assertTrue(original.exists())
             assertTrue(attempt2Pieces.none { it.exists() })
+            assertFalse(partsDir2.exists())
 
             // After success, unfinished state is cleared so a fresh run starts from piece 0 again.
-            val attempt3Pieces = (1..3).map { File(dir, "part_$it.wav").apply { writeText("p$it") } }
+            val partsDir3 = File(dir, "parts_3").apply { mkdirs() }
+            val attempt3Pieces = (1..3).map { File(partsDir3, "part_$it.wav").apply { writeText("p$it") } }
             val sentAttempt3 = mutableListOf<Int>()
-            ImportTranscriber.transcribePieces(original, attempt3Pieces, jobKey) { index, _ ->
+            ImportTranscriber.transcribePieces(original, attempt3Pieces, jobKey, ownedDir = partsDir3) { index, _ ->
                 sentAttempt3.add(index)
                 "fresh-$index"
             }
             assertEquals(listOf(0, 1, 2), sentAttempt3)
             assertTrue(attempt3Pieces.none { it.exists() })
+            assertFalse(partsDir3.exists())
         }
     }
 
@@ -117,7 +127,7 @@ class ImportTranscriberResumeTest {
     }
 
     @Test
-    fun `cancellation deletes temp chunks and never deletes the original audio`() = runBlocking {
+    fun `cancellation deletes temp chunks while preserving per-file resume progress until screen closes`() = runBlocking {
         withTempDir { dir ->
             val original = File(dir, "single.wav").apply { writeText("orig") }
             val singleJob = listOf(original.path, original.length(), original.lastModified(), 1)
@@ -128,26 +138,97 @@ class ImportTranscriberResumeTest {
             }
             assertTrue(original.exists(), "original audio must never be deleted")
 
-            val chunks = (1..2).map { File(dir, "c_$it.wav").apply { writeText("c$it") } }
+            val partsDir = File(dir, "cancel_parts").apply { mkdirs() }
+            val chunks = (1..2).map { File(partsDir, "c_$it.wav").apply { writeText("c$it") } }
             val multiJob = listOf(original.path, original.length(), original.lastModified(), 2)
             assertFailsWith<CancellationException> {
-                ImportTranscriber.transcribePieces(original, chunks, multiJob) { index, _ ->
-                    if (index == 0) "done" else throw CancellationException("cancelled")
+                ImportTranscriber.transcribePieces(original, chunks, multiJob, ownedDir = partsDir) { index, _ ->
+                    if (index == 0) "done-0" else throw CancellationException("cancelled")
                 }
             }
             assertTrue(original.exists())
             assertTrue(chunks.none { it.exists() })
+            assertFalse(partsDir.exists())
 
-            // Resetting clears the saved partial state.
-            ImportTranscriber.resetUnfinished()
-            val retryChunks = (1..2).map { File(dir, "r_$it.wav").apply { writeText("r$it") } }
+            // Without manual reset, retrying resumes from completed piece 0.
+            val retryDir = File(dir, "retry_parts").apply { mkdirs() }
+            val retryChunks = (1..2).map { File(retryDir, "r_$it.wav").apply { writeText("r$it") } }
             val sent = mutableListOf<Int>()
-            ImportTranscriber.transcribePieces(original, retryChunks, multiJob) { index, _ ->
+            val result = ImportTranscriber.transcribePieces(original, retryChunks, multiJob, ownedDir = retryDir) { index, _ ->
                 sent.add(index)
-                "p$index"
+                "resumed-$index"
             }
-            assertEquals(listOf(0, 1), sent)
+            assertEquals(listOf(1), sent)
+            assertEquals(listOf("done-0", "resumed-1"), result)
             assertFalse(retryChunks.any { it.exists() })
+            assertFalse(retryDir.exists())
+        }
+    }
+
+    @Test
+    fun `overlapping concurrent imports isolate chunk dirs and resume state`() = runBlocking {
+        withTempDir { dir ->
+            val audioA = File(dir, "share_a/voice.ogg").apply { parentFile?.mkdirs(); writeText("A") }
+            val audioB = File(dir, "share_b/voice.ogg").apply { parentFile?.mkdirs(); writeText("B") }
+            val jobA = listOf(audioA.path, audioA.length(), audioA.lastModified(), 2, "openai", "", "whisper-1", "en", 100)
+            val jobB = listOf(audioB.path, audioB.length(), audioB.lastModified(), 2, "openai", "", "whisper-1", "en", 100)
+
+            val partsDirA = File(dir, "parts_a").apply { mkdirs() }
+            val partsDirB = File(dir, "parts_b").apply { mkdirs() }
+            val chunksA = (1..2).map { File(partsDirA, "part_$it.wav").apply { writeText("A$it") } }
+            val chunksB = (1..2).map { File(partsDirB, "part_$it.wav").apply { writeText("B$it") } }
+
+            val bStarted = CompletableDeferred<Unit>()
+            val aFailed = CompletableDeferred<Unit>()
+
+            val deferredA = async(Dispatchers.Default) {
+                runCatching {
+                    ImportTranscriber.transcribePieces(audioA, chunksA, jobA, ownedDir = partsDirA) { index, piece ->
+                        assertEquals("A${index + 1}", piece.readText())
+                        if (index == 0) {
+                            bStarted.await()
+                            "A-part-0"
+                        } else {
+                            throw IOException("import A failed on part 1")
+                        }
+                    }
+                }.also { aFailed.complete(Unit) }
+            }
+
+            val deferredB = async(Dispatchers.Default) {
+                ImportTranscriber.transcribePieces(audioB, chunksB, jobB, ownedDir = partsDirB) { index, piece ->
+                    if (index == 0) {
+                        bStarted.complete(Unit)
+                        // Wait until import A has failed and cleaned up its own partsDirA.
+                        aFailed.await()
+                    }
+                    // Import A's cleanup must not have deleted import B's chunks or directory.
+                    assertTrue(piece.exists(), "import B chunk $index must survive import A's cleanup")
+                    assertEquals("B${index + 1}", piece.readText())
+                    "B-part-$index"
+                }
+            }
+
+            val resultA = deferredA.await()
+            val resultB = deferredB.await()
+            assertTrue(resultA.exceptionOrNull() is IOException)
+            assertEquals(listOf("B-part-0", "B-part-1"), resultB)
+            assertFalse(partsDirA.exists())
+            assertFalse(partsDirB.exists())
+            assertTrue(audioA.exists())
+            assertTrue(audioB.exists())
+
+            // Import B's completion must NOT have wiped import A's saved resume progress.
+            val retryDirA = File(dir, "parts_a_retry").apply { mkdirs() }
+            val retryChunksA = (1..2).map { File(retryDirA, "part_$it.wav").apply { writeText("A$it") } }
+            val resentA = mutableListOf<Int>()
+            val resumedA = ImportTranscriber.transcribePieces(audioA, retryChunksA, jobA, ownedDir = retryDirA) { index, _ ->
+                resentA.add(index)
+                "A-part-1"
+            }
+            assertEquals(listOf(1), resentA)
+            assertEquals(listOf("A-part-0", "A-part-1"), resumedA)
+            assertFalse(retryDirA.exists())
         }
     }
 

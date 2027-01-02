@@ -328,7 +328,8 @@ class LocalTranscriptionProvider(
                 var offset = 0
                 while (offset < input.size) {
                     checkDeadline()
-                    val chunk = input.slice(offset, offset + STREAM_CHUNK)
+                    val count = minOf(STREAM_CHUNK, input.size - offset)
+                    val chunk = input.slice(offset, offset + count)
                     stream.acceptWaveform(chunk, AudioDecode.TARGET_SAMPLE_RATE)
                     offset += chunk.size
                     while (recognizer.isReady(stream)) recognizer.decode(stream)
@@ -404,7 +405,8 @@ class LocalTranscriptionProvider(
             var i = 0
             while (i < input.size) {
                 checkDeadline()
-                val window = input.slice(i, i + VAD_WINDOW)
+                val count = minOf(VAD_WINDOW, input.size - i)
+                val window = input.slice(i, i + count)
                 vad.acceptWaveform(window)
                 i += window.size
                 drainSegments(vad, recognizer, parts, remainingMaxGain)
@@ -449,7 +451,7 @@ class LocalTranscriptionProvider(
         var offset = 0
         while (offset < input.size) {
             checkDeadline()
-            val end = minOf(offset + maxSegmentSamples, input.size)
+            val end = offset + minOf(maxSegmentSamples, input.size - offset)
             val piece = input.slice(offset, end)
             TranscriptJoin.appendPiece(out, decodeOnce(recognizer, piece, remainingMaxGain), tighteningSymbols)
             offset = end
@@ -470,7 +472,7 @@ class LocalTranscriptionProvider(
         var offset = 0
         while (offset < samples.size) {
             checkDeadline()
-            val end = minOf(offset + maxSegmentSamples, samples.size)
+            val end = offset + minOf(maxSegmentSamples, samples.size - offset)
             val piece = if (offset == 0 && end == samples.size) samples else samples.copyOfRange(offset, end)
             TranscriptJoin.appendPiece(out, decodeOnce(recognizer, piece, remainingMaxGain), tighteningSymbols)
             offset = end

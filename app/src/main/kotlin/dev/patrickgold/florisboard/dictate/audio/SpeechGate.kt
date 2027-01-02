@@ -148,7 +148,8 @@ object SpeechGate {
         val segments = ArrayList<IntRange>()
         var i = 0
         while (i < audio.size) {
-            val window = audio.slice(i, i + WINDOW)
+            val count = minOf(WINDOW, audio.size - i)
+            val window = audio.slice(i, i + count)
             vad.acceptWaveform(window)
             i += window.size
             drainSegments(vad, segments)
@@ -185,12 +186,37 @@ object SpeechGate {
         segments.any { it.last - it.first + 1 >= MIN_SPEECH_SAMPLES }
 
     /**
-     * Runs the local VAD over [audioFile] and returns its speech segments (issue #232), or null if the
-     * check could not run (model unavailable, decode failure, or a native fault) — in which case the
-     * caller should treat the audio as speech and leave it untrimmed. A successfully-analysed but
-     * speechless clip returns an [SpeechAnalysis] with no segments. Runs on [Dispatchers.Default].
+     * Runs the local VAD over [audioFile] and delivers its [SpeechAnalysis] (or null if the check
+     * could not run) to [block], closing the underlying [DecodedAudio] in an outer `finally` even if
+     * cancellation hits during the dispatcher return from [Dispatchers.Default].
      */
-    internal suspend fun analyze(context: Context, audioFile: File): SpeechAnalysis? = withContext(Dispatchers.Default) {
+    internal suspend fun <T> withAnalysis(
+        context: Context,
+        audioFile: File,
+        block: suspend (SpeechAnalysis?) -> T,
+    ): T = runWithOwnedAnalysis(
+        produce = { owned -> analyzeInto(context, audioFile, owned) },
+        block = block,
+    )
+
+    internal suspend fun <T> runWithOwnedAnalysis(
+        produce: suspend (owned: java.util.concurrent.atomic.AtomicReference<SpeechAnalysis?>) -> SpeechAnalysis?,
+        block: suspend (SpeechAnalysis?) -> T,
+    ): T {
+        val owned = java.util.concurrent.atomic.AtomicReference<SpeechAnalysis?>(null)
+        return try {
+            val analysis = produce(owned)
+            block(analysis)
+        } finally {
+            owned.getAndSet(null)?.close()
+        }
+    }
+
+    private suspend fun analyzeInto(
+        context: Context,
+        audioFile: File,
+        owned: java.util.concurrent.atomic.AtomicReference<SpeechAnalysis?>,
+    ): SpeechAnalysis? = withContext(Dispatchers.Default) {
         val totalStartedNanos = System.nanoTime()
         val model = ensureVadModel(context.applicationContext) ?: return@withContext null
         val audio = runCatching { AudioDecode.decode(audioFile) { ensureActive() } }.getOrElse { error ->
@@ -198,7 +224,7 @@ object SpeechGate {
             Log.w(LOG_TAG, "speechGate decode failed: $error")
             return@withContext null
         }
-        var analysis: SpeechAnalysis? = null
+        var transferred = false
         try {
             val segments = if (audio.size == 0) {
                 emptyList()
@@ -214,10 +240,12 @@ object SpeechGate {
                 LOG_TAG,
                 "speechGate analyze segments=${segments.size} totalMs=${elapsedMillis(totalStartedNanos)}",
             )
-            analysis = SpeechAnalysis(audio, segments)
+            val analysis = SpeechAnalysis(audio, segments)
+            owned.set(analysis)
+            transferred = true
             analysis
         } finally {
-            if (analysis == null) audio.close()
+            if (!transferred) audio.close()
         }
     }
 
@@ -226,7 +254,10 @@ object SpeechGate {
         while (!vad.empty()) {
             val seg = vad.front()
             val len = seg.samples.size
-            if (len > 0 && seg.start >= 0) out.add(seg.start until (seg.start + len))
+            if (len > 0 && seg.start >= 0) {
+                val end = seg.start + minOf(len, Int.MAX_VALUE - seg.start)
+                if (end > seg.start) out.add(seg.start until end)
+            }
             vad.pop()
         }
     }
@@ -263,23 +294,23 @@ object SpeechGate {
             val segEnd = seg.last + 1 // range is inclusive; convert back to exclusive end
             val gap = segStart - cursor
             if (gap > maxSilence) {
-                keep(cursor, cursor + pad)         // short tail after the previous speech
-                keep(segStart - pad, segStart)     // short lead-in before the next speech
+                keep(cursor, cursor + minOf(pad, total - cursor)) // short tail after the previous speech
+                keep(segStart - pad, segStart)                     // short lead-in before the next speech
             } else {
-                keep(cursor, segStart)             // natural pause: keep it
+                keep(cursor, segStart)                             // natural pause: keep it
             }
-            keep(segStart, segEnd)                 // the speech itself, always in full
+            keep(segStart, segEnd)                                 // the speech itself, always in full
             cursor = maxOf(cursor, segEnd)
         }
         val trailing = total - cursor
-        if (trailing > maxSilence) keep(cursor, cursor + pad) else keep(cursor, total)
+        if (trailing > maxSilence) keep(cursor, cursor + minOf(pad, total - cursor)) else keep(cursor, total)
 
         val keptCount = kept.sumOf { it[1] - it[0] }
         val removed = total - keptCount
         // Not worth re-encoding (and downsampling to 16 kHz) if we'd barely shave anything off.
         if (removed < (MIN_TRIM_MS.toLong() * sr / 1000L).toInt()) return@withContext null
 
-        if (!AudioWav.write(analysis.audio, outFile, kept)) return@withContext null
+        if (!AudioWav.write(analysis.audio, outFile, kept, checkpoint = { ensureActive() })) return@withContext null
         Log.i(
             LOG_TAG,
             "speechGate trim removedMs=${removed * 1000L / sr} keptMs=${keptCount * 1000L / sr}",

@@ -86,16 +86,22 @@ object ImportTranscriber {
     /** The pieces of an import that came back before a later one failed; [job] says what they belong to. */
     private class Unfinished(val job: List<Any?>, val texts: List<String>)
 
+    private class SplitPieces(val files: List<File>, val ownedDir: File? = null)
+
     /**
-     * What "Try again" goes on from (issue #537). A long recording is a dozen minutes of audio per request, paid
-     * for and counted against the provider's hourly allowance. Started over each time, half an hour of speech could
-     * never get through a free account that allows half an hour per hour, however often it was tried.
+     * What "Try again" goes on from (issue #537), keyed per source audio path so concurrent imports
+     * never overwrite or clear each other's resume progress.
      */
-    @Volatile
-    private var unfinished: Unfinished? = null
+    private val unfinishedByAudio = java.util.concurrent.ConcurrentHashMap<String, Unfinished>()
+
+    private val partsDirSeq = java.util.concurrent.atomic.AtomicLong(0L)
+
+    internal fun clearUnfinishedFor(audio: File) {
+        unfinishedByAudio.remove(audio.absolutePath)
+    }
 
     internal fun resetUnfinished() {
-        unfinished = null
+        unfinishedByAudio.clear()
     }
 
     /**
@@ -138,7 +144,8 @@ object ImportTranscriber {
         if (preparesFor(audio, account.providerId, onDevice)) {
             onProgress(ImportProgress(ImportStage.PREPARE))
         }
-        val pieces = split(appContext, audio, account.providerId, onDevice)
+        val split = split(appContext, audio, account.providerId, onDevice)
+        val pieces = split.files
         val partCount = pieces.size
         val language = prefs.dictate.activeInputLanguage.get().takeIf { it != DictateLanguages.DETECT }
         val job = listOf(
@@ -149,6 +156,7 @@ object ImportTranscriber {
             audio = audio,
             pieces = pieces,
             job = job,
+            ownedDir = split.ownedDir,
             onResume = { done, total -> Log.i(LOG_TAG, "import resumes after $done of $total piece(s)") },
         ) { index, piece ->
             val part = index + 1
@@ -195,18 +203,21 @@ object ImportTranscriber {
     }
 
     /**
-     * Runs [onPart] across [pieces], resuming from [unfinished] when [job] matches and always deleting
-     * temporary split files (never [audio] itself) on completion, error, or cancellation.
+     * Runs [onPart] across [pieces], resuming from [unfinishedByAudio] for [audio] when [job] matches
+     * and always deleting temporary split files (and [ownedDir], never [audio] itself) on completion,
+     * error, or cancellation.
      */
     internal suspend fun transcribePieces(
         audio: File,
         pieces: List<File>,
         job: List<Any?>,
+        ownedDir: File? = null,
         onResume: (resumedCount: Int, totalCount: Int) -> Unit = { _, _ -> },
         onPart: suspend (index: Int, piece: File) -> String,
     ): List<String> {
-        val resumed = unfinished?.takeIf { it.job == job }?.texts
-        if (resumed == null) unfinished = null
+        val key = audio.absolutePath
+        val resumed = unfinishedByAudio[key]?.takeIf { it.job == job }?.texts
+        if (resumed == null) unfinishedByAudio.remove(key)
         val parts = ArrayList(resumed.orEmpty())
         if (parts.isNotEmpty()) onResume(parts.size, pieces.size)
         try {
@@ -216,13 +227,14 @@ object ImportTranscriber {
                 val text = onPart(index, piece)
                 // A silent piece is kept too: the count of what is done is the place to go on from.
                 parts.add(text)
-                unfinished = Unfinished(job, parts.toList())
+                unfinishedByAudio[key] = Unfinished(job, parts.toList())
             }
-            unfinished = null
+            unfinishedByAudio.remove(key)
         } finally {
             // Only the pieces we made ourselves; the original belongs to the caller, which still needs
             // it for playback and for the history entry.
             for (piece in pieces) if (piece != audio) runCatching { piece.delete() }
+            ownedDir?.let { runCatching { it.deleteRecursively() } }
         }
         return parts
     }
@@ -252,7 +264,7 @@ object ImportTranscriber {
         audio: File,
         providerId: String,
         onDevice: Boolean,
-    ): List<File> {
+    ): SplitPieces {
         val limit = ProviderRegistry.maxUploadBytes(providerId)
         // 0 means "unknown", never "unlimited" — the one trap in this function. An unknown limit is
         // left to the provider to enforce; the error surfaces it.
@@ -260,17 +272,19 @@ object ImportTranscriber {
         val isVideo = ImportStages.looksLikeVideo(audio.name)
         // On-device has no upload at all, so nothing has to be cut for size — but a decode is still
         // what the engine wants, and a video still has to be unpacked.
-        if (!overLimit && !isVideo) return listOf(audio)
-        if (onDevice && !isVideo) return listOf(audio)
+        if (!overLimit && !isVideo) return SplitPieces(listOf(audio))
+        if (onDevice && !isVideo) return SplitPieces(listOf(audio))
 
-        val analysis = SpeechGate.analyze(appContext, audio)
-        if (analysis == null) {
-            // The VAD could not run (no model, or the decode failed). Nothing is guessed here: a file
-            // that is merely large is handed over as it is and the provider decides.
-            Log.i(LOG_TAG, "import split: no analysis, passing through (overLimit=$overLimit)")
-            return listOf(audio)
+        return SpeechGate.withAnalysis(appContext, audio) { analysis ->
+            if (analysis == null) {
+                // The VAD could not run (no model, or the decode failed). Nothing is guessed here: a file
+                // that is merely large is handed over as it is and the provider decides.
+                Log.i(LOG_TAG, "import split: no analysis, passing through (overLimit=$overLimit)")
+                SplitPieces(listOf(audio))
+            } else {
+                cut(appContext, audio, analysis, limit)
+            }
         }
-        return analysis.use { cut(appContext, audio, it, limit) }
     }
 
     /** Cuts the analysed audio into WAV pieces that fit [limit]; empty when nobody speaks in it. */
@@ -279,8 +293,8 @@ object ImportTranscriber {
         audio: File,
         analysis: SpeechGate.SpeechAnalysis,
         limit: Long,
-    ): List<File> {
-        if (!analysis.hasSpeech) return emptyList()
+    ): SplitPieces {
+        if (!analysis.hasSpeech) return SplitPieces(emptyList())
 
         // Budget in samples, from the byte budget: 16 kHz mono PCM16 is two bytes a sample. Without a
         // known limit the file is only being split because it is a video, so one piece is right.
@@ -288,17 +302,25 @@ object ImportTranscriber {
         val maxSamples = if (budgetBytes >= Int.MAX_VALUE.toLong() * 2) Int.MAX_VALUE
         else (budgetBytes / 2).toInt().coerceAtLeast(AudioDecode.TARGET_SAMPLE_RATE)
         val ranges = ImportChunkPlanner.plan(analysis.segments, analysis.audio.size, maxSamples)
-        if (ranges.isEmpty()) return emptyList()
+        if (ranges.isEmpty()) return SplitPieces(emptyList())
 
-        val dir = File(appContext.cacheDir, PARTS_DIR).apply { deleteRecursively(); mkdirs() }
+        val partsRoot = File(appContext.cacheDir, PARTS_DIR)
+        val dir = File(partsRoot, "parts_${System.nanoTime()}_${partsDirSeq.incrementAndGet()}").apply { mkdirs() }
         val out = ArrayList<File>(ranges.size)
         try {
+            val ctx = kotlin.coroutines.coroutineContext
             for ((i, range) in ranges.withIndex()) {
-                kotlin.coroutines.coroutineContext.ensureActive()
+                ctx.ensureActive()
                 val file = File(dir, "part_${i + 1}.wav")
                 // All of them or none: a piece that could not be written (a full disk) is text that would be missing
                 // from the transcript without a word about it.
-                if (!AudioWav.write(analysis.audio, file, listOf(intArrayOf(range.first, range.last + 1)))) {
+                if (!AudioWav.write(
+                        analysis.audio,
+                        file,
+                        listOf(intArrayOf(range.first, range.last + 1)),
+                        checkpoint = { ctx.ensureActive() },
+                    )
+                ) {
                     throw IOException(appContext.getString(R.string.dictate__file_read_error))
                 }
                 out.add(file)
@@ -308,7 +330,7 @@ object ImportTranscriber {
             throw t
         }
         Log.i(LOG_TAG, "import split: ${out.size} piece(s) from ${audio.length()} bytes, limit=$limit")
-        return out
+        return SplitPieces(out, ownedDir = dir)
     }
 
     private suspend fun transcribeOne(
@@ -331,32 +353,35 @@ object ImportTranscriber {
         // Per piece rather than over the whole file: a piece is bounded by the upload limit, and this
         // decodes what it is given into memory. On-device is skipped exactly as in the dictation path —
         // nothing is billed there, and the trade would be accuracy for nothing.
-        val speedPercent = prefs.dictate.audioSpeedUpPercent.get()
-        val spedUp = if (!onDevice && speedPercent > AudioSpeedUp.MIN_PERCENT) {
-            AudioSpeedUp.process(
-                audio,
-                File(appContext.cacheDir, "spd_${audio.nameWithoutExtension}.wav"),
-                speedPercent / 100f,
-            )
-        } else {
-            null
-        }
-        val source = spedUp ?: audio
-        // The container the user brought is the whole point of this screen, so it is also where a
-        // provider is most likely to be handed something it does not take (issue #322). A slice this
-        // function made is already WAV and passes straight through; a file small enough to go up whole
-        // is whatever the sharing app wrote. On-device decodes anything and needs no conversion.
-        val converted = if (onDevice) null else {
-            AudioConvert.toAccepted(appContext.cacheDir, source, preset.acceptedAudioContainers)
-        }
+        val derivedFiles = mutableListOf<File>()
         try {
+            val speedPercent = prefs.dictate.audioSpeedUpPercent.get()
+            val spedUp = if (!onDevice && speedPercent > AudioSpeedUp.MIN_PERCENT) {
+                val spedTarget = File(appContext.cacheDir, "spd_${System.nanoTime()}_${audio.nameWithoutExtension}.wav")
+                derivedFiles.add(spedTarget)
+                AudioSpeedUp.process(audio, spedTarget, speedPercent / 100f)
+            } else {
+                null
+            }
+            val source = spedUp ?: audio
+            // The container the user brought is the whole point of this screen, so it is also where a
+            // provider is most likely to be handed something it does not take (issue #322). A slice this
+            // function made is already WAV and passes straight through; a file small enough to go up whole
+            // is whatever the sharing app wrote. On-device decodes anything and needs no conversion.
+            val converted = if (onDevice) null else {
+                AudioConvert.toAccepted(
+                    appContext.cacheDir,
+                    source,
+                    preset.acceptedAudioContainers,
+                    onTargetSelected = { derivedFiles.add(it) },
+                )
+            }
             return transcribeFile(
                 appContext, prefs, account, preset, model, converted ?: source, language, onDevice, onUpload,
             )
         } finally {
-            converted?.let { runCatching { it.delete() } }
             // Never the original: it is the caller's, and the history entry is made from it.
-            spedUp?.let { runCatching { it.delete() } }
+            for (file in derivedFiles) if (file != audio) runCatching { file.delete() }
         }
     }
 

@@ -274,28 +274,86 @@ class DecodedAudioTest {
     }
 
     @Test
-    fun `speedUp process propagates coroutine cancellation and leaves no partial file`() = runBlocking {
+    fun `speedUp process and windowed wav write delete partial files when cancelled mid-write`() = runBlocking {
         withTempDir { dir ->
+            // 1. Mid-write cancellation inside AudioWav.write after the file has already been created on disk.
+            val partial = File(dir, "partial.wav")
+            val samples = FloatArray(150_000) { 0.25f }
+            val audio = DecodedAudio.Builder().use { builder ->
+                builder.append(samples, samples.size)
+                builder.build()
+            }
+            var windowsSeen = 0
+            var existedMidWrite = false
+            val wavCancelled = runCatching {
+                audio.use {
+                    AudioWav.write(it, partial) {
+                        windowsSeen++
+                        if (windowsSeen == 2) {
+                            existedMidWrite = partial.exists() && partial.length() > AudioWav.HEADER_SIZE
+                            throw CancellationException("mid-write cancel")
+                        }
+                    }
+                }
+            }
+            assertTrue(wavCancelled.exceptionOrNull() is CancellationException)
+            assertTrue(existedMidWrite, "partial file should exist on disk before mid-write cancellation")
+            assertFalse(partial.exists(), "partial file must be deleted on mid-write cancellation")
+
+            // 2. AudioSpeedUp.process cancellation mid-processing leaves no partial output file.
             val input = File(dir, "in.wav")
             val output = File(dir, "out.wav")
             assertTrue(
                 AudioWav.write(input, 16_000) { append ->
-                    append(FloatArray(16_000 * 4) { (0.5 * sin(2 * PI * 200 * it / 16_000)).toFloat() })
+                    // > 5 minutes of 16 kHz audio so AudioSpeedUp processes multiple 5-minute chunks.
+                    val chunk = FloatArray(16_000 * 60) { (0.5 * sin(2 * PI * 200 * it / 16_000)).toFloat() }
+                    repeat(6) { append(chunk) }
                 },
             )
             var sawCancel = false
             val job = launch(Dispatchers.Default) {
-                cancel()
                 try {
                     AudioSpeedUp.process(input, output, 1.5f)
                 } catch (_: CancellationException) {
                     sawCancel = true
                 }
             }
+            // Wait briefly until output starts being written (or job progresses), then cancel mid-run.
+            val deadline = System.nanoTime() + 2_000_000_000L
+            while (!output.exists() && job.isActive && System.nanoTime() < deadline) {
+                Thread.sleep(5)
+            }
+            job.cancel()
             job.join()
-            assertTrue(sawCancel)
-            assertFalse(output.exists())
+            assertTrue(sawCancel || job.isCancelled)
+            assertFalse(output.exists(), "AudioSpeedUp must leave no partial output after cancellation")
         }
+    }
+
+    @Test
+    fun `chunk planner midpoint does not overflow past half of Int MAX_VALUE`() {
+        // Past 18h38m at 16 kHz (1_073_741_824 samples), naive (gapStart + gapEnd) / 2 overflows Int.
+        val total = Int.MAX_VALUE
+        val s1 = 1_200_000_000..1_200_100_000
+        val s2 = 1_400_000_000..1_400_100_000
+        val s3 = 2_100_000_000..2_100_100_000
+        val ranges = dev.patrickgold.florisboard.dictate.importer.ImportChunkPlanner.plan(
+            segments = listOf(s1, s2, s3),
+            totalSamples = total,
+            maxSamples = 500_000_000,
+        )
+        assertEquals(3, ranges.size)
+        assertEquals(0, ranges.first().first)
+        assertEquals(total - 1, ranges.last().last)
+        for (i in ranges.indices) {
+            assertTrue(ranges[i].first >= 0)
+            assertTrue(ranges[i].last >= ranges[i].first)
+            if (i > 0) assertEquals(ranges[i - 1].last + 1, ranges[i].first)
+        }
+        // Cut between s1 and s2 lands halfway in the gap without wrapping negative.
+        assertEquals(1_300_050_000, ranges[0].last + 1)
+        // Cut between s2 and s3 lands halfway in the gap without wrapping negative.
+        assertEquals(1_750_050_000, ranges[1].last + 1)
     }
 
     private fun assertNear(expected: FloatArray, actual: FloatArray) {

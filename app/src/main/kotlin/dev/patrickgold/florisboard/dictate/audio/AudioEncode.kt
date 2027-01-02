@@ -132,7 +132,9 @@ object AudioEncode {
      */
     suspend fun transcodeToWav(input: File, output: File): File? = withContext(Dispatchers.Default) {
         val written = runCatching {
-            AudioDecode.decode(input) { ensureActive() }.use { audio -> AudioWav.write(audio, output) }
+            AudioDecode.decode(input) { ensureActive() }.use { audio ->
+                AudioWav.write(audio, output, checkpoint = { ensureActive() })
+            }
         }.getOrElse { error ->
             runCatching { output.delete() }
             if (error is CancellationException) throw error
@@ -194,10 +196,11 @@ object AudioEncode {
             // every buffer handed over is one fewer round through the drain loop.
         }
         val codec = MediaCodec.createEncoderByType(MediaFormat.MIMETYPE_AUDIO_AAC)
-        val muxer = MediaMuxer(output.absolutePath, MediaMuxer.OutputFormat.MUXER_OUTPUT_MPEG_4)
+        var muxer: MediaMuxer? = null
         var track = -1
         var muxing = false
         try {
+            muxer = MediaMuxer(output.absolutePath, MediaMuxer.OutputFormat.MUXER_OUTPUT_MPEG_4)
             codec.configure(format, null, null, MediaCodec.CONFIGURE_FLAG_ENCODE)
             codec.start()
             val info = MediaCodec.BufferInfo()
@@ -256,12 +259,17 @@ object AudioEncode {
                     }
                 }
             }
-            return muxing
+            if (!muxing) return false
+            // Require successful muxer finalization before reporting success so a truncated/unfinalized
+            // M4A is never uploaded.
+            muxing = false
+            muxer.stop()
+            return true
         } finally {
             runCatching { codec.stop() }
             runCatching { codec.release() }
-            if (muxing) runCatching { muxer.stop() }
-            runCatching { muxer.release() }
+            if (muxing) runCatching { muxer?.stop() }
+            runCatching { muxer?.release() }
         }
     }
 

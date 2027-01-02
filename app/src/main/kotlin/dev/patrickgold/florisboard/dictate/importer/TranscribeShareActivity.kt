@@ -53,6 +53,9 @@ class TranscribeShareActivity : ComponentActivity() {
     /** The file picked here when the screen was opened without one ([EXTRA_PICK], issue #408). */
     private val picked = mutableStateOf<List<Uri>?>(null)
 
+    /** Share copies owned by this screen instance, deleted individually when this screen finishes. */
+    private val ownedShareFiles = java.util.Collections.synchronizedList(mutableListOf<File>())
+
     private val picker = registerForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
         // Backing out of the picker means backing out of the whole screen: it was opened to transcribe
         // a file, and without one there is nothing here to read.
@@ -85,6 +88,7 @@ class TranscribeShareActivity : ComponentActivity() {
                             TranscribeShareScreen(
                                 uris = uris,
                                 onClose = { finish() },
+                                onShareFileOwned = { ownedShareFiles.add(it) },
                             )
                         }
                     }
@@ -95,13 +99,20 @@ class TranscribeShareActivity : ComponentActivity() {
 
     override fun onDestroy() {
         super.onDestroy()
-        // Finished with, one way or another: transcript read, cancelled, or backed out of. The copy in
-        // the cache existed for this screen alone — the history keeps its own in filesDir — and a
-        // shared video can be a hundred megabytes, so it goes with the screen rather than lying there
-        // until the next cold start clears the cache. Not while another of these screens is open, though: a second
-        // file shared right after closing the first is already being copied there when this one is destroyed.
+        // Finished with, one way or another: transcript read, cancelled, or backed out of. Delete
+        // only this screen's own share copy and unfinished resume record so another open share screen
+        // keeps its audio untouched. When the last screen closes, sweep any leftover cache directories.
         openScreens--
-        if (isFinishing && openScreens == 0) ImportTranscriber.clearCache(this)
+        if (isFinishing) {
+            val files = synchronized(ownedShareFiles) {
+                ownedShareFiles.toList().also { ownedShareFiles.clear() }
+            }
+            for (file in files) {
+                ImportTranscriber.clearUnfinishedFor(file)
+                runCatching { file.parentFile?.deleteRecursively() }
+            }
+            if (openScreens == 0) ImportTranscriber.clearCache(this)
+        }
     }
 
     companion object {
@@ -174,6 +185,7 @@ data class SharedFileInfo(
 
 /** 80 ms between copy progress reports — often enough to look live, rarely enough to be free. */
 private const val COPY_REPORT_INTERVAL_NANOS = 80_000_000L
+private val shareCopySeq = java.util.concurrent.atomic.AtomicLong(0L)
 
 /**
  * What the sharing app says about [uri] before anything is read from it.
@@ -222,7 +234,8 @@ fun copySharedFile(
     val resolved = header ?: readSharedFileHeader(context, uri)
     val safeName = resolved.displayName
     var size = resolved.sizeBytes
-    val dir = File(context.cacheDir, ImportTranscriber.SHARE_DIR).apply { deleteRecursively(); mkdirs() }
+    val shareRoot = File(context.cacheDir, ImportTranscriber.SHARE_DIR)
+    val dir = File(shareRoot, "share_${System.nanoTime()}_${shareCopySeq.incrementAndGet()}").apply { mkdirs() }
     val target = File(dir, safeName)
     val copied = runCatching {
         context.contentResolver.openInputStream(uri)?.use { input ->
@@ -250,7 +263,7 @@ fun copySharedFile(
         true
     }.getOrDefault(false)
     if (!copied || !target.exists() || target.length() == 0L) {
-        target.delete()
+        runCatching { dir.deleteRecursively() }
         return null
     }
     if (size <= 0L) size = target.length()

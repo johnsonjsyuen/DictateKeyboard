@@ -108,5 +108,13 @@ class RecognizerInputTest {
         val quietPieceAfterStage1 = floatArrayOf(0.0001f * wholeGain, -0.0001f * wholeGain)
         val raisedPiece = RecognizerInput.raiseQuiet(quietPieceAfterStage1, maxGain = remaining)
         assertEquals(0.0001f * RecognizerInput.MAX_GAIN, peakOf(raisedPiece), 1e-6f)
+
+        // Float-rounding boundary case (PCM peak 51 / 32768): combined gain must stay strictly <= MAX_GAIN.
+        val edgeGain = RecognizerInput.gainFor(51f / 32_768f)
+        val edgeRemaining = RecognizerInput.remainingMaxGain(edgeGain)
+        kotlin.test.assertTrue(
+            edgeGain * edgeRemaining <= RecognizerInput.MAX_GAIN,
+            "combined gain ${edgeGain * edgeRemaining} must not exceed ${RecognizerInput.MAX_GAIN}",
+        )
     }
 }

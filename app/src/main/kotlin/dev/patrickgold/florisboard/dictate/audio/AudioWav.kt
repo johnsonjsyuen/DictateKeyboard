@@ -43,14 +43,16 @@ internal object AudioWav {
         audio: DecodedAudio,
         output: File,
         ranges: List<IntArray> = listOf(intArrayOf(0, audio.size)),
-    ): Boolean = write(output, AudioDecode.TARGET_SAMPLE_RATE) { append ->
+        checkpoint: () -> Unit = {},
+    ): Boolean = write(output, AudioDecode.TARGET_SAMPLE_RATE, checkpoint) { append ->
         for (range in ranges) {
             val end = range[1].coerceIn(0, audio.size)
             var position = range[0].coerceIn(0, audio.size)
             while (position < end) {
-                val next = minOf(position + STEP, end)
-                append(audio.slice(position, next))
-                position = next
+                checkpoint()
+                val count = minOf(STEP, end - position)
+                append(audio.slice(position, position + count))
+                position += count
             }
         }
     }
@@ -59,7 +61,12 @@ internal object AudioWav {
      * The same for samples that come into being while they are written, so nobody knows yet how many there
      * will be: [produce] is given the function that appends some.
      */
-    fun write(output: File, sampleRate: Int, produce: (append: (FloatArray) -> Unit) -> Unit): Boolean {
+    fun write(
+        output: File,
+        sampleRate: Int,
+        checkpoint: () -> Unit = {},
+        produce: (append: (FloatArray) -> Unit) -> Unit,
+    ): Boolean {
         if (sampleRate <= 0) return false
         var written = false
         try {
@@ -68,12 +75,14 @@ internal object AudioWav {
                 file.write(ByteArray(HEADER_SIZE)) // placeholder; patched once the length is known
                 var bytes = 0L
                 produce { samples ->
+                    checkpoint()
                     if (samples.isEmpty()) return@produce
                     val pcm = ByteArray(samples.size * 2)
                     toPcm16(samples, 0, samples.size, pcm)
                     file.write(pcm)
                     bytes += pcm.size
                 }
+                checkpoint()
                 file.seek(0)
                 file.write(header(sampleRate, channels = 1, bitsPerSample = 16, dataLen = bytes))
                 written = bytes > 0L

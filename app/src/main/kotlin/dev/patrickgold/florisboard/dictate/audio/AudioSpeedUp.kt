@@ -101,14 +101,17 @@ object AudioSpeedUp {
         var after = 0L
         val written = runCatching {
             AudioDecode.decode(input) { ensureActive() }.use { audio ->
-                audio.size >= MIN_SAMPLES && AudioWav.write(output, rateHz) { append ->
-                    for (start in 0 until audio.size step DecodedAudio.MEMORY_SAMPLES) {
+                audio.size >= MIN_SAMPLES && AudioWav.write(output, rateHz, checkpoint = { ensureActive() }) { append ->
+                    var start = 0
+                    while (start < audio.size) {
                         ensureActive()
-                        val samples = audio.slice(start, start + DecodedAudio.MEMORY_SAMPLES)
+                        val count = minOf(DecodedAudio.MEMORY_SAMPLES, audio.size - start)
+                        val samples = audio.slice(start, start + count)
                         val sped = stretch(samples, rate)
                         append(sped)
                         before += samples.size
                         after += sped.size
+                        start += count
                     }
                 }
             }

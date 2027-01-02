@@ -66,8 +66,9 @@ internal class DecodedAudio private constructor(
         var position = 0
         while (position < size) {
             checkpoint()
-            for (sample in slice(position, position + BLOCK)) peak = maxOf(peak, abs(sample))
-            position += BLOCK
+            val count = minOf(BLOCK, size - position)
+            for (sample in slice(position, position + count)) peak = maxOf(peak, abs(sample))
+            position += count
         }
         return peak
     }
@@ -85,7 +86,7 @@ internal class DecodedAudio private constructor(
         fun read(from: Int, into: FloatArray) {
             for (i in into.indices) {
                 val at = from + i
-                if (at < bufferStart || at >= bufferStart + bufferCount) fill(at)
+                if (at < bufferStart || at - bufferStart >= bufferCount) fill(at)
                 val byte = (at - bufferStart) * 2
                 val sample = (buffer[byte].toInt() and 0xff) or (buffer[byte + 1].toInt() shl 8)
                 into[i] = sample / 32768.0f
@@ -115,7 +116,7 @@ internal class DecodedAudio private constructor(
             require(count in 0..samples.size) { "invalid sample count $count for buffer of ${samples.size}" }
             if (count == 0) return
             check(count <= Int.MAX_VALUE - size) { "recording too long" }
-            if (disk == null && size + count > memorySamples) moveToDisk()
+            if (disk == null && size > memorySamples - count) moveToDisk()
             val file = disk
             if (file != null) write(file, samples, count) else store(samples, count)
             size += count
