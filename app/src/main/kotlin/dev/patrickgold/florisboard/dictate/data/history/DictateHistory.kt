@@ -17,7 +17,6 @@ import androidx.room.Dao
 import androidx.room.Database
 import androidx.room.Entity
 import androidx.room.Insert
-import androidx.room.OnConflictStrategy
 import androidx.room.PrimaryKey
 import androidx.room.Query
 import androidx.room.Room
@@ -36,8 +35,6 @@ import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.Serializable
-import kotlinx.serialization.encodeToString
-import kotlinx.serialization.json.Json
 import java.io.File
 
 private const val DICTATE_HISTORY_TABLE = "dictate_history"
@@ -109,6 +106,9 @@ interface DictateHistoryDao {
     @Query("SELECT * FROM $DICTATE_HISTORY_TABLE ORDER BY pinned DESC, createdAt DESC")
     fun getAllAsFlow(): Flow<List<DictateHistoryEntry>>
 
+    @Query("SELECT * FROM $DICTATE_HISTORY_TABLE ORDER BY pinned DESC, createdAt DESC")
+    suspend fun getAllPinnedFirst(): List<DictateHistoryEntry>
+
     @Query("SELECT * FROM $DICTATE_HISTORY_TABLE ORDER BY createdAt DESC")
     suspend fun getAllNewestFirst(): List<DictateHistoryEntry>
 
@@ -118,9 +118,6 @@ interface DictateHistoryDao {
     @Insert
     suspend fun insert(entry: DictateHistoryEntry): Long
 
-    @Insert(onConflict = OnConflictStrategy.IGNORE)
-    suspend fun restoreEntries(entries: List<DictateHistoryEntry>)
-
     // A successful re-transcribe also clears the failed flag (the recovery succeeded). [originalText] is
     // rewritten in the same statement on purpose: the new run produced its own raw transcript, and leaving
     // the previous one behind would pair a result with an "original" it never came from (issue #240).
@@ -129,12 +126,6 @@ interface DictateHistoryDao {
             "WHERE ${BaseColumns._ID} = :id"
     )
     suspend fun updateText(id: Long, text: String, originalText: String)
-
-    @Query(
-        "UPDATE $DICTATE_HISTORY_TABLE SET text = :text, originalText = :originalText, failed = :failed " +
-            "WHERE ${BaseColumns._ID} = :id"
-    )
-    suspend fun restoreRowState(id: Long, text: String, originalText: String, failed: Boolean)
 
     @Query("UPDATE $DICTATE_HISTORY_TABLE SET pinned = :pinned WHERE ${BaseColumns._ID} = :id")
     suspend fun setPinned(id: Long, pinned: Boolean)
@@ -219,120 +210,21 @@ object DictateHistoryStore {
     private val uniqueAudioSeq = java.util.concurrent.atomic.AtomicLong(0L)
 
     /**
-     * Coordinates fresh history publication (commit + post-commit sensitivity validation/compensation),
-     * snapshot readers ([exportAll], [flow]), [clearAll], and [importEntries] so neither backup nor
-     * reactive UI/bulk-export readers can observe a rejected sensitive row or resurrect cleared history.
+     * Serializes guarded history mutations ([recordFreshGuarded], [updateText], [completePending],
+     * [clearAll], [importEntries], [deleteById]) with snapshot readers ([exportAll], [flow]) so
+     * reactive UI, backup, and bulk-export readers never observe an in-flight transaction or
+     * transient uncommitted/rejected state.
      */
     private val publishMutex = Mutex()
 
-    @Serializable
-    internal data class PendingRollback(
-        val committedId: Long,
-        val evictedEntries: List<DictateHistoryEntry>,
-        val clearedAudioEntries: List<DictateHistoryEntry>,
-    )
-
-    private val rollbackJson = Json { ignoreUnknownKeys = true; encodeDefaults = true }
-    private val pendingRollbacks = java.util.concurrent.ConcurrentHashMap<Long, PendingRollback>()
-    @Volatile
-    private var rollbacksLoaded = false
-
-    private fun rollbackDir(context: Context): File =
-        File(context.applicationContext.filesDir, "dictate_history_rollbacks")
-
-    internal fun persistPendingRollbackToDir(dir: File, pending: PendingRollback) {
-        runCatching {
-            dir.mkdirs()
-            val payload = rollbackJson.encodeToString(pending)
-            val tmp = File(dir, "pending_${pending.committedId}.tmp")
-            val dest = File(dir, "pending_${pending.committedId}.json")
-            tmp.writeText(payload)
-            if (!tmp.renameTo(dest)) {
-                dest.writeText(payload)
-                tmp.delete()
-            }
-        }
-    }
-
-    internal fun deletePendingRollbackFromDir(dir: File, committedId: Long) {
-        runCatching { File(dir, "pending_${committedId}.json").delete() }
-    }
-
-    internal fun loadPersistedRollbacksFromDir(
-        dir: File,
-        target: MutableMap<Long, PendingRollback>,
-    ) {
-        val files = dir.listFiles { file ->
-            file.isFile && file.name.startsWith("pending_") && file.name.endsWith(".json")
-        } ?: return
-        for (file in files) {
-            val parsed = runCatching { rollbackJson.decodeFromString<PendingRollback>(file.readText()) }.getOrNull()
-            if (parsed != null) {
-                target.putIfAbsent(parsed.committedId, parsed)
-            }
-        }
-    }
-
-    private fun ensureRollbacksLoadedLocked(context: Context) {
-        if (rollbacksLoaded) return
-        loadPersistedRollbacksFromDir(rollbackDir(context), pendingRollbacks)
-        rollbacksLoaded = true
-    }
-
-    internal fun filterPendingRollbacks(
-        entries: List<DictateHistoryEntry>,
-        blockedIds: Set<Long> = pendingRollbacks.keys,
-    ): List<DictateHistoryEntry> =
-        if (blockedIds.isEmpty()) entries else entries.filter { it.id !in blockedIds }
-
-    internal suspend fun drainPendingRollbacks(
-        rollbacks: MutableMap<Long, PendingRollback> = pendingRollbacks,
-        onRemoved: (Long) -> Unit = {},
-        compensate: suspend (PendingRollback) -> Unit,
-    ) {
-        for (pending in rollbacks.values.toList()) {
-            val ok = runCatching { compensate(pending) }.isSuccess
-            if (ok && rollbacks.remove(pending.committedId, pending)) {
-                onRemoved(pending.committedId)
-            }
-        }
-    }
-
-    private suspend fun drainPendingRollbacksLocked(context: Context) {
-        ensureRollbacksLoadedLocked(context)
-        if (pendingRollbacks.isEmpty()) return
-        val database = db(context)
-        val dao = database.dao()
-        val dir = rollbackDir(context)
-        drainPendingRollbacks(
-            rollbacks = pendingRollbacks,
-            onRemoved = { id -> deletePendingRollbackFromDir(dir, id) },
-        ) { pending ->
-            database.withTransaction {
-                dao.delete(pending.committedId)
-                if (pending.evictedEntries.isNotEmpty()) {
-                    dao.restoreEntries(pending.evictedEntries)
-                }
-                for (entry in pending.clearedAudioEntries) {
-                    val path = entry.audioPath ?: continue
-                    dao.setAudio(entry.id, path, entry.audioBytes)
-                }
-            }
-        }
-    }
-
     internal suspend fun executeGuardedClearAll(
         publishLock: Mutex,
-        rollbacks: MutableMap<Long, PendingRollback>,
         deleteDbRows: suspend () -> Unit,
         deleteAudioFiles: () -> Unit,
-        clearPersistedRollbacks: () -> Unit,
     ) {
         publishLock.withLock {
             deleteDbRows()
             runCatching { deleteAudioFiles() }
-            rollbacks.clear()
-            runCatching { clearPersistedRollbacks() }
         }
     }
 
@@ -366,12 +258,15 @@ object DictateHistoryStore {
     }
 
     /**
-     * Reactive stream of all entries, newest first — for the settings screen and the in-keyboard panel.
-     * Treats Room emissions as invalidation signals and reads a fresh, filtered snapshot under
-     * [publishMutex] so transient commit/compensation states are never exposed.
+     * Reactive stream of all entries, pinned first then newest first — for the settings screen and
+     * the in-keyboard panel. Treats Room emissions as invalidation signals and reads a fresh snapshot
+     * under [publishMutex] so transient in-flight mutations are never exposed while preserving UI ordering.
      */
     fun flow(context: Context): Flow<List<DictateHistoryEntry>> =
-        guardedFlow(db(context).dao().getAllAsFlow()) { exportAll(context) }
+        guardedFlow(db(context).dao().getAllAsFlow()) { snapshotPinnedFirst(context) }
+
+    private suspend fun snapshotPinnedFirst(context: Context): List<DictateHistoryEntry> =
+        publishMutex.withLock { db(context).dao().getAllPinnedFirst() }
 
     suspend fun getById(context: Context, id: Long): DictateHistoryEntry? = db(context).dao().getById(id)
 
@@ -682,13 +577,17 @@ object DictateHistoryStore {
 
     /**
      * Atomically records a fresh (successful) history entry, links its audio (staged in cache first),
-     * enforces retention caps, and validates [isStillAllowed] inside ONE Room transaction:
-     * - No unvalidated row is ever visible to concurrent readers ([BackupScreen], [DictateHistoryExporter],
-     *   or UI observers) before the transaction passes its final privacy check and commits.
-     * - If [isStillAllowed] flips false at any point before commit, [PrivacyAbortedException] rolls
-     *   back BOTH the new row and all retention evictions, unlinks only newly staged/copied audio,
-     *   and preserves every existing legitimate entry and its audio file intact.
-     * - Evicted older audio files are deleted from disk ONLY after the transaction commits.
+     * enforces retention caps, and seals the privacy decision ([trySealForCommit]) inside ONE Room
+     * transaction under [publishMutex]:
+     * - No unvalidated row is ever committed or visible to concurrent readers ([BackupScreen],
+     *   [DictateHistoryExporter], or [flow]) because [trySealForCommit] linearizes the sensitivity
+     *   decision BEFORE SQLite commits.
+     * - If sensitivity latches at any point before sealing, [PrivacyAbortedException] rolls back BOTH
+     *   the new row and every retention eviction inside SQLite, unlinks only newly staged/unique audio,
+     *   and leaves existing legitimate entries and their WAV files untouched (with no post-commit
+     *   compensation or external marker files required across restarts).
+     * - Evicted older audio files are deleted from disk ONLY after the transaction commits, and
+     *   external export is enqueued ONLY if [isStillAllowed] remains true immediately before export.
      */
     suspend fun recordFreshGuarded(
         context: Context,
@@ -705,6 +604,7 @@ object DictateHistoryStore {
         audioFile: File? = null,
         forceAudio: Boolean = false,
         isStillAllowed: () -> Boolean = { true },
+        trySealForCommit: () -> Boolean = isStillAllowed,
         nowMs: Long = System.currentTimeMillis(),
     ): RecordResult? {
         if (text.isBlank()) return null
@@ -718,26 +618,10 @@ object DictateHistoryStore {
         val ageCutoff = if (maxAgeMs > 0L) nowMs - maxAgeMs else Long.MIN_VALUE
         val database = db(context)
         val dao = database.dao()
-        val compensate: suspend (PendingRollback) -> Unit = { pending ->
-            database.withTransaction {
-                dao.delete(pending.committedId)
-                if (pending.evictedEntries.isNotEmpty()) {
-                    dao.restoreEntries(pending.evictedEntries)
-                }
-                for (entry in pending.clearedAudioEntries) {
-                    val path = entry.audioPath ?: continue
-                    dao.setAudio(entry.id, path, entry.audioBytes)
-                }
-            }
-        }
-        val dir = rollbackDir(context)
         return executeAtomicFreshRecord(
             isStillAllowed = isStillAllowed,
+            trySealForCommit = trySealForCommit,
             publishLock = publishMutex,
-            pendingRollbacks = pendingRollbacks,
-            loadPersistedRollbacks = { ensureRollbacksLoadedLocked(context) },
-            persistPendingRollback = { pending -> persistPendingRollbackToDir(dir, pending) },
-            removePersistedRollback = { id -> deletePendingRollbackFromDir(dir, id) },
             stageAudio = if (shouldCopyAudio) {
                 {
                     val ext = audioFile!!.extension.takeIf { it.isNotEmpty() && it.length <= 8 } ?: "wav"
@@ -783,9 +667,6 @@ object DictateHistoryStore {
             deleteRow = { rowId -> dao.delete(rowId) },
             clearAudioRow = { rowId -> dao.clearAudio(rowId) },
             getEntry = { rowId -> dao.getById(rowId) },
-            compensatePostCommitRollback = { committedId, evictedEntries, clearedAudioEntries ->
-                compensate(PendingRollback(committedId, evictedEntries, clearedAudioEntries))
-            },
             fileExistsNonEmpty = { path ->
                 val file = File(path)
                 file.exists() && file.length() > 0L
@@ -797,11 +678,8 @@ object DictateHistoryStore {
 
     internal suspend fun executeAtomicFreshRecord(
         isStillAllowed: () -> Boolean,
+        trySealForCommit: () -> Boolean = isStillAllowed,
         publishLock: Mutex = Mutex(),
-        pendingRollbacks: MutableMap<Long, PendingRollback> = java.util.concurrent.ConcurrentHashMap(),
-        loadPersistedRollbacks: () -> Unit = {},
-        persistPendingRollback: (PendingRollback) -> Unit = {},
-        removePersistedRollback: (Long) -> Unit = {},
         stageAudio: () -> File?,
         runInTransaction: suspend (suspend () -> RecordResult) -> RecordResult,
         insertRow: suspend () -> Long,
@@ -814,11 +692,6 @@ object DictateHistoryStore {
         deleteRow: suspend (Long) -> Unit,
         clearAudioRow: suspend (Long) -> Unit,
         getEntry: suspend (Long) -> DictateHistoryEntry?,
-        compensatePostCommitRollback: suspend (
-            committedId: Long,
-            evictedEntries: List<DictateHistoryEntry>,
-            clearedAudioEntries: List<DictateHistoryEntry>,
-        ) -> Unit,
         fileExistsNonEmpty: (String) -> Boolean,
         deleteFile: (String) -> Unit,
         enqueueExport: (Long) -> Unit,
@@ -831,24 +704,8 @@ object DictateHistoryStore {
         }
         var publishedAudioPath: String? = null
         val filesToDeleteAfterCommit = mutableListOf<String>()
-        var evictedEntriesSnapshot: List<DictateHistoryEntry> = emptyList()
-        var clearedAudioEntriesSnapshot: List<DictateHistoryEntry> = emptyList()
         val committed = publishLock.withLock {
-            loadPersistedRollbacks()
-            // Drain any previously failed compensating rollbacks before mutating history.
-            drainPendingRollbacks(
-                rollbacks = pendingRollbacks,
-                onRemoved = removePersistedRollback,
-            ) { pending ->
-                compensatePostCommitRollback(pending.committedId, pending.evictedEntries, pending.clearedAudioEntries)
-            }
-            // Refuse new publication while an earlier compensating rollback remains unresolved so
-            // overlapping failed rollbacks can never evict and later resurrect a rejected sensitive row.
-            if (pendingRollbacks.isNotEmpty()) {
-                stagedCacheFile?.let { runCatching { deleteFile(it.absolutePath) } }
-                return@withLock null
-            }
-            val txResult = try {
+            try {
                 runInTransaction {
                     if (!isStillAllowed()) throw PrivacyAbortedException()
                     val id = insertRow()
@@ -877,13 +734,9 @@ object DictateHistoryStore {
                     }
                     if (!isStillAllowed()) throw PrivacyAbortedException()
                     val audioKept = getEntry(id)?.audioPath?.let(fileExistsNonEmpty) == true
-                    // Final privacy check immediately before transaction commit — zero I/O or Room
-                    // mutations happen after this check, so rejected entries never commit or evict.
-                    if (!isStillAllowed()) throw PrivacyAbortedException()
-                    // Exclude the newly inserted row [id] (and any pending rollback IDs) from restoration
-                    // snapshots so compensation can never reinsert a rejected sensitive entry.
-                    evictedEntriesSnapshot = plan.entriesToDelete.filter { it.id != id && it.id !in pendingRollbacks.keys }
-                    clearedAudioEntriesSnapshot = plan.audioToClear.filter { it.id != id && it.id !in pendingRollbacks.keys }
+                    // Linearize and seal the history-publication decision atomically BEFORE SQLite commits:
+                    // if sensitivity already latched, abort and let SQLite roll back insert + prune cleanly.
+                    if (!trySealForCommit()) throw PrivacyAbortedException()
                     filesToDeleteAfterCommit.addAll(stagedEvicted)
                     RecordResult(id = id, audioKept = audioKept)
                 }
@@ -898,33 +751,6 @@ object DictateHistoryStore {
                 publishedAudioPath?.let { runCatching { deleteFile(it) } }
                 throw t
             }
-            // Hold [publishLock] through post-commit validation and any compensating rollback so
-            // concurrent readers (BackupScreen, reactive UI flow, bulk export) never observe a rejected row.
-            if (!isStillAllowed()) {
-                val pending = PendingRollback(
-                    committedId = txResult.id,
-                    evictedEntries = evictedEntriesSnapshot,
-                    clearedAudioEntries = clearedAudioEntriesSnapshot,
-                )
-                // Persist durability marker AND register in memory BEFORE attempting compensation so
-                // even a DB failure followed by process restart keeps the row hidden and retries rollback.
-                pendingRollbacks[txResult.id] = pending
-                persistPendingRollback(pending)
-                val compensated = runCatching {
-                    compensatePostCommitRollback(
-                        pending.committedId,
-                        pending.evictedEntries,
-                        pending.clearedAudioEntries,
-                    )
-                }.isSuccess
-                if (compensated && pendingRollbacks.remove(txResult.id, pending)) {
-                    removePersistedRollback(txResult.id)
-                }
-                stagedCacheFile?.let { runCatching { deleteFile(it.absolutePath) } }
-                publishedAudioPath?.let { runCatching { deleteFile(it) } }
-                return@withLock null
-            }
-            txResult
         } ?: return null
         stagedCacheFile?.let {
             if (it.absolutePath != publishedAudioPath) runCatching { deleteFile(it.absolutePath) }
@@ -942,8 +768,9 @@ object DictateHistoryStore {
 
     /**
      * Overwrites an existing entry's transcript in place (used when re-transcribing its audio),
-     * guarded transactionally by [isStillAllowed] inside [NonCancellable] so cancellation during
-     * Room transaction commit can never bypass post-commit validation or compensating restoration.
+     * serialized under [publishMutex] and [NonCancellable] with a single SQLite transaction sealed
+     * via [trySealForCommit] so readers never see rejected text and cancellation never leaves a
+     * sensitive update committed.
      */
     suspend fun updateText(
         context: Context,
@@ -951,18 +778,17 @@ object DictateHistoryStore {
         text: String,
         originalText: String = "",
         isStillAllowed: () -> Boolean = { true },
+        trySealForCommit: () -> Boolean = isStillAllowed,
     ): Boolean {
         val database = db(context)
         val dao = database.dao()
         return executeGuardedUpdateText(
             text = text,
             isStillAllowed = isStillAllowed,
+            trySealForCommit = trySealForCommit,
+            publishLock = publishMutex,
             runInTransaction = { block -> database.withTransaction { block() } },
-            loadRow = { dao.getById(id) },
             updateRow = { dao.updateText(id, text, originalText) },
-            restoreRow = { previous ->
-                dao.restoreRowState(previous.id, previous.text, previous.originalText, previous.failed)
-            },
             enqueueExport = { DictateHistoryExporter.enqueue(context, id) },
         )
     }
@@ -970,35 +796,33 @@ object DictateHistoryStore {
     internal suspend fun executeGuardedUpdateText(
         text: String,
         isStillAllowed: () -> Boolean,
+        trySealForCommit: () -> Boolean = isStillAllowed,
+        publishLock: Mutex = Mutex(),
         runInTransaction: suspend (suspend () -> Boolean) -> Boolean,
-        loadRow: suspend () -> DictateHistoryEntry?,
         updateRow: suspend () -> Unit,
-        restoreRow: suspend (DictateHistoryEntry) -> Unit,
         enqueueExport: () -> Unit,
     ): Boolean {
         if (text.isBlank() || !isStillAllowed()) return false
         val succeeded = withContext(NonCancellable) {
-            if (!isStillAllowed()) return@withContext false
-            var previousRow: DictateHistoryEntry? = null
-            val committed = try {
-                runInTransaction {
-                    if (!isStillAllowed()) throw PrivacyAbortedException()
-                    previousRow = loadRow()
-                    updateRow()
-                    if (!isStillAllowed()) throw PrivacyAbortedException()
-                    true
+            publishLock.withLock {
+                if (!isStillAllowed()) return@withLock false
+                val committed = try {
+                    runInTransaction {
+                        if (!isStillAllowed()) throw PrivacyAbortedException()
+                        updateRow()
+                        if (!trySealForCommit()) throw PrivacyAbortedException()
+                        true
+                    }
+                } catch (_: PrivacyAbortedException) {
+                    false
                 }
-            } catch (_: PrivacyAbortedException) {
-                false
+                if (!committed) return@withLock false
+                if (isStillAllowed()) {
+                    // The file already in the export folder now says something this entry no longer does.
+                    enqueueExport()
+                }
+                true
             }
-            if (!committed) return@withContext false
-            if (!isStillAllowed()) {
-                previousRow?.let { prev -> runCatching { restoreRow(prev) } }
-                return@withContext false
-            }
-            // The file already in the export folder now says something this entry no longer does.
-            enqueueExport()
-            true
         }
         currentCoroutineContext().ensureActive()
         return succeeded
@@ -1008,10 +832,9 @@ object DictateHistoryStore {
      * Turns the placeholder row written when the audio was sent (issue #358) into the finished dictation:
      * the transcript replaces the placeholder and [DictateHistoryDao.updateText] clears the failed flag.
      *
-     * [keepAudio] is the audio-retention preference. The placeholder had to force the WAV in — a
-     * dictation that never comes back has nothing else to recover from — but retention governs
-     * *successful* dictations, so a success with retention off drops it again here. Without this the
-     * change would quietly start keeping everyone's audio.
+     * Serialized under [publishMutex] and [NonCancellable] with a single SQLite transaction sealed
+     * via [trySealForCommit]: if sensitivity latches before sealing, SQLite rolls back the update and
+     * the pending row + audio are deleted under [publishMutex] before any reader can observe it.
      */
     suspend fun completePending(
         context: Context,
@@ -1020,62 +843,96 @@ object DictateHistoryStore {
         originalText: String = "",
         keepAudio: Boolean,
         isStillAllowed: () -> Boolean = { true },
+        trySealForCommit: () -> Boolean = isStillAllowed,
     ): Boolean {
-        val dao = db(context).dao()
+        val database = db(context)
+        val dao = database.dao()
         return executeCompletePending(
             text = text,
             keepAudio = keepAudio,
             isStillAllowed = isStillAllowed,
+            trySealForCommit = trySealForCommit,
+            publishLock = publishMutex,
+            runInTransaction = { block -> database.withTransaction { block() } },
             updateText = { dao.updateText(id, text, originalText) },
-            clearAudio = {
-                dao.getById(id)?.audioPath?.let { runCatching { File(it).delete() } }
-                dao.clearAudio(id)
-            },
-            deleteRow = { deleteById(context, id) },
+            readAudioPath = { dao.getById(id)?.audioPath },
+            clearAudioRow = { dao.clearAudio(id) },
+            deleteFile = { path -> File(path).delete() },
+            deleteRowLocked = { deleteByIdLocked(context, id) },
             enqueueExport = { DictateHistoryExporter.enqueue(context, id) },
         )
     }
 
-    /**
-     * Completes a pending history row while rechecking [isStillAllowed] both before mutation and
-     * immediately before enqueuing external export. If sensitivity latches before or during the update,
-     * rolls back by deleting the row and its audio inside [NonCancellable] and never enqueues export.
-     */
     internal suspend fun executeCompletePending(
         text: String,
         keepAudio: Boolean,
         isStillAllowed: () -> Boolean,
+        trySealForCommit: () -> Boolean = isStillAllowed,
+        publishLock: Mutex = Mutex(),
+        runInTransaction: suspend (suspend () -> String?) -> String?,
         updateText: suspend () -> Unit,
-        clearAudio: suspend () -> Unit,
-        deleteRow: suspend () -> Unit,
+        readAudioPath: suspend () -> String?,
+        clearAudioRow: suspend () -> Unit,
+        deleteFile: (String) -> Unit,
+        deleteRowLocked: suspend () -> Unit,
         enqueueExport: () -> Unit,
     ): Boolean {
-        if (text.isBlank() || !isStillAllowed()) {
-            withContext(NonCancellable) { runCatching { deleteRow() } }
+        val audioToDelete: String?
+        val committed = withContext(NonCancellable) {
+            publishLock.withLock {
+                if (text.isBlank() || !isStillAllowed()) {
+                    runCatching { deleteRowLocked() }
+                    audioToDelete = null
+                    return@withLock false
+                }
+                var stagedAudioToDelete: String? = null
+                val ok = try {
+                    stagedAudioToDelete = runInTransaction {
+                        if (!isStillAllowed()) throw PrivacyAbortedException()
+                        updateText()
+                        val clearedPath = if (!keepAudio) {
+                            val path = readAudioPath()
+                            clearAudioRow()
+                            path
+                        } else {
+                            null
+                        }
+                        if (!trySealForCommit()) throw PrivacyAbortedException()
+                        clearedPath
+                    }
+                    true
+                } catch (_: PrivacyAbortedException) {
+                    runCatching { deleteRowLocked() }
+                    false
+                }
+                audioToDelete = if (ok) stagedAudioToDelete else null
+                ok
+            }
+        }
+        if (!committed) {
+            currentCoroutineContext().ensureActive()
             return false
         }
-        updateText()
-        if (!keepAudio) {
-            clearAudio()
+        audioToDelete?.let { path -> runCatching { deleteFile(path) } }
+        if (isStillAllowed()) {
+            // Only now is there a transcript to export (issue #379) — the placeholder written when the audio
+            // was sent carried a caption, not a dictation. Queued after the audio and sensitivity checks above,
+            // so a sensitive session or dropped recording cannot be exported on the way out.
+            enqueueExport()
         }
-        if (!isStillAllowed()) {
-            withContext(NonCancellable) { runCatching { deleteRow() } }
-            return false
-        }
-        // Only now is there a transcript to export (issue #379) — the placeholder written when the audio
-        // was sent carried a caption, not a dictation. Queued after the audio and sensitivity checks above,
-        // so a sensitive session or dropped recording cannot be exported on the way out.
-        enqueueExport()
+        currentCoroutineContext().ensureActive()
         return true
     }
 
     /**
      * Drops the placeholder row again (issue #358) for an attempt that ended in neither a transcript nor
-     * a failure — silence, or a model echoing the style prompt back. Neither logs anything today, and a
-     * red "failed" entry for a recording that simply had no words in it would be a lie with a retry
-     * button on it.
+     * a failure — silence, or a model echoing the style prompt back.
      */
     suspend fun deleteById(context: Context, id: Long) {
+        publishMutex.withLock { deleteByIdLocked(context, id) }
+    }
+
+    private suspend fun deleteByIdLocked(context: Context, id: Long) {
         val dao = db(context).dao()
         executeDeleteById(
             id = id,
@@ -1119,24 +976,18 @@ object DictateHistoryStore {
         db(context).dao().delete(entry.id)
     }
 
-    /**
-     * Clears the whole history and every retained audio file, serialized with publication so queued
-     * rollback snapshots are invalidated once deletion succeeds and can never resurrect erased rows.
-     */
+    /** Clears the whole history and every retained audio file, serialized under [publishMutex]. */
     suspend fun clearAll(context: Context) {
         executeGuardedClearAll(
             publishLock = publishMutex,
-            rollbacks = pendingRollbacks,
             deleteDbRows = { db(context).dao().deleteAll() },
             deleteAudioFiles = { audioDir(context).deleteRecursively() },
-            clearPersistedRollbacks = { rollbackDir(context).deleteRecursively() },
         )
     }
 
-    /** All entries (newest first) — for backup, bulk export, and guarded reactive snapshots. */
+    /** All entries (newest first) — for backup and bulk export, serialized under [publishMutex]. */
     suspend fun exportAll(context: Context): List<DictateHistoryEntry> = publishMutex.withLock {
-        drainPendingRollbacksLocked(context)
-        filterPendingRollbacks(db(context).dao().getAllNewestFirst())
+        db(context).dao().getAllNewestFirst()
     }
 
     /**
@@ -1159,10 +1010,6 @@ object DictateHistoryStore {
         if (replace) {
             dao.deleteAll()
             runCatching { audioDir(context).deleteRecursively() }
-            pendingRollbacks.clear()
-            runCatching { rollbackDir(context).deleteRecursively() }
-        } else {
-            drainPendingRollbacksLocked(context)
         }
         val destDir = audioDir(context)
         for (entry in entries) {

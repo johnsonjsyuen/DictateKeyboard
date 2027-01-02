@@ -2061,14 +2061,35 @@ object DictateController {
         var sensitive: Boolean = false
             private set
 
+        @Volatile
+        var historyCommitSealed: Boolean = false
+            private set
+
+        @Synchronized
         fun reset() {
             sensitive = false
+            historyCommitSealed = false
         }
 
+        @Synchronized
         fun onFocusChanged(isPassword: Boolean, clearCaption: () -> Unit) {
             if (!isPassword) return
             sensitive = true
             clearCaption()
+        }
+
+        /**
+         * Atomically linearizes the final history-publication decision with [onFocusChanged]:
+         * - Returns `false` if sensitivity has already latched (aborting the SQLite transaction).
+         * - Returns `true` and marks [historyCommitSealed] if non-sensitive at the commit boundary;
+         *   any later password focus still sets [sensitive] for downstream clipboard/Resend/export
+         *   guards without invalidating the sealed SQLite commit.
+         */
+        @Synchronized
+        fun trySealForHistoryCommit(): Boolean {
+            if (sensitive) return false
+            historyCommitSealed = true
+            return true
         }
     }
 
@@ -3906,9 +3927,19 @@ object DictateController {
         }
         currentCoroutineContext().ensureActive()
         if (!shouldCommit()) return
+        val trySealForHistoryCommit: () -> Boolean = {
+            if (isSensitiveForPersistence() == true) {
+                false
+            } else if (sessionTarget == OutputTarget.OVERLAY) {
+                sessionSensitivity.trySealForHistoryCommit()
+            } else {
+                true
+            }
+        }
         val audioKeptInHistory = recordHistory(
             appContext, dictated, originalForHistory, recordedSeconds, capture, reworded = isLive,
             isSensitiveOverride = isSensitiveForPersistence,
+            trySealForCommit = trySealForHistoryCommit,
         )
         currentCoroutineContext().ensureActive()
         if (!shouldCommit()) return
@@ -6220,6 +6251,7 @@ object DictateController {
         capture: HistoryCapture?,
         reworded: Boolean,
         isSensitiveOverride: () -> Boolean? = { null },
+        trySealForCommit: () -> Boolean = { isSensitiveOverride() != true },
     ): Boolean {
         if (capture == null) return false
         val isSensitiveNow: suspend () -> Boolean = { isSensitiveOverride() ?: isSensitiveDictationField(appContext) }
@@ -6240,6 +6272,7 @@ object DictateController {
                         originalText = originalText,
                         keepAudio = prefs.dictate.historyAudioRetention.get(),
                         isStillAllowed = { isSensitiveOverride() != true },
+                        trySealForCommit = trySealForCommit,
                     )
                 },
             )
@@ -6256,6 +6289,7 @@ object DictateController {
                 text = text,
                 originalText = originalText,
                 isStillAllowed = { isSensitiveOverride() != true },
+                trySealForCommit = trySealForCommit,
             )
             currentCoroutineContext().ensureActive()
             return false
@@ -6276,6 +6310,7 @@ object DictateController {
                 audioFile = capture.audioFile,
                 forceAudio = capture.forceAudio,
                 isStillAllowed = { isSensitiveOverride() != true },
+                trySealForCommit = trySealForCommit,
             )?.audioKept == true
         }
     }
