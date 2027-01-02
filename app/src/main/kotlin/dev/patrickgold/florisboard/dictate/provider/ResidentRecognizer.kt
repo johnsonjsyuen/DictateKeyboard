@@ -34,6 +34,7 @@ internal class ResidentRecognizer(
     fun decode(samples: FloatArray, checkActive: () -> Unit): String {
         if (samples.isEmpty()) return ""
         return withModel(checkActive, cpu = { it.decode(samples) }) { worker ->
+            if (Build.VERSION.SDK_INT < 27) error("Shared memory unavailable")
             val (text, stillAccelerated) = worker.dictate(samples, language)
             if (!stillAccelerated) dropGpu("native-fallback")
             text
@@ -50,7 +51,6 @@ internal class ResidentRecognizer(
             try {
                 val worker = remote ?: OfflineOptimization.connection(dir.name)
                 return worker.duringDecode(checkActive) {
-                    if (Build.VERSION.SDK_INT < 27) error("Shared memory unavailable")
                     if (remote == null) {
                         remote = worker
                         check(worker.openClDevice() == selection.driver) { "driver-changed" }
