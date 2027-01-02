@@ -4017,6 +4017,7 @@ object DictateController {
         val newValid = audioFile != null && audioFile.exists() && audioFile.length() > 0L
 
         if (wasSegmented) {
+            val segStashGen = stashGen!!
             // Serialize with any in-flight flushSegment() rotate() via segmentMutex so a cut renamed just
             // before stop() is collected in order instead of lost or transcribed by a stale coroutine.
             // Stage into a unique file first and commit to [dest] under [stashDestLock] only if this
@@ -4024,38 +4025,38 @@ object DictateController {
             deferredOfferRequested = false
             stashJob?.cancel()
             stashJob = scope.launch(start = CoroutineStart.UNDISPATCHED) {
-                val priorSegments = withContext(NonCancellable) {
-                    segmentMutex.withLock {
-                        if (segmentStashingGeneration != stashGen) {
-                            // A newer recording already cleared/claimed segmented state; do not touch it.
-                            return@withLock emptyList<File>()
-                        }
-                        segmentStashingGeneration = null
-                        val files = segmentAudioFiles.toSortedMap().values.filter { it.exists() && it.length() > 0L }
-                        resetSegmentedState(incrementGeneration = false)
-                        files
-                    }
-                }
-                if (instantRecording || stashGen != segmentGeneration) {
-                    withContext(NonCancellable + Dispatchers.IO) {
-                        priorSegments.forEach { runCatching { it.delete() } }
-                        audioFile?.takeIf { it.exists() }?.delete()
-                        carry?.takeIf { it.exists() }?.delete()
-                    }
-                    if (instantRecording && stashGen == segmentGeneration) clearInterruptedAudioPref()
-                    return@launch
-                }
-                val orderedParts = buildList {
-                    addAll(priorSegments)
-                    carry?.takeIf { it.exists() && it.length() > 0L }?.let(::add)
-                    if (newValid) add(audioFile!!)
-                }
-                val stamp = SystemClock.elapsedRealtimeNanos()
-                val mergedTemp = File(appContext.cacheDir, "dictate_stash_${stamp}.wav")
-                val stagedDest = File(appContext.cacheDir, "dictate_stash_staged_${stamp}.wav")
                 var published = false
-                stashPublishingGen = stashGen
+                stashPublishingGen = segStashGen
                 try {
+                    val priorSegments = withContext(NonCancellable) {
+                        segmentMutex.withLock {
+                            if (segmentStashingGeneration != segStashGen) {
+                                // A newer recording already cleared/claimed segmented state; do not touch it.
+                                return@withLock emptyList<File>()
+                            }
+                            segmentStashingGeneration = null
+                            val files = segmentAudioFiles.toSortedMap().values.filter { it.exists() && it.length() > 0L }
+                            resetSegmentedState(incrementGeneration = false)
+                            files
+                        }
+                    }
+                    if (instantRecording || segStashGen != segmentGeneration) {
+                        withContext(NonCancellable + Dispatchers.IO) {
+                            priorSegments.forEach { runCatching { it.delete() } }
+                            audioFile?.takeIf { it.exists() }?.delete()
+                            carry?.takeIf { it.exists() }?.delete()
+                        }
+                        if (instantRecording && segStashGen == segmentGeneration) clearInterruptedAudioPref()
+                        return@launch
+                    }
+                    val orderedParts = buildList {
+                        addAll(priorSegments)
+                        carry?.takeIf { it.exists() && it.length() > 0L }?.let(::add)
+                        if (newValid) add(audioFile!!)
+                    }
+                    val stamp = SystemClock.elapsedRealtimeNanos()
+                    val mergedTemp = File(appContext.cacheDir, "dictate_stash_${stamp}.wav")
+                    val stagedDest = File(appContext.cacheDir, "dictate_stash_staged_${stamp}.wav")
                     val kept = withContext(NonCancellable + Dispatchers.IO) {
                         val staged = LongformRecovery.stashOrderedParts(
                             parts = orderedParts,
@@ -4067,17 +4068,17 @@ object DictateController {
                             return@withContext false
                         }
                         synchronized(stashDestLock) {
-                            if (stashGen != segmentGeneration || prefs.dictate.instantRecording.get()) {
+                            if (segStashGen != segmentGeneration || prefs.dictate.instantRecording.get()) {
                                 runCatching { stagedDest.delete() }
                                 false
                             } else {
                                 LongformRecovery.moveIntoPlace(stagedDest, dest).also { moved ->
-                                    if (moved) stashDestOwnerGen = stashGen
+                                    if (moved) stashDestOwnerGen = segStashGen
                                 }
                             }
                         }
                     }
-                    if (!isActive || stashGen != segmentGeneration) return@launch
+                    if (!isActive || segStashGen != segmentGeneration) return@launch
                     val keptSeconds: Long? = when {
                         kept && (newValid || priorSegments.isNotEmpty()) -> seconds
                         kept && carry != null -> savedCarrySeconds
@@ -4086,20 +4087,20 @@ object DictateController {
                     if (keptSeconds == null) {
                         clearInterruptedAudioPref()
                     } else {
-                        published = publishInterruptedAudio(stashGen, keptSeconds, wasLive)
+                        published = publishInterruptedAudio(segStashGen, keptSeconds, wasLive)
                     }
                 } finally {
                     if (!published) {
-                        cleanupUnpublishedStash(dest, stashGen)
+                        cleanupUnpublishedStash(dest, segStashGen)
                     }
-                    if (stashPublishingGen == stashGen) stashPublishingGen = null
+                    if (stashPublishingGen == segStashGen) stashPublishingGen = null
                 }
                 // Only surface the offer if the keyboard actually reopened while publication was in
                 // flight and is still visible; staying Idle while hidden avoids blocking instant
                 // recording if the user toggles it on before reopening the keyboard.
                 val shouldOffer = deferredOfferRequested
                 deferredOfferRequested = false
-                if (shouldOffer && published && stashGen == segmentGeneration && !prefs.dictate.instantRecording.get()) {
+                if (shouldOffer && published && segStashGen == segmentGeneration && !prefs.dictate.instantRecording.get()) {
                     maybeOfferInterruptedRecording(appContext)
                 }
             }
