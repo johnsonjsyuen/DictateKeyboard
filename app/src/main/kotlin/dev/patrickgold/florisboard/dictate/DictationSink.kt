@@ -158,14 +158,12 @@ class ImeDictationSink(context: Context) : DictationSink {
             val current = keyboardManager.fieldText(field) ?: return null
             return current.text.substring(0, current.cursor.coerceIn(0, current.text.length)).takeLast(length)
         }
-        // Raw editors (terminals, TYPE_NULL) do not expose surrounding text; returning null signals
-        // unreadable context so seamCaseOf() preserves provider casing instead of capitalizing commands.
-        if (editorInstance.activeInfo.isRawInputEditor ||
-            editorInstance.activeContent == dev.patrickgold.florisboard.ime.editor.EditorContent.Unspecified
-        ) {
-            return null
-        }
-        return editorInstance.activeContent.textBeforeSelection.takeLast(length)
+        return readableAppSurroundingText(
+            text = editorInstance.activeContent.textBeforeSelection.takeLast(length),
+            isRaw = editorInstance.activeInfo.isRawInputEditor,
+            isUnspecified = editorInstance.activeContent == dev.patrickgold.florisboard.ime.editor.EditorContent.Unspecified,
+            showsItsText = editorInstance.activeFieldShowsItsText(),
+        )
     }
 
     override fun textAfterCursor(length: Int): String? {
@@ -174,12 +172,12 @@ class ImeDictationSink(context: Context) : DictationSink {
             val end = current.selection?.last ?: current.cursor
             return current.text.substring(end.coerceIn(0, current.text.length)).take(length)
         }
-        if (editorInstance.activeInfo.isRawInputEditor ||
-            editorInstance.activeContent == dev.patrickgold.florisboard.ime.editor.EditorContent.Unspecified
-        ) {
-            return null
-        }
-        return editorInstance.activeContent.textAfterSelection.take(length)
+        return readableAppSurroundingText(
+            text = editorInstance.activeContent.textAfterSelection.take(length),
+            isRaw = editorInstance.activeInfo.isRawInputEditor,
+            isUnspecified = editorInstance.activeContent == dev.patrickgold.florisboard.ime.editor.EditorContent.Unspecified,
+            showsItsText = editorInstance.activeFieldShowsItsText(),
+        )
     }
 
     override fun performEnter(): Boolean {
@@ -328,3 +326,15 @@ class ImeDictationSink(context: Context) : DictationSink {
             TextKeyData(type = KeyType.ENTER_EDITING, code = KeyCode.ENTER, label = "enter")
     }
 }
+
+/**
+ * Preserves unavailable-context semantics (`null`) for raw, unspecified, or non-readable editors
+ * (including non-raw terminals whose InputConnection returns null for surrounding/extracted text),
+ * while returning `""` for genuinely empty rich editors so sentence-start casing still applies.
+ */
+internal fun readableAppSurroundingText(
+    text: String,
+    isRaw: Boolean,
+    isUnspecified: Boolean,
+    showsItsText: Boolean,
+): String? = if (isRaw || isUnspecified || !showsItsText) null else text

@@ -2113,10 +2113,9 @@ class KeyboardManager(context: Context) : InputKeyEventReceiver {
             KeyCode.DELETE -> handleBackwardDelete(OperationUnit.CHARACTERS)
             KeyCode.DELETE_WORD -> handleBackwardDelete(OperationUnit.WORDS)
             KeyCode.ENTER -> handleEnter()
-            KeyCode.ENTER_KEY_PRESS -> if (prefs.keyboard.enterSendsKeyPress.get()) {
-                handleEnterLineBreak()
-            } else {
-                handleEnterKeyPress()
+            KeyCode.ENTER_KEY_PRESS -> when (resolveEnterPopupAction(prefs.keyboard.enterSendsKeyPress.get())) {
+                EnterPopupAction.LITERAL_LINE_BREAK -> handleEnterLineBreak()
+                EnterPopupAction.KEY_PRESS -> handleEnterKeyPress()
             }
             KeyCode.FORWARD_DELETE -> handleForwardDelete(OperationUnit.CHARACTERS)
             KeyCode.FORWARD_DELETE_WORD -> handleForwardDelete(OperationUnit.WORDS)

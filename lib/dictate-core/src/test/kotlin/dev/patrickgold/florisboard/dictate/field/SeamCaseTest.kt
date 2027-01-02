@@ -195,10 +195,13 @@ class SeamCaseTest : FunSpec({
             "gestern angerufen." to "gestern angerufen",
             "Wir waren da. Dann gestern." to "Wir waren da. Dann gestern",
             "at 5." to "at 5",
-            // Decimals and URLs/domains drop their trailing sentence full stop so they do not double up before `.`
+            // Decimals and URLs/domains (including short domains) drop their trailing sentence full stop
+            // so they do not double up before `.`, while dotted abbreviations keep theirs.
             "It costs 3.50." to "It costs 3.50",
             "Visit example.com." to "Visit example.com",
             "See example.io." to "See example.io",
+            "Visit t.co." to "Visit t.co",
+            "Visit x.ai." to "Visit x.ai",
             // Kept: what the speaker may have meant, and dots that belong to an abbreviation
             "in the U.S." to "in the U.S.",
             "fruits, e.g." to "fruits, e.g.",

@@ -178,12 +178,15 @@ fun dropSeamFullStop(piece: String): String {
 
 /**
  * True when [token] (already stripped of its trailing dot) is an abbreviation containing internal dots
- * such as `U.S`, `e.g`, `z.B`, `e.V`, `a.m`, `Ph.D`, rather than a decimal (`3.50`) or domain (`example.com`).
+ * such as `U.S`, `e.g`, `z.B`, `e.V`, `a.m`, `Ph.D`, rather than a decimal (`3.50`) or domain
+ * (`example.com`, `t.co`, `x.ai`).
  */
 private fun isDottedAbbreviation(token: String): Boolean {
     val cleaned = token.trimStart { !it.isLetterOrDigit() }
     if (cleaned.isEmpty()) return false
     if (cleaned.lowercase() in ABBREVIATIONS) return true
     val parts = cleaned.split('.')
-    return parts.size >= 2 && parts.all { it.length in 1..2 && it.all(Char::isLetter) }
+    if (parts.size < 2 || parts.any { it.isEmpty() || !it.all(Char::isLetter) }) return false
+    return parts.all { it.length == 1 } ||
+        (parts.last().length == 1 && parts.all { it.length in 1..2 && it[0].isUpperCase() })
 }
