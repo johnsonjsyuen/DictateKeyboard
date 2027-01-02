@@ -106,7 +106,11 @@ object ClipboardFileStorage {
         }
     }
 
-    internal fun reconcileAbandonedRestoreFiles(destDir: FsFile, committedFileNames: Set<String>): Int {
+    internal fun reconcileAbandonedRestoreFiles(
+        destDir: FsFile,
+        committedFileNames: Set<String>,
+        deleteFile: (java.io.File) -> Boolean = { !it.exists() || it.delete() },
+    ): Int {
         val files = destDir.listFiles() ?: return 0
         var removed = 0
         for (file in files) {
@@ -114,25 +118,57 @@ object ClipboardFileStorage {
                 file.name.startsWith(RESTORE_TEMP_PREFIX) &&
                 file.name.endsWith(RESTORE_TEMP_SUFFIX)
             ) {
-                if (runCatching { file.delete() }.getOrDefault(false)) {
+                if (runCatching { deleteFile(file) }.getOrDefault(false)) {
                     removed++
                 }
             }
         }
         val journal = destDir.subFile(RESTORE_JOURNAL_NAME)
         if (journal.isFile) {
+            // If reading the journal fails, keep the journal intact for the next startup rather than
+            // treating it as empty and discarding crash-recovery evidence.
             val recorded = runCatching {
                 journal.readLines(Charsets.UTF_8).map { it.trim() }.filter { it.isNotEmpty() }.toSet()
-            }.getOrDefault(emptySet())
+            }.getOrNull() ?: return removed
+            val unresolved = linkedSetOf<String>()
             for (name in recorded) {
                 if (name in committedFileNames) continue
                 if ('/' in name || '\\' in name || name == "." || name == "..") continue
                 val target = destDir.subFile(name)
-                if (target.isFile && runCatching { target.delete() }.getOrDefault(false)) {
-                    removed++
+                if (target.isFile) {
+                    val deleted = runCatching { deleteFile(target) }.getOrDefault(false) && !target.exists()
+                    if (deleted) {
+                        removed++
+                    } else {
+                        unresolved.add(name)
+                    }
                 }
             }
-            runCatching { journal.delete() }
+            if (unresolved.isEmpty()) {
+                runCatching { journal.delete() }
+            } else {
+                // Retain only unresolved entries so the next startup retries cleaning them up.
+                runCatching {
+                    val tmp = java.io.File.createTempFile(".journal_", ".tmp", destDir)
+                    try {
+                        java.io.FileOutputStream(tmp).use { fos ->
+                            for (name in unresolved) {
+                                fos.write("$name\n".toByteArray(Charsets.UTF_8))
+                            }
+                            fos.flush()
+                            runCatching { fos.fd.sync() }
+                        }
+                        java.nio.file.Files.move(
+                            tmp.toPath(),
+                            journal.toPath(),
+                            java.nio.file.StandardCopyOption.REPLACE_EXISTING,
+                            java.nio.file.StandardCopyOption.ATOMIC_MOVE,
+                        )
+                    } finally {
+                        runCatching { tmp.delete() }
+                    }
+                }
+            }
         }
         return removed
     }

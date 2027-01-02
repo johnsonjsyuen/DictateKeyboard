@@ -111,12 +111,22 @@ internal data class ClipboardRestorePlan(
  * - Only URI keys that actually belong to accepted [itemsToInsert] are protected from [itemsToClose],
  *   so discarded over-capacity incoming items cannot suppress cleanup of replaced media.
  */
+/**
+ * Canonical storage identity for a clipboard media item: the numeric filename segment under
+ * `ClipboardMediaProvider` (shared across `/clips/images/<id>` and `/clips/videos/<id>`),
+ * falling back to full URI string when no path segment is available.
+ */
+internal fun clipboardMediaStorageKey(item: ClipboardItem): String? {
+    val uri = item.uri ?: return null
+    return uri.lastPathSegment?.takeIf { it.isNotBlank() } ?: uri.toString()
+}
+
 internal fun planClipboardRestore(
     existing: List<ClipboardItem>,
     replaceTypes: Set<ItemType>,
     incoming: List<ClipboardItem>,
     maxNonPinnedSize: Int? = null,
-    uriKey: (ClipboardItem) -> Any? = { it.uri },
+    uriKey: (ClipboardItem) -> Any? = ::clipboardMediaStorageKey,
 ): ClipboardRestorePlan {
     val keptUnticked = existing.filter { it.type !in replaceTypes }
     val remaining = keptUnticked
@@ -143,12 +153,14 @@ internal fun planClipboardRestore(
         dedupedIncoming
     }
     val itemsToInsert = acceptedPairs.map { it.second }
-    val protectedUris = acceptedPairs.mapNotNull { uriKey(it.first) }.toSet()
+    val retainedKeys = keptUnticked.mapNotNull(uriKey).toSet()
+    val acceptedKeys = acceptedPairs.mapNotNull { uriKey(it.first) }.toSet()
+    val protectedKeys = retainedKeys + acceptedKeys
     val itemsToClose = if (replaceTypes.isEmpty()) {
         emptyList()
     } else {
         existing.filter {
-            it.type in replaceTypes && (uriKey(it) == null || uriKey(it) !in protectedUris)
+            it.type in replaceTypes && (uriKey(it) == null || uriKey(it) !in protectedKeys)
         }
     }
     return ClipboardRestorePlan(
@@ -205,18 +217,19 @@ internal suspend fun runGuardedPreferenceImport(
 }
 
 /**
- * Filters [candidates] to only items whose media URI is no longer referenced by any row in
- * [remainingRows], preventing cleanup/deletion from unlinking a file reused by a committed row.
+ * Filters [candidates] to only items whose canonical media storage key is no longer referenced by
+ * any row in [remainingRows], preventing cleanup/deletion from unlinking a file reused by a committed
+ * row (including across `/clips/images/<id>` and `/clips/videos/<id>` sharing numeric storage IDs).
  */
 internal fun unreferencedMediaToDelete(
     candidates: List<ClipboardItem>,
     remainingRows: List<ClipboardItem>,
-    uriKey: (ClipboardItem) -> String? = { it.uri?.toString() },
+    uriKey: (ClipboardItem) -> String? = ::clipboardMediaStorageKey,
 ): List<ClipboardItem> {
-    val activeUris = remainingRows.mapNotNull(uriKey).toSet()
+    val activeKeys = remainingRows.mapNotNull(uriKey).toSet()
     return candidates.filter { item ->
         val key = uriKey(item)
-        key == null || key !in activeUris
+        key == null || key !in activeKeys
     }
 }
 
@@ -227,20 +240,25 @@ internal fun unreferencedMediaToDelete(
  *    rolls back ONLY newly created files and leaves existing history completely intact.
  * 2. Runs [isSnapshotStillCurrent] plus all category deletions and insertions inside a single atomic
  *    [runInTransaction] block while [onSetRestoring] suppresses intermediate history-limit pruning.
- * 3. Closes obsolete media ([ClipboardRestorePlan.itemsToClose]) ONLY after the DB transaction commits.
- * 4. Invokes [onClearJournal] after either commit or rollback completes so normal restores leave no
- *    pending crash-recovery journal behind.
+ * 3. Invokes [onAfterCommit] (e.g. applying the final reconciled limit) and [onClearJournal] ONLY
+ *    after commit succeeds, or clears the journal on rollback ONLY when every [rollbackMedia] call
+ *    verified deletion (retaining the journal on rollback failure for next-startup recovery).
+ * 4. Closes obsolete media ([ClipboardRestorePlan.itemsToClose]) ONLY after commit and after
+ *    re-verifying against [readRemainingRows] that no committed row references those storage keys.
  */
-internal fun <M> executeClipboardRestore(
+internal suspend fun <M> executeClipboardRestore(
     plan: ClipboardRestorePlan,
-    prepareMedia: (ClipboardItem) -> M?,
-    rollbackMedia: (M) -> Unit,
+    prepareMedia: suspend (ClipboardItem) -> M?,
+    rollbackMedia: (M) -> Boolean,
     onSetRestoring: (Boolean) -> Unit,
     runInTransaction: (() -> Unit) -> Unit,
     isSnapshotStillCurrent: () -> Boolean = { true },
     deleteType: (ItemType) -> Unit,
     insertItem: (ClipboardItem) -> Unit,
     closeObsoleteItem: (ClipboardItem) -> Unit,
+    onAfterCommit: suspend () -> Unit = {},
+    readRemainingRows: () -> List<ClipboardItem>? = { null },
+    uriKey: (ClipboardItem) -> String? = ::clipboardMediaStorageKey,
     onClearJournal: () -> Unit = {},
 ) {
     val createdMedia = mutableListOf<M>()
@@ -261,18 +279,29 @@ internal fun <M> executeClipboardRestore(
                     insertItem(item)
                 }
             }
+            onAfterCommit()
         } finally {
             onSetRestoring(false)
         }
     } catch (t: Throwable) {
+        var allRolledBack = true
         for (created in createdMedia.asReversed()) {
-            runCatching { rollbackMedia(created) }
+            val deleted = runCatching { rollbackMedia(created) }.getOrDefault(false)
+            if (!deleted) allRolledBack = false
         }
-        runCatching { onClearJournal() }
+        if (allRolledBack) {
+            runCatching { onClearJournal() }
+        }
         throw t
     }
     runCatching { onClearJournal() }
-    for (item in plan.itemsToClose) {
+    val remaining = runCatching { readRemainingRows() }.getOrNull()
+    val toClose = if (remaining != null) {
+        unreferencedMediaToDelete(plan.itemsToClose, remaining, uriKey)
+    } else {
+        plan.itemsToClose
+    }
+    for (item in toClose) {
         closeObsoleteItem(item)
     }
 }
@@ -640,29 +669,59 @@ class ClipboardManager(
 
     private fun enforceHistoryLimit(clipHistory: ClipboardHistory) {
         if (restoringClipboard) return
-        if (prefs.clipboard.historySizeLimitEnabled.get()) {
-            val nonPinnedItems = clipHistory.recent + clipHistory.other
-            val nToRemove = nonPinnedItems.size - prefs.clipboard.historySizeLimit.get()
-            if (nToRemove > 0) {
-                val itemsToRemove = nonPinnedItems.asReversed().filterIndexed { n, _ -> n < nToRemove }
-                deleteWithMedia(itemsToRemove)
+        if (!prefs.clipboard.historySizeLimitEnabled.get()) return
+        val nonPinnedItems = clipHistory.recent + clipHistory.other
+        if (nonPinnedItems.size <= prefs.clipboard.historySizeLimit.get()) return
+        // Recompute pruning eligibility inside [restoreMutex] from current Room state so a stale
+        // Room emission or concurrent preference/clipboard restore can never evict protected rows.
+        ioScope.launch {
+            restoreMutex.withLock {
+                if (restoringClipboard || !prefs.clipboard.historySizeLimitEnabled.get()) return@withLock
+                val dao = clipHistoryDao ?: return@withLock
+                val liveHistory = ClipboardHistory(dao.getAll().sortedByDescending { it.creationTimestampMs })
+                val liveNonPinned = liveHistory.recent + liveHistory.other
+                val nToRemove = liveNonPinned.size - prefs.clipboard.historySizeLimit.get()
+                if (nToRemove <= 0) return@withLock
+                val itemsToRemove = liveNonPinned.asReversed().take(nToRemove)
+                dao.delete(itemsToRemove)
+                val remaining = dao.getAll()
+                for (item in unreferencedMediaToDelete(itemsToRemove, remaining)) {
+                    item.close(appContext)
+                }
             }
         }
     }
 
     private fun enforceExpiryDate(clipHistory: ClipboardHistory) {
-        val itemsToRemove = mutableSetOf<ClipboardItem>()
-        if (prefs.clipboard.historyAutoCleanOldEnabled.get()) {
-            val nonPinnedItems = clipHistory.recent + clipHistory.other
-            val expiryTime = System.currentTimeMillis() - (prefs.clipboard.historyAutoCleanOldAfter.get() * 60 * 1000)
-            itemsToRemove.addAll(nonPinnedItems.filter { it.creationTimestampMs < expiryTime })
+        if (restoringClipboard) return
+        if (!prefs.clipboard.historyAutoCleanOldEnabled.get() &&
+            !prefs.clipboard.historyAutoCleanSensitiveEnabled.get()
+        ) return
+        ioScope.launch {
+            restoreMutex.withLock {
+                if (restoringClipboard) return@withLock
+                val dao = clipHistoryDao ?: return@withLock
+                val liveHistory = ClipboardHistory(dao.getAll().sortedByDescending { it.creationTimestampMs })
+                val itemsToRemove = mutableSetOf<ClipboardItem>()
+                if (prefs.clipboard.historyAutoCleanOldEnabled.get()) {
+                    val nonPinnedItems = liveHistory.recent + liveHistory.other
+                    val expiryTime = System.currentTimeMillis() - (prefs.clipboard.historyAutoCleanOldAfter.get() * 60 * 1000)
+                    itemsToRemove.addAll(nonPinnedItems.filter { it.creationTimestampMs < expiryTime })
+                }
+                if (prefs.clipboard.historyAutoCleanSensitiveEnabled.get()) {
+                    val sensitiveData = liveHistory.all.filter { it.isSensitive }
+                    val expiryTime = System.currentTimeMillis() - (prefs.clipboard.historyAutoCleanSensitiveAfter.get() * 1000)
+                    itemsToRemove.addAll(sensitiveData.filter { it.creationTimestampMs < expiryTime })
+                }
+                if (itemsToRemove.isEmpty()) return@withLock
+                val list = itemsToRemove.toList()
+                dao.delete(list)
+                val remaining = dao.getAll()
+                for (item in unreferencedMediaToDelete(list, remaining)) {
+                    item.close(appContext)
+                }
+            }
         }
-        if (prefs.clipboard.historyAutoCleanSensitiveEnabled.get()) {
-            val sensitiveData = clipHistory.all.filter { it.isSensitive }
-            val expiryTime = System.currentTimeMillis() - (prefs.clipboard.historyAutoCleanSensitiveAfter.get() * 1000)
-            itemsToRemove.addAll(sensitiveData.filter { it.creationTimestampMs < expiryTime })
-        }
-        deleteWithMedia(itemsToRemove.toList())
     }
 
     /**
@@ -748,14 +807,16 @@ class ClipboardManager(
 
 
     /**
-     * Imports preferences and immediately reconciles the clipboard history size limit under
-     * [restoreMutex] with automatic pruning suppressed throughout, so a smaller imported limit
-     * cannot trigger eviction of unticked existing clipboard categories between import and reconciliation.
+     * Imports preferences under [restoreMutex] with automatic pruning suppressed throughout, temporarily
+     * preserving history-limit capacity for ALL existing non-pinned rows (so neither an intervening
+     * Room emission nor an error/restart before clipboard replacement can prune existing rows).
+     * Returns the raw imported history size limit (if limit enforcement is enabled) so a subsequent
+     * [restoreTypesSequential] call can apply the final reconciled limit atomically upon commit.
      */
     suspend fun importPreferencesWithLimitReconciliation(
-        replaceTypes: Set<ItemType>,
         importPreferences: suspend () -> Unit,
-    ) = withContext(ioScope.coroutineContext) {
+    ): Int? = withContext(ioScope.coroutineContext) {
+        var importedLimit: Int? = null
         runGuardedPreferenceImport(
             mutex = restoreMutex,
             onSetRestoring = { restoringClipboard = it },
@@ -764,13 +825,15 @@ class ClipboardManager(
                 if (prefs.clipboard.historySizeLimitEnabled.get()) {
                     val existingAll = clipHistoryDao?.getAll() ?: currentHistory.all
                     val currentLimit = prefs.clipboard.historySizeLimit.get()
-                    val effectiveLimit = reconcileHistoryLimitForUnticked(currentLimit, existingAll, replaceTypes)
-                    if (effectiveLimit > currentLimit) {
-                        prefs.clipboard.historySizeLimit.set(effectiveLimit)
+                    importedLimit = currentLimit
+                    val safeLimit = reconcileHistoryLimitForUnticked(currentLimit, existingAll, replaceTypes = emptySet())
+                    if (safeLimit > currentLimit) {
+                        prefs.clipboard.historySizeLimit.set(safeLimit)
                     }
                 }
             },
         )
+        importedLimit
     }
 
     /**
@@ -793,13 +856,15 @@ class ClipboardManager(
      * Atomically replaces any categories in [replaceTypes] (leaving unticked categories and their
      * media files intact): serializes overlapping restores under [restoreMutex], prepares accepted
      * media first with rollback on error, performs all DB deletes and inserts in a single Room
-     * transaction with pruning suppressed, and closes obsolete media only after the transaction commits.
+     * transaction with pruning suppressed, applies the final reconciled [intendedHistoryLimit] upon
+     * commit, and closes only unreferenced obsolete media after the transaction commits.
      */
     suspend fun <M> restoreTypesSequential(
         replaceTypes: Set<ItemType>,
         items: List<ClipboardItem>,
-        prepareMediaForAcceptedItem: (ClipboardItem) -> M? = { null },
-        rollbackCreatedMedia: (M) -> Unit = {},
+        intendedHistoryLimit: Int? = null,
+        prepareMediaForAcceptedItem: suspend (ClipboardItem) -> M? = { null },
+        rollbackCreatedMedia: (M) -> Boolean = { true },
     ) = withContext(ioScope.coroutineContext) {
         runSerializedClipboardRestore(
             mutex = restoreMutex,
@@ -809,12 +874,8 @@ class ClipboardManager(
             val existingAll = dao.getAll()
             ensureAbandonedRestoreFilesReconciled(appContext, existingAll)
             val effectiveMaxNonPinned = if (prefs.clipboard.historySizeLimitEnabled.get()) {
-                val currentLimit = prefs.clipboard.historySizeLimit.get()
-                val reconciled = reconcileHistoryLimitForUnticked(currentLimit, existingAll, replaceTypes)
-                if (reconciled > currentLimit) {
-                    prefs.clipboard.historySizeLimit.set(reconciled)
-                }
-                reconciled
+                val targetLimit = intendedHistoryLimit ?: prefs.clipboard.historySizeLimit.get()
+                reconcileHistoryLimitForUnticked(targetLimit, existingAll, replaceTypes)
             } else {
                 null
             }
@@ -829,6 +890,12 @@ class ClipboardManager(
                 deleteType = { type -> dao.deleteAllFromType(type) },
                 insertItem = { item -> dao.insert(item) },
                 closeObsoleteItem = { item -> item.close(appContext) },
+                onAfterCommit = {
+                    if (effectiveMaxNonPinned != null && prefs.clipboard.historySizeLimitEnabled.get()) {
+                        prefs.clipboard.historySizeLimit.set(effectiveMaxNonPinned)
+                    }
+                },
+                readRemainingRows = { dao.getAll() },
                 onClearJournal = {
                     dev.patrickgold.florisboard.ime.clipboard.provider.ClipboardFileStorage
                         .clearPendingRestoreJournal(appContext)

@@ -310,40 +310,25 @@ fun RestoreScreen() = FlorisScreen {
             val file = workspace.outputDir.subFile(Backup.GLIDE_FILE)
             if (file.isFile) file.inputStream().use { GlideLearningStore.restore(context, it, replace = shouldReset) }
         }
+        var importedClipboardLimit: Int? = null
         if (snapshot.jetprefDatastore) {
             val file = workspace.outputDir
                 .subDir(AndroidAppDataStorage.JETPREF_DIR_NAME)
                 .subFile("${FlorisPreferenceModel.NAME}.${AndroidAppDataStorage.JETPREF_FILE_EXT}")
             if (file.exists()) {
                 val fileBasedStorage = FileBasedStorage(file.path)
-                // The keyring is a single preference, so merging an archive whose keys were left out would
-                // replace real keys with nothing (issue #367). Fill its gaps from what is already here on
-                // the way in. Erase is left alone: wiping is what that mode was chosen for.
-                val reader = if (strategy == ImportStrategy.Merge) {
-                    SecretPreservingReader(fileBasedStorage, prefs.dictate.providerAccounts.get())
-                } else {
-                    fileBasedStorage
-                }
-                // Serialize preference import together with clipboard limit reconciliation while
-                // suppressing automatic pruning so a smaller imported limit can never evict unticked
-                // existing clipboard entries between import and reconciliation (or across concurrent restores).
-                val clipboardFilesDir = workspace.outputDir.subDir("clipboard")
-                val expectedReplaceTypes = if (shouldReset) {
-                    buildSet {
-                        if (snapshot.clipboardTextItems &&
-                            clipboardFilesDir.subFile(Backup.CLIPBOARD_TEXT_ITEMS_JSON_NAME).exists()
-                        ) add(ItemType.TEXT)
-                        if (snapshot.clipboardImageItems &&
-                            clipboardFilesDir.subFile(Backup.CLIPBOARD_IMAGES_JSON_NAME).exists()
-                        ) add(ItemType.IMAGE)
-                        if (snapshot.clipboardVideoItems &&
-                            clipboardFilesDir.subFile(Backup.CLIPBOARD_VIDEO_JSON_NAME).exists()
-                        ) add(ItemType.VIDEO)
+                // Serialize preference import under ClipboardManager's restore mutex so SecretPreservingReader
+                // reads the latest local credentials (never a stale snapshot from before a concurrent restore)
+                // and capacity for all existing clipboard rows is preserved until clipboard replacement commits.
+                importedClipboardLimit = context.clipboardManager().value.importPreferencesWithLimitReconciliation {
+                    // The keyring is a single preference, so merging an archive whose keys were left out would
+                    // replace real keys with nothing (issue #367). Fill its gaps from what is already here on
+                    // the way in. Erase is left alone: wiping is what that mode was chosen for.
+                    val reader = if (strategy == ImportStrategy.Merge) {
+                        SecretPreservingReader(fileBasedStorage, prefs.dictate.providerAccounts.get())
+                    } else {
+                        fileBasedStorage
                     }
-                } else {
-                    emptySet()
-                }
-                context.clipboardManager().value.importPreferencesWithLimitReconciliation(expectedReplaceTypes) {
                     FlorisPreferenceStore.import(strategy, reader).getOrThrow()
                 }
             }
@@ -473,6 +458,7 @@ fun RestoreScreen() = FlorisScreen {
                 clipboardManager.restoreTypesSequential(
                     replaceTypes = replaceTypes,
                     items = itemsToRestore,
+                    intendedHistoryLimit = importedClipboardLimit,
                     prepareMediaForAcceptedItem = { item ->
                         if (item.type == ItemType.IMAGE || item.type == ItemType.VIDEO) {
                             ClipboardFileStorage.insertFileFromBackupIfNotExisting(
@@ -487,7 +473,7 @@ fun RestoreScreen() = FlorisScreen {
                             null
                         }
                     },
-                    rollbackCreatedMedia = { createdFile -> createdFile.delete() },
+                    rollbackCreatedMedia = { createdFile -> !createdFile.exists() || createdFile.delete() },
                 )
             }
         }
