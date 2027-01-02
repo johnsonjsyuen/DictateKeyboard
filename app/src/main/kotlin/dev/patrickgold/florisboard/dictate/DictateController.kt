@@ -36,6 +36,7 @@ import dev.patrickgold.florisboard.BuildConfig
 import dev.patrickgold.florisboard.R
 import dev.patrickgold.florisboard.app.FlorisAppActivity
 import dev.patrickgold.florisboard.app.FlorisPreferenceStore
+import dev.patrickgold.florisboard.editorInstance
 import dev.patrickgold.florisboard.dictate.audio.AudioConcat
 import dev.patrickgold.florisboard.dictate.audio.AudioConvert
 import dev.patrickgold.florisboard.dictate.audio.AudioDecode
@@ -373,13 +374,111 @@ object DictateController {
     private var lastDictationTrail = ""
 
     /**
-     * The last dictation as it went into the field, separator included, when its full stop was left off
-     * (issue #468) — and that stop. A dictation right behind it puts the stop back ([seamFor]): the setting
-     * is for a sentence on its own, and two in a row are two sentences, which keep their marks.
+     * Bounded suffix of the last dictation when its full stop was left off (issue #468), bound to the
+     * originating field session so it can never leak across apps/fields or retain sensitive text.
      */
+    @Volatile
     private var heldFullStop: HeldFullStop? = null
 
-    private class HeldFullStop(val written: String, val mark: Char)
+    /** Incremented on IME field transitions so [heldFullStop] stays scoped to one field session. */
+    private val imeFieldSessionGen = java.util.concurrent.atomic.AtomicLong(0L)
+
+    /** Serializes live realtime preview updates across suspending dictionary/seam lookups. */
+    private val realtimePreviewMutex = Mutex()
+
+    /** Incremented whenever a realtime session starts, cancels, stashes, or finalizes. */
+    @Volatile
+    private var realtimeSessionGen: Long = 0L
+
+    internal data class HeldFullStop(
+        val writtenSuffix: String,
+        val mark: Char,
+        val fieldToken: String,
+    )
+
+    /** Clears held full-stop state on IME field change so punctuation never leaks across unrelated fields. */
+    fun onImeFieldChanged() {
+        imeFieldSessionGen.incrementAndGet()
+        heldFullStop = null
+    }
+
+    private fun currentFieldToken(appContext: Context): String = when (outputTarget) {
+        OutputTarget.IME -> {
+            val info = runCatching {
+                val editorInstance by appContext.editorInstance()
+                editorInstance.activeInfo
+            }.getOrNull()
+            "ime:${imeFieldSessionGen.get()}:${info?.packageName.orEmpty()}:${info?.base?.fieldId ?: -1}"
+        }
+        OutputTarget.OVERLAY -> "overlay"
+        OutputTarget.RECOGNITION_SERVICE -> "recognition"
+    }
+
+    internal fun buildHeldFullStop(
+        stopLeftOff: Boolean,
+        continues: Boolean,
+        trail: String,
+        inField: String,
+        mark: Char?,
+        sensitive: Boolean,
+        fieldToken: String,
+    ): HeldFullStop? {
+        if (sensitive || !stopLeftOff || continues || trail.isNotEmpty() || inField.isEmpty() || mark == null) {
+            return null
+        }
+        if (FinalFullStop.isEnd(inField.last())) return null
+        return HeldFullStop(
+            writtenSuffix = inField.takeLast(HELD_STOP_MATCH_CHARS),
+            mark = mark,
+            fieldToken = fieldToken,
+        )
+    }
+
+    internal fun matchHeldFullStop(
+        held: HeldFullStop?,
+        currentFieldToken: String,
+        beforeCursor: String?,
+        incomingText: String,
+    ): Char? {
+        if (held == null || beforeCursor == null || incomingText.isEmpty()) return null
+        if (held.fieldToken != currentFieldToken) return null
+        if (TranscriptJoin.DEFAULT_TIGHTENING_SYMBOLS.contains(incomingText.first())) return null
+        if (beforeCursor.takeLast(held.writtenSuffix.length) != held.writtenSuffix) return null
+        return held.mark
+    }
+
+    /**
+     * Computes the remaining unshown tail after the user edited the live preview (#421, #476), using
+     * the original un-seamed [shownTranscript] rather than the seamed preview string so a period stripped
+     * by [dropSeamFullStop] is never re-inserted as a stray continuation.
+     */
+    internal fun continuationAfterPreviewEdit(
+        handedOver: String,
+        shownTranscript: String,
+        rawText: String,
+    ): String {
+        val text = TranscriptHandover.continuation(handedOver, rawText)
+        val shownOwnTranscript = TranscriptHandover.continuation(handedOver, shownTranscript)
+        return TranscriptHandover.continuation(shownOwnTranscript, text)
+    }
+
+    /**
+     * Serializes a suspending preview update under [mutex] and validates [isStillValid] both before
+     * and after [resolveSeam] so a suspended dictionary lookup can never write a stale preview after
+     * cancellation, stash, or finalization.
+     */
+    internal suspend fun <S> runSerializedPreview(
+        mutex: Mutex,
+        isStillValid: () -> Boolean,
+        resolveSeam: suspend () -> S,
+        applyPreview: (S) -> Unit,
+    ): Boolean = mutex.withLock {
+        if (!isStillValid()) return@withLock false
+        val seam = resolveSeam()
+        if (!isStillValid()) return@withLock false
+        applyPreview(seam)
+        true
+    }
 
     /**
      * Everything the stream has produced so far, whether or not any of it was put into the field (#345).
@@ -1420,8 +1519,9 @@ object DictateController {
             resetSegmentedState()
         }
         // Tear down any realtime stream (#128) and remove the live provisional text from the field. Set the
-        // cancelled flag first so any stream callback still queued on the main thread can't re-add the text.
+        // cancelled flag and bump the generation first so any suspended/queued callback can't re-add text.
         realtimeCancelled = true
+        realtimeSessionGen++
         realtimeSession?.cancel()
         realtimeSession = null
         realtimeLocalModel = null
@@ -1526,6 +1626,7 @@ object DictateController {
     /** Cancels the transcription job and forgets what it was carrying. Leaves the state to the caller. */
     private fun abandonTranscribeJob() {
         realtimeCancelled = true
+        realtimeSessionGen++
         transcribeJob?.cancel()
         unwindingTranscribeJob = transcribeJob
         transcribeJob = null
@@ -1741,6 +1842,7 @@ object DictateController {
                 recorder?.cancel()
                 recorder = null
                 realtimeCancelled = true
+                realtimeSessionGen++
                 realtimeSession?.cancel()
                 realtimeSession = null
                 realtimeLocalModel = null
@@ -2586,10 +2688,16 @@ object DictateController {
             val outSink = sink(appContext)
             // Edited while it was being finished (#421): what the user saw is theirs, finished or not, so
             // the finished text has nothing left to replace. Only words that never reached the field are
-            // still to be written, as they were heard.
-            val shownOwn = dictationSeam.own(realtimeShown.toString())
+            // still to be written, as they were heard. Measure against the original un-seamed
+            // [realtimeShownTranscript] so a trailing full stop dropped by [dropSeamFullStop] is never
+            // re-inserted as a stray "." continuation.
+            val shownTranscriptSnapshot = realtimeShownTranscript
             val edited = handOverIfEdited(outSink)
-            val continued = if (edited) TranscriptHandover.continuation(shownOwn, text) else outputText
+            val continued = if (edited) {
+                continuationAfterPreviewEdit(handedOver, shownTranscriptSnapshot, rawText)
+            } else {
+                outputText
+            }
             // A preview already on screen carries the seam decided at its first word; asking the field now
             // would find our own preview in front of the cursor.
             val seam = when {
@@ -2677,16 +2785,18 @@ object DictateController {
         lastDictationLead = lead
         lastDictationTrail = trail
         previewUnseen = null
-        // For the next dictation to put the stop back (#468), and only where it can: the field ends in this
-        // one, and not in a mark of its own, which a mapping may have written. Not inside a sentence that
-        // goes on behind the cursor (#476), where no stop belongs.
-        heldFullStop = if (stopLeftOff && !continues && trail.isEmpty() && inField.isNotEmpty() &&
-            !FinalFullStop.isEnd(inField.last())
-        ) {
-            HeldFullStop(inField, paragraphed.last())
-        } else {
-            null
-        }
+        // For the next dictation to put the stop back (#468), and only where it can: bound to this field
+        // session, keeping only the bounded comparison suffix, and never stored for sensitive fields.
+        val sensitiveForHeldStop = isSensitiveDictationField(appContext)
+        heldFullStop = buildHeldFullStop(
+            stopLeftOff = stopLeftOff,
+            continues = continues,
+            trail = trail,
+            inField = inField,
+            mark = paragraphed.lastOrNull(),
+            sensitive = sensitiveForHeldStop,
+            fieldToken = currentFieldToken(appContext),
+        )
         if (capture?.isReplay != true) {
             DictateStats.recordDictation(prefs, dictated, recordedSeconds)
         }
@@ -2856,55 +2966,47 @@ object DictateController {
         val commandWord = commandTrigger()
         val closed = CompletableDeferred<Unit>()
         realtimeClosed = closed
+        val myRealtimeGen = ++realtimeSessionGen
         // Type the growing transcript live into the field, applying only the minimal diff each time (#128) —
         // unless the preview is held back (#345), in which case the words are only remembered and the field
         // sees nothing until stop. The stream itself runs identically either way; this is purely what the
         // user is shown, so hiding it costs no speed and removes the word-by-word churn.
         suspend fun showLive(full: String) {
-            if (realtimeCancelled) return   // a late callback must not re-add text after a cancel or a finalize
-            _interimText.value = full
-            realtimeTranscript.setLength(0)
-            realtimeTranscript.append(full)
-            // The spoken command word (#139). Unlike batch, streaming can act on it while the user is
-            // still talking — which is also why it has to: the words are being typed into the field as
-            // they arrive, so the decision has to be made before the first of them lands there.
-            //
-            // PARTIAL is the whole reason this is not a plain prefix check. "Ja" is either the start of
-            // "Jarvis" or the start of "Ja, das passt", and nothing yet says which, so the preview waits
-            // — a fraction of a second, until the next piece of text settles it. Without that wait a
-            // command would type its own trigger word into the field and take it back out again.
-            //
-            // Only while the recording actually runs. A finished stream keeps delivering for a moment —
-            // that is the tail wait (#372), and those late callbacks land here with the *whole*
-            // transcript, trigger word and all. [stopRealtimeAndFinalize] has by then read
-            // livePromptArmed and cleared it, so arming again from one of them set a flag nothing was
-            // going to read: the next recording started with the chip lit and ran as a rewording,
-            // without a command word having been said.
-            if (commandWord.isNotEmpty() && !livePromptArmed && _state.value is UiState.Recording) {
-                when (CommandTrigger.match(full, commandWord)) {
-                    CommandTrigger.Match.PARTIAL -> return
-                    CommandTrigger.Match.MATCHED -> {
-                        // From here this recording is a live prompt: [stopRealtimeAndFinalize] reads
-                        // livePromptArmed, and finalizeAndCommit takes the trigger off the transcript.
-                        livePromptArmed = true
-                        _livePromptActive.value = true // the chip lights up as if it had been tapped
-                        realtimeHidden = true
-                        if (realtimeShown.isNotEmpty()) {
-                            runCatching { sink(appContext).clearDictationPreview(realtimeShown.toString()) }
-                            realtimeShown.setLength(0)
+            val isStillValid = { !realtimeCancelled && myRealtimeGen == realtimeSessionGen }
+            realtimePreviewMutex.withLock {
+                if (!isStillValid()) return@withLock   // a late callback must not re-add text after a cancel or a finalize
+                _interimText.value = full
+                realtimeTranscript.setLength(0)
+                realtimeTranscript.append(full)
+                // The spoken command word (#139). Unlike batch, streaming can act on it while the user is
+                // still talking — which is also why it has to: the words are being typed into the field as
+                // they arrive, so the decision has to be made before the first of them lands there.
+                if (commandWord.isNotEmpty() && !livePromptArmed && _state.value is UiState.Recording) {
+                    when (CommandTrigger.match(full, commandWord)) {
+                        CommandTrigger.Match.PARTIAL -> return@withLock
+                        CommandTrigger.Match.MATCHED -> {
+                            // From here this recording is a live prompt: [stopRealtimeAndFinalize] reads
+                            // livePromptArmed, and finalizeAndCommit takes the trigger off the transcript.
+                            livePromptArmed = true
+                            _livePromptActive.value = true // the chip lights up as if it had been tapped
+                            realtimeHidden = true
+                            if (realtimeShown.isNotEmpty()) {
+                                runCatching { sink(appContext).clearDictationPreview(realtimeShown.toString()) }
+                                realtimeShown.setLength(0)
+                            }
+                            return@withLock
                         }
-                        return
+                        CommandTrigger.Match.NONE -> Unit
                     }
-                    CommandTrigger.Match.NONE -> Unit
                 }
+                if (realtimeHidden) return@withLock
+                val outSink = sink(appContext)
+                // Text the user has marked mid-dictation is theirs to act on, and a write now would type over
+                // it (#421). Waiting loses nothing: the next update brings the whole transcript again. A
+                // selection from before the first word is the opposite — dictating over it is the point.
+                if (realtimeShown.isNotEmpty() && outSink.selectedText().isNotEmpty()) return@withLock
+                writePreview(appContext, outSink, full, isStillValid)
             }
-            if (realtimeHidden) return
-            val outSink = sink(appContext)
-            // Text the user has marked mid-dictation is theirs to act on, and a write now would type over
-            // it (#421). Waiting loses nothing: the next update brings the whole transcript again. A
-            // selection from before the first word is the opposite — dictating over it is the point.
-            if (realtimeShown.isNotEmpty() && outSink.selectedText().isNotEmpty()) return
-            writePreview(appContext, outSink, full)
         }
         // Read once for the whole session rather than per piece, so a subtype switch mid-dictation cannot
         // leave one transcript joined by two different conventions.
@@ -3089,7 +3191,15 @@ object DictateController {
                         awaitRealtimeTail(closed, requireClosed = session is LocalRealtimeSession)
                     },
                     onCancelSession = { session?.cancel() },
-                    onRejectCallbacks = { realtimeCancelled = true },
+                    onRejectCallbacks = {
+                        realtimeCancelled = true
+                        realtimeSessionGen++
+                    },
+                    drain = {
+                        yield()
+                        // Wait for any in-flight showLive() suspended on dictionary loading to finish.
+                        realtimePreviewMutex.withLock { }
+                    },
                 )
                 // The transcript is everything the stream produced (finals + last partial), which with a
                 // hidden preview (#345) is the only place it exists; fall back to the finalized-segments
@@ -3819,7 +3929,13 @@ object DictateController {
      * stands in the field, and in a terminal they come out as garbage. The words wait for the stop there and
      * go in as one piece, as they do over the floating button.
      */
-    private suspend fun writePreview(appContext: Context, outSink: DictationSink, transcript: String) {
+    private suspend fun writePreview(
+        appContext: Context,
+        outSink: DictationSink,
+        transcript: String,
+        isStillValid: () -> Boolean = { true },
+    ) {
+        if (!isStillValid()) return
         handOverIfEdited(outSink)
         if (previewUnseen != null || (realtimeShown.isEmpty() && !outSink.canShowPreview())) return
         val own = TranscriptHandover.continuation(realtimeHandedOver, transcript)
@@ -3827,7 +3943,11 @@ object DictateController {
         // then travels with the preview, so the finalize replaces like with like, and a provider revising its
         // first word cannot make the capital come and go.
         val starts = realtimeShown.isEmpty()
-        if (starts) dictationSeam = seamFor(appContext, own)
+        val resolvedSeam = if (starts) seamFor(appContext, own) else dictationSeam
+        // Re-check after seamFor() may have suspended for IO/dictionary loading so a cancelled or
+        // finalized session can never mutate the field or shared preview state.
+        if (!isStillValid()) return
+        if (starts) dictationSeam = resolvedSeam
         val body = dictationSeam.body(own)
         val shown = if (own.isEmpty()) "" else dictationSeam.lead + body + dictationSeam.trail(body)
         runCatching { outSink.setDictationPreview(shown, realtimeShown.toString()) }
@@ -3908,8 +4028,11 @@ object DictateController {
         val casing = prefs.dictate.seamCase.get()
         // One character is all the separator rule looks at; a held stop needs to see its dictation, and the
         // sentence rules enough to recognise an abbreviation.
-        val held = heldFullStop?.takeIf { !TranscriptJoin.DEFAULT_TIGHTENING_SYMBOLS.contains(text.first()) }
-        val heldLength = held?.written?.length?.coerceAtMost(HELD_STOP_MATCH_CHARS) ?: 1
+        val fieldToken = currentFieldToken(appContext)
+        val held = heldFullStop?.takeIf {
+            it.fieldToken == fieldToken && !TranscriptJoin.DEFAULT_TIGHTENING_SYMBOLS.contains(text.first())
+        }
+        val heldLength = held?.writtenSuffix?.length?.coerceAtMost(HELD_STOP_MATCH_CHARS) ?: 1
         val length = maxOf(heldLength, SEAM_CASE_CONTEXT)
         val before = if (outputTarget == OutputTarget.OVERLAY) {
             withContext(Dispatchers.IO) { sink.textBeforeCursor(length) }
@@ -3922,8 +4045,7 @@ object DictateController {
         } else {
             sink.textAfterCursor(SEAM_CASE_CONTEXT)
         }
-        val heldMark = held?.takeIf { before != null && before.takeLast(heldLength) == it.written.takeLast(heldLength) }
-            ?.mark?.toString()
+        val heldMark = matchHeldFullStop(held, fieldToken, before, text)?.toString()
         val lead = if (heldMark != null) {
             heldMark + appContext.transcriptSeparatorBefore(heldMark, text)
         } else {
@@ -4302,6 +4424,7 @@ object DictateController {
         } else null
         // Realtime (#128): drop the stream; the WAV is stashed below and recoverable via batch as usual.
         realtimeCancelled = true
+        realtimeSessionGen++
         realtimeSession?.cancel()
         realtimeSession = null
         realtimeLocalModel = null
@@ -4641,6 +4764,7 @@ object DictateController {
         }
         lastDictationLead = ""
         lastDictationTrail = ""
+        heldFullStop = null
         scope.launch { prefs.dictate.lastDictation.set("") }
         clearError()
         return true

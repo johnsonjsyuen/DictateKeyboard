@@ -158,6 +158,13 @@ class ImeDictationSink(context: Context) : DictationSink {
             val current = keyboardManager.fieldText(field) ?: return null
             return current.text.substring(0, current.cursor.coerceIn(0, current.text.length)).takeLast(length)
         }
+        // Raw editors (terminals, TYPE_NULL) do not expose surrounding text; returning null signals
+        // unreadable context so seamCaseOf() preserves provider casing instead of capitalizing commands.
+        if (editorInstance.activeInfo.isRawInputEditor ||
+            editorInstance.activeContent == dev.patrickgold.florisboard.ime.editor.EditorContent.Unspecified
+        ) {
+            return null
+        }
         return editorInstance.activeContent.textBeforeSelection.takeLast(length)
     }
 
@@ -166,6 +173,11 @@ class ImeDictationSink(context: Context) : DictationSink {
             val current = keyboardManager.fieldText(field) ?: return null
             val end = current.selection?.last ?: current.cursor
             return current.text.substring(end.coerceIn(0, current.text.length)).take(length)
+        }
+        if (editorInstance.activeInfo.isRawInputEditor ||
+            editorInstance.activeContent == dev.patrickgold.florisboard.ime.editor.EditorContent.Unspecified
+        ) {
+            return null
         }
         return editorInstance.activeContent.textAfterSelection.take(length)
     }

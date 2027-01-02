@@ -161,17 +161,29 @@ fun continuesSentence(textAfter: String?, before: SeamCase = SeamCase.AS_WRITTEN
 /**
  * [piece] without the full stop a provider ends every utterance with, for a sentence that goes on after
  * the cursor ([continuesSentence]) — `We met again. on Tuesday.` before this. Only a plain full stop goes:
- * not `...`, not the dot of an abbreviation, an initial or a word with dots of its own (`etc.`, `U.S.`,
- * `Plan B.`), and never `?` or `!`, which the speaker may have meant. The same judgement the final full
- * stop setting makes (#468), minus its one-sentence condition: whatever the dictation held, its last
- * sentence runs on into the text behind it.
+ * not `...`, not the dot of an abbreviation or initial (`etc.`, `U.S.`, `z.B.`, `Ph.D.`, `Plan B.`), and
+ * never `?` or `!`, which the speaker may have meant. Decimals (`3.50.`) and domains/URLs (`example.com.`)
+ * still drop their trailing sentence full stop so they do not double up before an existing period.
  */
 fun dropSeamFullStop(piece: String): String {
     val body = piece.trimEnd()
     if (body.length < 2 || body.last() != '.' || body[body.length - 2] == '.') return piece
     val lastWord = body.dropLast(1).takeLastWhile { !it.isWhitespace() }
-    if (lastWord.isEmpty() || '.' in lastWord) return piece
+    if (lastWord.isEmpty()) return piece
+    if ('.' in lastWord && isDottedAbbreviation(lastWord)) return piece
     // "at 5." before "on Tuesday" is a number, not an ordinal.
     if (!lastWord.all { it.isDigit() } && isNonBreakingDot(body, body.lastIndex)) return piece
     return body.dropLast(1) + piece.substring(body.length)
+}
+
+/**
+ * True when [token] (already stripped of its trailing dot) is an abbreviation containing internal dots
+ * such as `U.S`, `e.g`, `z.B`, `e.V`, `a.m`, `Ph.D`, rather than a decimal (`3.50`) or domain (`example.com`).
+ */
+private fun isDottedAbbreviation(token: String): Boolean {
+    val cleaned = token.trimStart { !it.isLetterOrDigit() }
+    if (cleaned.isEmpty()) return false
+    if (cleaned.lowercase() in ABBREVIATIONS) return true
+    val parts = cleaned.split('.')
+    return parts.size >= 2 && parts.all { it.length in 1..2 && it.all(Char::isLetter) }
 }

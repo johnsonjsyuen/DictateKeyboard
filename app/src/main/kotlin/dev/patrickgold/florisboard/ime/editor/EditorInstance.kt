@@ -1030,6 +1030,18 @@ class EditorInstance(context: Context) : AbstractEditorInstance(context) {
     }
 
     /**
+     * Inserts a literal line break (`\n`) without sending [KeyEvent.KEYCODE_ENTER], even in raw input
+     * editors. Used by the Enter popup's line-break action while `enterSendsKeyPress` is enabled so
+     * choosing a line break in a terminal never submits the command line.
+     */
+    fun performEnterLineBreak(): Boolean {
+        dropPendingMaterializedSpace()
+        autoSpace.setInactive()
+        phantomSpace.setInactive()
+        return commitText("\n")
+    }
+
+    /**
      * Sends Enter as a key press, whatever the field — the variant offered on a long press of Enter.
      *
      * [performEnter] types a line break into every field that is not raw input, and a terminal tells the

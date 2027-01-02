@@ -214,21 +214,62 @@ class ApostropheSlipEvalTest {
     }
 
     @Test
+    fun frenchElisionFixtureRecoversElisions() {
+        // Committed small French fixture in `key\tcount` bigram format so French elision parsing & form
+        // generation always run in CI even when the full generated 150k corpus is not checked in.
+        val sampleBigrams = listOf(
+            "j'aime bien\t5000",
+            "l'été dernier\t4000",
+            "d'accord merci\t3500",
+            "qu'il vient\t9000",
+            "n'est pas\t8000",
+            "c'est vrai\t12000",
+        ).joinToString("\n")
+        val freq = mapOf(
+            "aime" to 5000,
+            "ete" to 4000,
+            "accord" to 3500,
+            "il" to 9000,
+            "est" to 12000,
+        )
+        val canonical = mapOf(
+            "aime" to "aime",
+            "ete" to "été",
+            "accord" to "accord",
+            "il" to "il",
+            "est" to "est",
+        )
+        val attested = ElisionEvidence.parse(sampleBigrams) { DictFold.foldKey("fr", it) }.keys
+        val forms = ApostropheForms.build(freq, LatinLanguageProvider.frenchElisionForms(attested, freq, canonical))
+        assertEquals("j'aime", forms.shown("j'aime"))
+        assertEquals("l'été", forms.shown("l'ete"))
+        assertEquals("d'accord", forms.shown("d'accord"))
+        assertEquals("qu'il", forms.shown("qu'il"))
+        assertEquals("n'est", forms.shown("n'est"))
+        assertEquals("c'est", forms.shown("c'est"))
+        assertTrue(forms.typedForms.contains("jaime"))
+        assertTrue(forms.typedForms.contains("lete"))
+    }
+
+    @Test
     fun measureFrench() {
         val dict = repoFile("tools/glide-dict/dist/fr.json")
         val table = repoFile("tools/glide-dict/dist/fr_bigrams_150k.txt")
-        if (dict == null || table == null) return println("French: skipped, the generated corpora are not here")
+        org.junit.jupiter.api.Assumptions.assumeTrue(
+            dict != null && table != null,
+            "French: skipped, the generated corpora are not here",
+        )
         fun fold(word: String) = DictFold.foldKey("fr", word)
         val freq = HashMap<String, Int>(70_000)
         val canonical = HashMap<String, String>(70_000)
-        for ((word, f) in EvalKeyboard.parseDict(dict.readText())) {
+        for ((word, f) in EvalKeyboard.parseDict(dict!!.readText())) {
             val k = fold(word)
             if ((freq[k] ?: -1) < f) {
                 freq[k] = f
                 canonical[k] = word
             }
         }
-        val attested = ElisionEvidence.parse(table.readText()) { fold(it) }.keys
+        val attested = ElisionEvidence.parse(table!!.readText()) { fold(it) }.keys
         val forms = ApostropheForms.build(freq, LatinLanguageProvider.frenchElisionForms(attested, freq, canonical))
         println("French: ${forms.typedForms.size} typed forms")
         val unknown = EvalKeyboard.readDict("de.json").keys

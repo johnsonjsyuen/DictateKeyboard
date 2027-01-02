@@ -1304,15 +1304,16 @@ class KeyboardManager(context: Context) : InputKeyEventReceiver {
 
     /**
      * The long-press entry of Enter while "Enter as a key press" is on: the line break that a plain Enter no
-     * longer types. The entry always offers the other Enter, so a multi-line prompt in a terminal stays
-     * possible with the switch on, as a submitting one is with it off.
+     * longer types. Commits a literal `\n` via [EditorInstance.performEnterLineBreak] so raw terminals never
+     * receive [KeyEvent.KEYCODE_ENTER] (which would submit the command) when the user explicitly chooses a
+     * line break, and skips snippet expansion in raw editors.
      */
     private fun handleEnterLineBreak() {
         if (pendingSnippetTrigger() == null) offerFinishedWordForLearning()
         TouchTrace.reset() // word boundary (issue #242)
         if (editorInstance.tryPerformEnterCommitRaw()) return
-        if (expandSnippet("\n")) return
-        editorInstance.performEnter()
+        if (shouldExpandSnippetOnLineBreak(editorInstance.activeInfo.isRawInputEditor) && expandSnippet("\n")) return
+        editorInstance.performEnterLineBreak()
     }
 
     /**
@@ -2586,3 +2587,15 @@ class KeyboardManager(context: Context) : InputKeyEventReceiver {
         }
     }
 }
+
+internal enum class EnterPopupAction {
+    /** Sends [android.view.KeyEvent.KEYCODE_ENTER]. */
+    KEY_PRESS,
+    /** Commits a literal `\n` without sending [android.view.KeyEvent.KEYCODE_ENTER]. */
+    LITERAL_LINE_BREAK,
+}
+
+internal fun resolveEnterPopupAction(enterSendsKeyPress: Boolean): EnterPopupAction =
+    if (enterSendsKeyPress) EnterPopupAction.LITERAL_LINE_BREAK else EnterPopupAction.KEY_PRESS
+
+internal fun shouldExpandSnippetOnLineBreak(isRawInputEditor: Boolean): Boolean = !isRawInputEditor

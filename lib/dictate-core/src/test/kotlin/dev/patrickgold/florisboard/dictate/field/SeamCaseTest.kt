@@ -195,7 +195,15 @@ class SeamCaseTest : FunSpec({
             "gestern angerufen." to "gestern angerufen",
             "Wir waren da. Dann gestern." to "Wir waren da. Dann gestern",
             "at 5." to "at 5",
-            // Kept: what the speaker may have meant, and dots that belong to a word
+            // Decimals and URLs/domains drop their trailing sentence full stop so they do not double up before `.`
+            "It costs 3.50." to "It costs 3.50",
+            "Visit example.com." to "Visit example.com",
+            "See example.io." to "See example.io",
+            // Kept: what the speaker may have meant, and dots that belong to an abbreviation
+            "in the U.S." to "in the U.S.",
+            "fruits, e.g." to "fruits, e.g.",
+            "Obst, z.B." to "Obst, z.B.",
+            "a Ph.D." to "a Ph.D.",
             "again?" to "again?",
             "again!" to "again!",
             "and so on..." to "and so on...",
