@@ -63,7 +63,7 @@ class LocalRealtimeSession(
     /** Samples fed into the current segment — drives the [MAX_SEGMENT_SAMPLES] safety cut. */
     private var segmentSamples = 0L
 
-    /** Frames queued but not yet decoded; lets [sendAudio] shed load if decoding falls behind. */
+    /** Samples queued but not yet decoded; lets [sendAudio] give up when decoding falls too far behind. */
     private val pending = AtomicInteger(0)
 
     /** Set once [finish] or [cancel] ran, so a second call (or a late frame) is ignored. */
@@ -91,21 +91,24 @@ class LocalRealtimeSession(
 
     override fun sendAudio(pcm16: ByteArray, len: Int) {
         if (ended || failed) return
-        // Drop rather than pile up without bound: if decoding ever falls behind realtime (a slow device,
-        // a big model), an unbounded queue would keep growing for the whole recording and delay the
-        // final transcript by minutes. Losing a frame degrades this partial; the batch fallback on stop
-        // still transcribes the untouched WAV in full.
-        if (pending.get() >= MAX_PENDING_CHUNKS) return
         val samples = toFloatSamples(pcm16, len)
         if (samples.isEmpty()) return
-        pending.incrementAndGet()
+        // Not without bound: if decoding falls behind realtime (a slow device, a big model), the queue would
+        // keep growing for the whole recording and delay the final transcript by minutes. But never by leaving
+        // a piece out either, which reads like a text with words missing in the middle. The session gives up
+        // instead, and the engine transcribes the untouched WAV on stop.
+        if (pending.get() >= MAX_PENDING_SAMPLES) {
+            fail(IllegalStateException("on-device decoding fell behind the microphone"))
+            return
+        }
+        pending.addAndGet(samples.size)
         try {
             worker.execute {
-                pending.decrementAndGet()
+                pending.addAndGet(-samples.size)
                 feed(samples)
             }
         } catch (t: Throwable) {
-            pending.decrementAndGet() // executor already shut down (finish/cancel raced us)
+            pending.addAndGet(-samples.size) // executor already shut down (finish/cancel raced us)
         }
     }
 
@@ -149,15 +152,20 @@ class LocalRealtimeSession(
         worker.execute {
             val rec = recognizer
             val s = stream
-            if (rec != null && s != null && !failed) {
+            if (rec != null && s != null && !failed && !cancelled) {
                 try {
                     // Tail padding: the encoder needs a little audio past the last word before it will
                     // emit it, so without this the final word of the dictation is regularly swallowed.
-                    s.acceptWaveform(FloatArray(TAIL_PAD_SAMPLES), AudioDecode.TARGET_SAMPLE_RATE)
+                    s.acceptWaveform(
+                        FloatArray(OnlineRecognizerCache.TAIL_PAD_SAMPLES),
+                        AudioDecode.TARGET_SAMPLE_RATE,
+                    )
                     s.inputFinished()
-                    while (rec.isReady(s)) rec.decode(s)
-                    val text = rec.getResult(s).text
-                    if (text.isNotBlank()) callbacks.onFinalSegment(text)
+                    while (!cancelled && rec.isReady(s)) rec.decode(s)
+                    if (!cancelled) {
+                        val text = rec.getResult(s).text
+                        if (text.isNotBlank()) callbacks.onFinalSegment(text)
+                    }
                 } catch (t: Throwable) {
                     fail(t)
                 }
@@ -169,9 +177,11 @@ class LocalRealtimeSession(
     }
 
     override fun cancel() {
+        // Always mark cancelled even if finish() already set `ended`: a slow local session that timed
+        // out in awaitRealtimeTail() must abort queued frames and stop decoding so WAV fallback runs.
+        cancelled = true
         if (ended) return
         ended = true
-        cancelled = true
         // Queued frames now short-circuit, so this returns quickly. The release still runs *on* the
         // worker so native objects are never freed underneath a decode that is already in flight.
         worker.execute {
@@ -220,9 +230,6 @@ class LocalRealtimeSession(
     }
 
     companion object {
-        /** ~0.4 s of silence appended on [finish] so the last word makes it out of the encoder. */
-        private const val TAIL_PAD_SAMPLES = (0.4 * AudioDecode.TARGET_SAMPLE_RATE).toInt()
-
         /**
          * Hard cut for a segment that never hits a speech pause (reading aloud, dictating without
          * breathing room). Without it the decoder would accumulate one ever-growing partial for the
@@ -230,8 +237,13 @@ class LocalRealtimeSession(
          */
         private const val MAX_SEGMENT_SAMPLES = 45L * AudioDecode.TARGET_SAMPLE_RATE
 
-        /** ~6 s of backlog (frames are ~100 ms) before [sendAudio] starts dropping. */
-        private const val MAX_PENDING_CHUNKS = 60
+        /**
+         * Half a minute of audio waiting for the decoder, which is what loading the model after a cold start
+         * needs with room to spare. Counted in samples because the recorder's frames differ by device: this was
+         * 60 frames, taken for 6 s, and with frames of 39 ms the first live dictation lost all it heard after
+         * 2.4 s until the model stood ready.
+         */
+        private const val MAX_PENDING_SAMPLES = 30 * AudioDecode.TARGET_SAMPLE_RATE
     }
 }
 
@@ -241,8 +253,30 @@ class LocalRealtimeSession(
  * between recordings and freed on idle or on Android memory pressure — never while a decode is running.
  */
 internal object OnlineRecognizerCache {
+    internal interface ManagedOnlineRecognizer {
+        val recognizer: OnlineRecognizer
+        fun release()
+    }
+
+    private class SherpaOnlineRecognizer(
+        override val recognizer: OnlineRecognizer,
+    ) : ManagedOnlineRecognizer {
+        override fun release() = recognizer.release()
+    }
+
+    /**
+     * The silence that goes in after the last sample, in the live session and for a finished recording alike.
+     *
+     * The encoder takes its audio in whole windows, and sherpa leaves the rest at the end unread. Kroko's window
+     * is 141 frames of 10 ms, so it takes more than 1.41 s of padding for every length of recording to have its
+     * last word read. With 0.4 s a sentence that stopped right after "sin escribir" came back as "sin", "sin
+     * escribi" or whole, depending on nothing but its length.
+     */
+    const val TAIL_PAD_SAMPLES = (1.5 * AudioDecode.TARGET_SAMPLE_RATE).toInt()
+
     private var key: String? = null
-    private var recognizer: OnlineRecognizer? = null
+    private var entry: ManagedOnlineRecognizer? = null
+    private var modelId: String? = null
 
     private var activeUsers = 0
     private var releasePending = false
@@ -255,7 +289,24 @@ internal object OnlineRecognizerCache {
     private var idleFuture: ScheduledFuture<*>? = null
 
     @Synchronized
-    fun acquire(modelDir: File, numThreads: Int): OnlineRecognizer {
+    fun acquire(modelDir: File, numThreads: Int): OnlineRecognizer =
+        acquireWith(modelDir, numThreads) { encoder, decoder, joiner, tokens, threads ->
+            SherpaOnlineRecognizer(build(encoder, decoder, joiner, tokens, threads))
+        }.recognizer
+
+    @Synchronized
+    internal fun acquireWith(
+        modelDir: File,
+        numThreads: Int,
+        requireFiles: Boolean = true,
+        builder: (
+            encoder: File,
+            decoder: File,
+            joiner: File,
+            tokens: File,
+            numThreads: Int,
+        ) -> ManagedOnlineRecognizer,
+    ): ManagedOnlineRecognizer {
         idleFuture?.cancel(false)
         idleFuture = null
 
@@ -263,7 +314,7 @@ internal object OnlineRecognizerCache {
         val decoder = File(modelDir, LocalTranscriptionProvider.DECODER)
         val joiner = File(modelDir, LocalTranscriptionProvider.JOINER)
         val tokens = File(modelDir, LocalTranscriptionProvider.TOKENS)
-        if (!encoder.exists() || !decoder.exists() || !joiner.exists() || !tokens.exists()) {
+        if (requireFiles && (!encoder.exists() || !decoder.exists() || !joiner.exists() || !tokens.exists())) {
             throw DictateApiException(
                 DictateApiException.Kind.UNKNOWN,
                 "On-device live model '${modelDir.name}' is not installed",
@@ -271,21 +322,24 @@ internal object OnlineRecognizerCache {
         }
 
         val cacheKey = modelDir.absolutePath
-        val existing = recognizer
-        val rec = if (existing != null && cacheKey == key) {
+        val existing = entry
+        val managed = if (existing != null && cacheKey == key) {
             existing
         } else {
-            existing?.release()
-            recognizer = null
-            key = null
-            build(encoder, decoder, joiner, tokens, numThreads).also {
-                recognizer = it
+            check(activeUsers == 0) {
+                "Cannot replace active live recognizer '$modelId' while $activeUsers user(s) are decoding"
+            }
+            freeNow()
+            builder(encoder, decoder, joiner, tokens, numThreads).also {
+                entry = it
                 key = cacheKey
+                modelId = modelDir.name
+                LocalTranscriptionProvider.markResident(modelDir.name, loaded = true)
             }
         }
         releasePending = false
         activeUsers++
-        return rec
+        return managed
     }
 
     @Synchronized
@@ -308,9 +362,11 @@ internal object OnlineRecognizerCache {
     private fun freeNow() {
         idleFuture?.cancel(false)
         idleFuture = null
-        recognizer?.release()
-        recognizer = null
+        entry?.release()
+        entry = null
         key = null
+        modelId?.let { LocalTranscriptionProvider.markResident(it, loaded = false) }
+        modelId = null
         releasePending = false
     }
 
@@ -318,7 +374,7 @@ internal object OnlineRecognizerCache {
         idleFuture?.cancel(false)
         idleFuture = null
         val delay = idleUnloadMillis
-        if (delay > 0 && recognizer != null) {
+        if (delay > 0 && entry != null) {
             idleFuture = scheduler.schedule({ unload() }, delay, TimeUnit.MILLISECONDS)
         }
     }

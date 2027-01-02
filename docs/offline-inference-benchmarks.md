@@ -224,7 +224,9 @@ adb uninstall "$pkg"
 ```
 
 Other `asrMode` values include `settings`, `busy`, `rerun`, `resume`, `provider`, `memory`,
-`rebind`, `cancel`, `death`, `gpuDeath`, `marker` and `timeout`. On an emulator, use `guard`
+`rebind`, `cancel`, `death`, `gpuDeath`, `marker` and `timeout`. Use `preload` to load the saved
+configuration (or safe defaults for a fresh install), check residency before decoding and
+transcribe the same fixture twice before unloading. On an emulator, use `guard`
 with `-e skipReason power`, `thermal` or `display` after setting the corresponding condition.
 Use `runtimeCancel` and
 then `runtimeDeath` only after an actual GPU win. The memory mode accepts `asrThreads`

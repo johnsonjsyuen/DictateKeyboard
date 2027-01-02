@@ -158,14 +158,24 @@ class OfflineOptimizationInstrumentedTest {
             reportMemory(id, "after5s")
             return
         }
-        if (mode == "provider") {
-            val selection = requireNotNull(store.read(id, profile)).result
+        if (mode == "provider" || mode == "preload") {
+            val saved = store.read(id, profile)
+            val selection = if (mode == "preload") OfflineOptimization.selection(dir) else requireNotNull(saved).result
             val file = File.createTempFile("bundled-test", ".wav", context.cacheDir)
             val pcm = context.resources.openRawResource(R.raw.calibration_typical).use { it.readBytes() }
             file.writeBytes(AudioWav.header(16_000, 1, 16, pcm.size.toLong()) + pcm)
             val provider = LocalTranscriptionProvider(dir)
             try {
                 var firstWorker: Int? = null
+                if (mode == "preload") {
+                    assertFalse(id in LocalTranscriptionProvider.residentModels.value)
+                    runBlocking { provider.preload(null) }
+                    assertTrue(id in LocalTranscriptionProvider.residentModels.value)
+                    assertEquals(saved, store.read(id, profile))
+                    firstWorker = worker()
+                    assertEquals(selection.config.gpu, firstWorker != null)
+                    Log.i(TAG, "preloaded $id config=${selection.config} worker=$firstWorker")
+                }
                 repeat(2) { pass ->
                     val start = SystemClock.elapsedRealtime()
                     val text = runBlocking {
@@ -176,7 +186,8 @@ class OfflineOptimizationInstrumentedTest {
                     assertEquals(selection, OfflineOptimization.selection(dir))
                     val pid = worker()
                     assertEquals(selection.config.gpu, pid != null)
-                    if (pass == 0) firstWorker = pid else assertEquals(firstWorker, pid)
+                    assertTrue(id in LocalTranscriptionProvider.residentModels.value)
+                    if (pass == 0 && mode == "provider") firstWorker = pid else assertEquals(firstWorker, pid)
                     Log.i(TAG, "provider $id pass=$pass ${elapsed}ms worker=$pid reference=true")
                 }
             } finally {
@@ -184,6 +195,7 @@ class OfflineOptimizationInstrumentedTest {
                 file.delete()
             }
             awaitWorker(false)
+            assertFalse(id in LocalTranscriptionProvider.residentModels.value)
             return
         }
         if (mode == "marker") {
@@ -257,7 +269,9 @@ class OfflineOptimizationInstrumentedTest {
         val saved = requireNotNull(store.read(id, profile))
         val result = OfflineOptimization.selection(dir)
         assertEquals(saved.result, result)
-        val resident = ResidentRecognizer(dir, result)
+        val resident = ResidentRecognizer(dir, result, onResidencyChanged = {
+            LocalTranscriptionProvider.markResident(id, it)
+        })
         try {
             for (clip in listOf(CalibrationClip.TYPICAL, CalibrationClip.TYPICAL, CalibrationClip.SHORT)) {
                 val samples = CalibrationAudio.read(context, clip)
@@ -276,16 +290,22 @@ class OfflineOptimizationInstrumentedTest {
             }
             if (mode == "runtimeDeath") {
                 assertTrue("Run this mode after a GPU win", result.config.gpu)
+                assertTrue(id in LocalTranscriptionProvider.residentModels.value)
                 Process.killProcess(requireNotNull(worker()))
+                runBlocking {
+                    withTimeout(8_000) { LocalTranscriptionProvider.residentModels.first { id !in it } }
+                }
                 val text = resident.decode(CalibrationAudio.read(context, CalibrationClip.TYPICAL))
                 assertTrue(agrees(text, CalibrationClip.TYPICAL.reference, baseline = true))
                 assertEquals(result.config.copy(gpu = false), OfflineOptimization.selection(dir).config)
+                assertTrue(id in LocalTranscriptionProvider.residentModels.value)
                 Log.i(TAG, "runtime process death recovered on ${OfflineOptimization.selection(dir).config}")
             }
         } finally {
             resident.release()
         }
         awaitWorker(false)
+        assertFalse(id in LocalTranscriptionProvider.residentModels.value)
         Log.i(TAG, "released $id ${memory(Process.myPid())}")
     }
 

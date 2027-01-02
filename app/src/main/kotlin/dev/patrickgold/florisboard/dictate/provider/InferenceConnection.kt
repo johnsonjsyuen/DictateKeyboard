@@ -44,11 +44,13 @@ internal class InferenceConnection(
     @Volatile private var bound = false
     @Volatile private var closed = false
     private var gpu = false
+    private var onUnloaded: (() -> Unit)? = null
     private var checkActive: () -> Unit = {}
     private var decodeDeadline = Long.MAX_VALUE
 
     /** Bound the entire runtime transaction, including driver identification and a cold model load. */
     fun <T> duringDecode(check: () -> Unit, block: () -> T): T {
+        check(!closed) { "inference-disconnected" }
         checkActive = check
         decodeDeadline = SystemClock.elapsedRealtime() + 45_000
         try {
@@ -107,10 +109,20 @@ internal class InferenceConnection(
         check(bound) { "inference-bind" }
     }
 
+    /** Publish a successful runtime load atomically with registering for unexpected worker death. */
+    @Synchronized
+    fun trackResidency(report: (Boolean) -> Unit) {
+        check(!closed)
+        onUnloaded = { report(false) }
+        report(true)
+    }
+
     @Synchronized
     override fun close() {
         if (closed) return
         closed = true
+        onUnloaded?.invoke()
+        onUnloaded = null
         val error = IllegalStateException("inference-disconnected")
         connected.getNow(null)?.binder?.let { retiring.set(it) }
         connected.completeExceptionally(error)

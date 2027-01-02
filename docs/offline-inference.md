@@ -76,8 +76,10 @@ changed the full model to Q5_K. Keep its weights and decoder settings.
    in-progress record before native work. A prior interruption defaults to the last validated CPU
    configuration until a manual rerun. Reset pins safe defaults. An accelerated runtime failure
    discards the remote session, retries locally and demotes the result.
-5. When active, a model stays in its existing process for the full recording and across calls.
-   The idle timer, model changes and memory pressure unload it. Switching between streaming
+5. When recording begins, preload the saved configuration through the same cache and worker
+   used by transcription. Preload never starts calibration. Publish residency only after a real
+   load succeeds. A request waiting for preload still observes its cancellation and time limit.
+   The idle timer, model changes and memory pressure unload the model. Switching between streaming
    and batch drops the opposite idle cache. There is no per-recording backend switch. A user
    timeout or cancellation closes a pending accelerated call without demoting the GPU. A driver
    timeout closes the entire worker connection. The runtime has one 45 s remote budget for

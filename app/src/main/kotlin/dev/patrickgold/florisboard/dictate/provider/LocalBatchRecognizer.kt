@@ -4,8 +4,12 @@ import android.os.Build
 import androidx.annotation.Keep
 import com.k2fsa.sherpa.onnx.OfflineRecognizer
 import dev.patrickgold.florisboard.dictate.audio.AudioDecode
+import kotlinx.coroutines.TimeoutCancellationException
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.withTimeout
 
 /** A borrowed, process-local batch decoder. Its owner serializes use and release. */
 internal interface LocalBatchRecognizer {
@@ -47,5 +51,45 @@ internal object ModelHeap {
 /** Hold across acquire, all decode passes, and endUse so another caller cannot replace a live model. */
 internal object LocalBatchExecution {
     private val mutex = Mutex()
-    suspend fun <T> run(block: suspend () -> T): T = mutex.withLock { block() }
+    @Volatile
+    internal var onBeforeLock: (() -> Unit)? = null
+    @Volatile
+    internal var onAfterLock: (suspend () -> Unit)? = null
+
+    suspend fun <T> run(block: suspend () -> T): T {
+        onBeforeLock?.invoke()
+        return mutex.withLock { block() }
+    }
+
+    /**
+     * Like [run], but bounds waiting to acquire the mutex by [timeoutMillis] so waiting behind a slow
+     * preload counts against the caller's request budget. Preserves external cancellation while
+     * translating lock-wait timeout expiry via [onTimeout].
+     */
+    suspend fun <T> runWithAcquireTimeout(
+        timeoutMillis: Long,
+        onTimeout: () -> Nothing,
+        block: suspend () -> T,
+    ): T {
+        onBeforeLock?.invoke()
+        if (timeoutMillis <= 0L) return mutex.withLock { block() }
+        var locked = false
+        try {
+            try {
+                withTimeout(timeoutMillis) {
+                    mutex.lock()
+                    locked = true
+                    onAfterLock?.invoke()
+                }
+            } catch (_: TimeoutCancellationException) {
+                // If the parent coroutine itself was cancelled (including by an outer timeout), rethrow that
+                // cancellation rather than translating it into a local timeout exception.
+                currentCoroutineContext().ensureActive()
+                onTimeout()
+            }
+            return block()
+        } finally {
+            if (locked) mutex.unlock()
+        }
+    }
 }

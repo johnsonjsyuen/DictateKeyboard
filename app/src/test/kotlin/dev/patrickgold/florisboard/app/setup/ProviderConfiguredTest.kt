@@ -84,5 +84,14 @@ class ProviderConfiguredTest {
         val picked = ProviderAccount(providerId = local, transcriptionModel = "sense-voice-small")
         assertFalse(isProviderConfigured(accountsOf(picked), local, installed(default)))
         assertTrue(isProviderConfigured(accountsOf(picked), local, installed("sense-voice-small")))
+
+        // A live-only on-device installation can also transcribe (batch paths fall back to it).
+        val liveOnly = ProviderAccount(providerId = local, realtimeModel = "nemotron-streaming-0.6b")
+        assertTrue(isProviderConfigured(accountsOf(liveOnly), local, installed("nemotron-streaming-0.6b")))
+        assertFalse(isProviderConfigured(accountsOf(liveOnly), local, installed()))
+
+        // A deleted custom provider is not configured.
+        val deletedCustom = ProviderAccount.newCustomId()
+        assertFalse(isProviderConfigured(accountsOf(), deletedCustom, installed()))
     }
 }

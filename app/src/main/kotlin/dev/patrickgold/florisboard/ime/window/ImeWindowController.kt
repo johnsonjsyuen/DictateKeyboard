@@ -18,11 +18,13 @@ package dev.patrickgold.florisboard.ime.window
 
 import android.content.res.Configuration
 import android.inputmethodservice.InputMethodService
+import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.height
 import androidx.compose.ui.unit.max
 import androidx.compose.ui.unit.min
 import androidx.compose.ui.unit.width
 import dev.patrickgold.florisboard.app.FlorisPreferenceModel
+import dev.patrickgold.florisboard.ime.keyboard.SplitLayoutMinWindowWidth
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -109,7 +111,7 @@ class ImeWindowController(
             prefs.keyboard.windowConfig.asFlow(),
         ) { rootInsets, windowConfigByType ->
             val typeGuess = rootInsets.formFactor.typeGuess
-            windowConfigByType[typeGuess] ?: ImeWindowConfig.Default
+            (windowConfigByType[typeGuess] ?: ImeWindowConfig.Default).shownIn(rootInsets.boundsDp.width)
         }.collectIn(scope) { windowConfig ->
             activeWindowConfig.value = windowConfig
         }
@@ -177,8 +179,13 @@ class ImeWindowController(
         scope.launch {
             // not bullet-proof sync, but good enough considering this is only triggered by tap actions
             updateConfigMutex.withLock {
-                val newWindowConfig = activeWindowConfig.updateAndGet(function)
                 val byType = prefs.keyboard.windowConfig.get()
+                val persistedConfig = byType[typeGuess] ?: ImeWindowConfig.Default
+                val newWindowConfig = function(persistedConfig)
+                val currentRootInsets = activeRootInsets.value
+                if (currentRootInsets.formFactor.typeGuess == typeGuess) {
+                    activeWindowConfig.value = newWindowConfig.shownIn(currentRootInsets.boundsDp.width)
+                }
                 prefs.keyboard.windowConfig.set(byType.plus(typeGuess to newWindowConfig))
             }
         }
@@ -337,6 +344,10 @@ class ImeWindowController(
          * and floating are three answers to the same question and only one of them can be on.
          */
         fun toggleSplitLayout() {
+            // Not where it would not be shown anyway (see [ImeWindowConfig.shownIn]): it would only be saved for
+            // later. The quick action is greyed out there, but a gesture can carry the same key code.
+            val rootWidth = activeRootInsets.value.boundsDp.width
+            if (rootWidth > 0.dp && rootWidth < SplitLayoutMinWindowWidth) return
             updateWindowConfig { config ->
                 when (config.mode) {
                     ImeWindowMode.FIXED -> {
@@ -403,7 +414,8 @@ class ImeWindowController(
             val rootInsets = activeRootInsets.value
             val subtypeId = activeSubtypeId()
             updateWindowConfig { config ->
-                when (config.fixedMode) {
+                val effectiveFixedMode = config.shownIn(rootInsets.boundsDp.width).fixedMode
+                when (effectiveFixedMode) {
                     // Dropping this subtype's entry would fall back to the one size every subtype shared
                     // before (issue #418) — which is the user's old custom size, not the default, and a reset
                     // that lands there looks like it did nothing. So the default is written down for it.
@@ -413,7 +425,7 @@ class ImeWindowController(
                         props = ImeWindowConstraints.of(rootInsets, ImeWindowMode.Fixed.NORMAL).defaultProps,
                     )
                     else -> config.copy(
-                        fixedProps = config.fixedProps.minus(config.fixedMode),
+                        fixedProps = config.fixedProps.minus(effectiveFixedMode),
                     )
                 }
             }

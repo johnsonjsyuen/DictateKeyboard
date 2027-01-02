@@ -119,6 +119,8 @@ data class LocalModelSpec(
     val isStreaming: Boolean = false,
     /** Author, licence and upstream page; see [ModelCredit]. Null only for entries outside [LocalModelCatalog.all]. */
     val credit: ModelCredit? = null,
+    /** Raise quiet inputs before VAD and within each segment for affected 0.6B transducers. */
+    val raisesQuietAudio: Boolean = false,
     /** Empty means every ABI supported by the app. */
     val supportedAbis: Set<String> = emptySet(),
 ) {
@@ -165,6 +167,7 @@ object LocalModelCatalog {
      */
     val PARAKEET_ULTRA = LocalModelSpec(
         id = "parakeet-ultra",
+        raisesQuietAudio = true,
         displayName = "Parakeet Ultra",
         // Same encoder as v3, so the same reasoning about attention memory on a phone applies.
         maxSegmentSeconds = 120,
@@ -318,6 +321,7 @@ object LocalModelCatalog {
      */
     val PARAKEET_UNIFIED_EN = LocalModelSpec(
         id = "parakeet-unified-en-0.6b",
+        raisesQuietAudio = true,
         displayName = "Parakeet Unified English",
         // Same FastConformer encoder with full attention as the Parakeet TDTs, which document minutes.
         maxSegmentSeconds = 120,
@@ -423,6 +427,7 @@ object LocalModelCatalog {
     /** The sherpa export transcribes verbatim, with punctuation. It does not include the clean-mode adapter. */
     val TRANSCRIBE_PSY2 = LocalModelSpec(
         id = "transcribepsy2-0.6b",
+        raisesQuietAudio = true,
         displayName = "TranscribePsy2 0.6B",
         languages = PARAKEET_LANGUAGES,
         punctuates = true,

@@ -306,6 +306,14 @@ class LocalModelCatalogTest {
         }
     }
 
+    @Test
+    fun `quiet audio is raised for the big Parakeets alone`() {
+        assertEquals(
+            setOf("parakeet-ultra", "parakeet-unified-en-0.6b", "transcribepsy2-0.6b"),
+            LocalModelCatalog.all.filter { it.raisesQuietAudio }.map { it.id }.toSet(),
+        )
+    }
+
     /**
      * The credits on the specs and the file the attributions screen renders are two copies of the same
      * obligation, so they are kept in step here rather than by remembering to edit both.

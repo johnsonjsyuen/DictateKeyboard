@@ -11,6 +11,7 @@
 package dev.patrickgold.florisboard.dictate
 
 import dev.patrickgold.florisboard.dictate.DictateController.UiState
+import dev.patrickgold.florisboard.dictate.provider.LocalModelCatalog
 import kotlin.test.Test
 import kotlin.test.assertFalse
 import kotlin.test.assertTrue
@@ -30,7 +31,7 @@ class CalibrationActivityTest {
             UiState.Recording(startedAtMs = 1L),
             UiState.Recording(startedAtMs = 1L, paused = true),
             UiState.Transcribing(startedAtMs = 2L),
-            UiState.Transcribing(attempt = 2, onDevice = true, startedAtMs = 2L),
+            UiState.Transcribing(attempt = 2, localModel = LocalModelCatalog.COHERE_TRANSCRIBE_2.id, startedAtMs = 2L),
             UiState.Rewording("Format"),
         )
         states.forEach { assertTrue(DictateController.blocksCalibration(it, starting = false), it.toString()) }
