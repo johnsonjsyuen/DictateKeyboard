@@ -75,6 +75,7 @@ import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -220,6 +221,9 @@ class DictateBubbleController(private val service: DictateAccessibilityService) 
      */
     private var weStartedDictation = false
 
+    /** Waits for the end of the dictation the microphone foreground was taken for; see [inForeground]. */
+    private var foregroundJob: Job? = null
+
     /** Inputs that decide whether the bubble is shown and how it looks, combined from prefs + service. */
     private data class Inputs(
         val enabled: Boolean,
@@ -335,7 +339,6 @@ class DictateBubbleController(private val service: DictateAccessibilityService) 
                 if (holding && BubbleVisibility.pinsBubble(state)) endHold()
                 recordingState = state as? DictateController.UiState.Recording
                 applyState(state)
-                manageForeground(state)
                 manageTicker(state)
                 manageKeepScreenOn(state)
                 manageCancel(state, show)
@@ -1487,10 +1490,8 @@ class DictateBubbleController(private val service: DictateAccessibilityService) 
         if (current is DictateController.UiState.Error &&
             current.action == DictateController.ErrorAction.RESEND
         ) {
-            service.startMicForeground()
-            weStartedDictation = true
             // Into the field this button is over, also when the keyboard started the dictation (#437).
-            DictateController.sendRetainedAudio(context, DictateController.OutputTarget.OVERLAY)
+            inForeground { DictateController.sendRetainedAudio(context, DictateController.OutputTarget.OVERLAY) }
             return
         }
         startingDictation { DictateController.onMicClick(context, DictateController.OutputTarget.OVERLAY) }
@@ -1499,8 +1500,7 @@ class DictateBubbleController(private val service: DictateAccessibilityService) 
     /**
      * Runs anything that may start a bubble dictation, with the microphone promoted to a foreground
      * service first — Android 14 refuses the microphone to a background service, so the promotion has to
-     * be in place *before* capture starts. Demoted again when the dictation finishes, see
-     * [manageForeground].
+     * be in place *before* capture starts. Demoted again when the dictation finishes, see [inForeground].
      *
      * Asked as "would this start a recording", not as "is the state exactly idle": every resting state the
      * machine can hold — a nudge, an interrupted recording, a failure with nothing to resend — starts one
@@ -1511,11 +1511,28 @@ class DictateBubbleController(private val service: DictateAccessibilityService) 
      * been given one.
      */
     private inline fun startingDictation(start: () -> Unit) {
-        if (DictateController.canStartRecording()) {
-            service.startMicForeground()
-            weStartedDictation = true
-        }
+        if (DictateController.canStartRecording()) inForeground(start) else start()
+    }
+
+    /**
+     * Runs [start] with the microphone foreground in place, and gives that up once the dictation is over.
+     *
+     * It waits for the end on its own instead of going by the collector that moves the button, which only hears of
+     * changes. A start that is called off before the recorder runs changes nothing: the state was idle and still is,
+     * so the service stayed in the foreground and its notification went on saying "Recording" (#550). That collector
+     * could also come by for another reason while a start was waiting for the Bluetooth microphone, take the idle
+     * state for the end and leave the recording without the foreground it needs.
+     */
+    private inline fun inForeground(start: () -> Unit) {
+        service.startMicForeground()
+        weStartedDictation = true
         start()
+        foregroundJob?.cancel()
+        foregroundJob = scope.launch {
+            DictateController.awaitStart()
+            DictateController.state.first { !BubbleVisibility.pinsBubble(it) }
+            service.stopMicForeground()
+        }
     }
 
     // --- State → visuals -------------------------------------------------------------------------
@@ -1637,16 +1654,6 @@ class DictateBubbleController(private val service: DictateAccessibilityService) 
 
     private fun elapsedOf(rec: DictateController.UiState.Recording): Long =
         rec.accumulatedMs + if (rec.paused) 0L else SystemClock.elapsedRealtime() - rec.startedAtMs
-
-    private fun manageForeground(state: DictateController.UiState) {
-        when (state) {
-            is DictateController.UiState.Recording,
-            is DictateController.UiState.Transcribing,
-            is DictateController.UiState.Rewording,
-            -> Unit // keep the microphone foreground service running
-            else -> service.stopMicForeground()
-        }
-    }
 
     // --- Shared drawing helpers ------------------------------------------------------------------
 
