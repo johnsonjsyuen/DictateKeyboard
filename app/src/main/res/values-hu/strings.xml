@@ -78,6 +78,7 @@
     <string name="quick_action__clipboard_select_all" comment="Please mind the limited available space for the quick action strings">Mind kijelöl</string>
     <string name="quick_action__clipboard_select_all__tooltip">Összes kijelölése vágólapra végrehajtása</string>
     <string name="quick_action__forward_delete" comment="Please mind the limited available space for the quick action strings">Törlés előre</string>
+    <string name="quick_action__forward_delete__tooltip">A kurzor utáni karakter törlése</string>
     <string name="quick_action__ime_ui_mode_clipboard" comment="Please mind the limited available space for the quick action strings">Vágólap</string>
     <string name="quick_action__ime_ui_mode_clipboard__tooltip">Vágólap-előzmények megnyitása</string>
     <string name="quick_action__ime_ui_mode_media" comment="Please mind the limited available space for the quick action strings">Emodzsi</string>
@@ -151,6 +152,7 @@
     <string name="settings__search__keywords__momentary_layer">nyomva tartás húzás szimbólum réteg írásjel ideiglenes 123 iphone</string>
     <string name="settings__search__keywords__emoji_row">emodzsi emoji sor sáv nemrég használt billentyűzet felett gyors</string>
     <string name="settings__search__keywords__request_timeout">időkorlát időtúllépés lassú várakozás kapcsolat másodperc</string>
+    <string name="settings__search__keywords__floating_side_buttons">visszavonás mégse szünet szüneteltetés folytatás elvetés</string>
     <string name="settings__localization__title" comment="Title of languages and Layout screen">Nyelvek és elrendezések</string>
     <string name="settings__localization__display_language_names_in__label" comment="Label of Display language names in preference">Nyelvek neveinek megjelenítése ebben</string>
     <string name="settings__localization__display_keyboard_labels_in_subtype_language" comment="Label of Display keyboard labels in subtype language preference">Billentyűzetcímkék megjelenítése altípusok nyelvén</string>
@@ -749,6 +751,7 @@
     <string name="clip__paste_item">Beillesztés</string>
     <string name="clip__back_to_text_input">Vissza a szöveges bevitelre</string>
     <string name="clip__cant_paste">Ez az alkalmazás nem engedélyezi beilleszteni ezt a tartalmat.</string>
+    <string name="clip__media_copied_to_clipboard">Vágólapra másolva — hosszan nyomd meg a beillesztéshez. Ez az alkalmazás nem fogad képet a billentyűzetről.</string>
     <string name="clipboard__cleared_primary_clip">Elsődleges vágólap törölve</string>
     <string name="clipboard__cleared_history">Előzmények törölve</string>
     <string name="clipboard__cleared_full_history">Az összes előzmény törölve</string>
@@ -1225,6 +1228,7 @@
     <string name="dictate__floating_button_service_title">Kisegítő szolgáltatás</string>
     <string name="dictate__floating_button_service_enabled">Bekapcsolva · koppints a rendszerbeállítások megnyitásához</string>
     <string name="dictate__floating_button_service_disabled">Még nincs bekapcsolva · koppints a beállításhoz</string>
+    <string name="dictate__floating_button_service_not_running">Bekapcsolva, de nem fut · koppints, majd kapcsold ki és újra be</string>
     <string name="dictate__floating_button_disclosure_title">A lebegő gomb bekapcsolása</string>
     <string name="dictate__floating_button_disclosure_message">A lebegő gomb megjelenítéséhez a Dictate-nek szüksége van a kisegítő szolgáltatásra. Érzékeli, amikor egy szövegmező fókuszba kerül bármely alkalmazásban — hogy a gomb megjelenhessen —, és beszúrja a leírt beszédet abba a mezőbe. A Dictate csak a fókuszban lévő mezőt olvassa, hogy elhelyezze a szöveget; nem gyűjt, nem tárol és nem oszt meg más képernyőtartalmat.\n\nA következő képernyőn keresd meg a „Dictate lebegő gomb” elemet, és kapcsold be.</string>
     <string name="dictate__floating_button_disclosure_continue">Beállítások megnyitása</string>
@@ -1268,9 +1272,6 @@
     <string name="dictate__floating_button_apps_search">Alkalmazások keresése</string>
     <string name="dictate__floating_button_apps_none">Nincs találat erre: „{search_term}”</string>
     <string name="dictate__floating_button_design_title">Gomb stílusa</string>
-    <string name="dictate__floating_button_haptic_summary_off">Nincs rezgés koppintáskor.</string>
-    <string name="dictate__floating_button_haptic_summary_on">Rövid rezgés, amikor megérinti a gombot.</string>
-    <string name="dictate__floating_button_haptic_title">Rezgés koppintáskor</string>
     <string name="dictate__floating_button_no_prompts">Még nincsenek átfogalmazási utasítások — adjon hozzá a Dictate beállításaiban.</string>
     <string name="dictate__floating_button_remember_position_summary_off">Egy közös pozíció minden alkalmazáshoz.</string>
     <string name="dictate__floating_button_remember_position_summary_on">Minden alkalmazás megőrzi a saját gombpozícióját.</string>
@@ -1542,6 +1543,8 @@
     <string name="dictate__languages_follow_keyboard_summary">A diktálás is vált, ha a nyelv ki van választva</string>
     <string name="quick_action__dictate_switch_provider">Átírási szolgáltató</string>
     <string name="quick_action__dictate_switch_provider__tooltip">Átírási szolgáltató váltása</string>
+    <string name="quick_action__dictate_classic_layout">Klasszikus elrendezés</string>
+    <string name="quick_action__dictate_classic_layout__tooltip">Vissza a klasszikus diktálási elrendezéshez</string>
     <string name="enum__space_bar_mode__transcription_provider">Átírási szolgáltató</string>
     <string name="dictate__prompt_selection_none">Nincs</string>
     <string name="dictate__prompt_selection_predefined">Alapértelmezett</string>
@@ -1742,9 +1745,7 @@
     <string name="dictate__floating_button_copy_to_clipboard_summary_off">A diktálások csak beszúrásra kerülnek, a vágólapra nem másolódnak.</string>
     <string name="dictate__floating_button_menu_group">Nyomva tartás menü</string>
     <string name="dictate__floating_button_menu_settings_title">Dictate beállításai</string>
-    <string name="dictate__floating_button_undo_summary_off">Nem jelenik meg visszavonás gomb.</string>
-    <string name="dictate__floating_button_undo_summary_on">Diktálás után a gomb mellett megjelenik egy visszavonás gomb, amellyel egyetlen koppintással eltávolítható a beillesztett szöveg.</string>
-    <string name="dictate__floating_button_undo_title">Visszavonás gomb</string>
+    <string name="dictate__floating_button_side_buttons_title">További gombok</string>
     <string name="dictate__mappings_add">Hozzárendelés hozzáadása</string>
     <string name="dictate__mappings_editor_title">Hozzárendelés</string>
     <string name="dictate__mappings_empty_summary">Adj hozzá szabályt, amely minden átiratban automatikusan lecseréli a szavakat vagy kifejezéseket — pontosan, MI-tokenek nélkül.</string>
@@ -2365,8 +2366,8 @@
     <string name="sticker__source_hint">Ezek kiindulópontok, nem garanciák — ha a mappa nincs meg, a választó a szokott helyen nyílik. Azok az alkalmazások, amelyek megtartják maguknak a matricáikat, például a Samsung billentyűzete, csak megosztani tudják őket a Dictate-tel.</string>
     <string name="sticker__import_progress">Másolás: {done} / {total}</string>
     <string name="sticker__import_cancel">Koppints a leállításhoz. Ami átmásolódott, megmarad.</string>
-    <string name="sticker__refused_declares_nothing">Ez az alkalmazás nem fogad képet a billentyűzetről — a vágólapra másolva, hosszan nyomd meg a beillesztéshez</string>
-    <string name="sticker__refused_accepts_only">Ez az alkalmazás csak ezt fogadja: {accepted}, ez a matrica pedig {own} — a vágólapra másolva, hosszan nyomd meg a beillesztéshez</string>
+    <string name="sticker__refused_declares_nothing">Vágólapra másolva — hosszan nyomd meg a beillesztéshez. Ez az alkalmazás nem fogad képet a billentyűzetről.</string>
+    <string name="sticker__refused_accepts_only">Vágólapra másolva — hosszan nyomd meg a beillesztéshez. Ez az alkalmazás csak ezt fogadja: {accepted}, ez a matrica pedig {own}.</string>
     <string name="sticker__move_to_pack">Áthelyezés csomagba</string>
     <string name="sticker__pack_none">Nincs csomag</string>
     <string name="sticker__move_failed">A matricát nem sikerült áthelyezni</string>

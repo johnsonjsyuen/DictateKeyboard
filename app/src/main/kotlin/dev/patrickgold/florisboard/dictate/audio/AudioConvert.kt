@@ -31,6 +31,16 @@ import java.io.File
 object AudioConvert {
 
     private const val LOG_TAG = "DictateAudioConvert"
+    private val convertSeq = java.util.concurrent.atomic.AtomicLong(0L)
+
+    /**
+     * Allocates a unique converted target file in [cacheDir] using an atomic monotonic sequence so
+     * concurrent imports with identical basenames never collide even within the same nanosecond.
+     */
+    internal fun allocateTargetFile(cacheDir: File, input: File, extension: String): File {
+        val stem = "cnv_${System.nanoTime()}_${convertSeq.incrementAndGet()}_${input.nameWithoutExtension.take(48)}"
+        return File(cacheDir, "$stem.$extension")
+    }
 
     /**
      * A converted copy of [input] in [cacheDir], or **null when nothing needs to change** — which also
@@ -43,17 +53,27 @@ object AudioConvert {
      * m4a is preferred over wav when both are accepted, because the alternative to a small file here is
      * a WAV several times its size going over a mobile connection.
      */
-    suspend fun toAccepted(cacheDir: File, input: File, accepted: Set<AudioContainer>): File? {
+    suspend fun toAccepted(
+        cacheDir: File,
+        input: File,
+        accepted: Set<AudioContainer>,
+        onTargetSelected: (File) -> Unit = {},
+    ): File? {
         if (accepted.isEmpty()) return null
         val container = AudioContainer.of(input)
         if (container in accepted) return null
 
-        val stem = "cnv_${input.nameWithoutExtension.take(48)}"
         val converted = when {
-            AudioContainer.M4A in accepted ->
-                AudioEncode.transcodeToM4a(input, File(cacheDir, "$stem.m4a"))
-            AudioContainer.WAV in accepted ->
-                AudioEncode.transcodeToWav(input, File(cacheDir, "$stem.wav"))
+            AudioContainer.M4A in accepted -> {
+                val target = allocateTargetFile(cacheDir, input, "m4a")
+                onTargetSelected(target)
+                AudioEncode.transcodeToM4a(input, target)
+            }
+            AudioContainer.WAV in accepted -> {
+                val target = allocateTargetFile(cacheDir, input, "wav")
+                onTargetSelected(target)
+                AudioEncode.transcodeToWav(input, target)
+            }
             // A list that holds neither is not one this app can satisfy; let the provider speak.
             else -> null
         }

@@ -78,6 +78,7 @@
     <string name="quick_action__clipboard_select_all" comment="Please mind the limited available space for the quick action strings">全选</string>
     <string name="quick_action__clipboard_select_all__tooltip">执行剪贴板全选</string>
     <string name="quick_action__forward_delete" comment="Please mind the limited available space for the quick action strings">向前删除</string>
+    <string name="quick_action__forward_delete__tooltip">删除光标后的字符</string>
     <string name="quick_action__ime_ui_mode_clipboard" comment="Please mind the limited available space for the quick action strings">剪贴板</string>
     <string name="quick_action__ime_ui_mode_clipboard__tooltip">打开剪贴板历史</string>
     <string name="quick_action__ime_ui_mode_media" comment="Please mind the limited available space for the quick action strings">表情符号</string>
@@ -151,6 +152,7 @@
     <string name="settings__search__keywords__momentary_layer">长按 滑动 符号 层 临时 瞬时 标点 123 iphone</string>
     <string name="settings__search__keywords__emoji_row">表情 emoji 行 栏 最近 使用 键盘 上方 快捷</string>
     <string name="settings__search__keywords__request_timeout">超时 等待 慢 连接 秒 断开</string>
+    <string name="settings__search__keywords__floating_side_buttons">撤销 取消 暂停 继续 恢复</string>
     <string name="settings__localization__title" comment="Title of languages and Layout screen">语言 &amp; 键盘布局</string>
     <string name="settings__localization__display_language_names_in__label" comment="Label of Display language names in preference">语言名称的显示语言</string>
     <string name="settings__localization__display_keyboard_labels_in_subtype_language" comment="Label of Display keyboard labels in subtype language preference">以键盘子类型的语言显示键盘标签</string>
@@ -748,6 +750,7 @@
     <string name="clip__paste_item">粘贴</string>
     <string name="clip__back_to_text_input">返回文本输入</string>
     <string name="clip__cant_paste">此应用不允许粘贴此内容。</string>
+    <string name="clip__media_copied_to_clipboard">已复制 — 长按即可粘贴。此应用不接受来自键盘的图片。</string>
     <string name="clipboard__cleared_primary_clip">已清除主要剪贴板条目</string>
     <string name="clipboard__cleared_history">已清除历史记录</string>
     <string name="clipboard__cleared_full_history">已清除全部历史记录</string>
@@ -1221,6 +1224,7 @@
     <string name="dictate__floating_button_service_title">无障碍服务</string>
     <string name="dictate__floating_button_service_enabled">已启用 · 点按以打开系统设置</string>
     <string name="dictate__floating_button_service_disabled">尚未启用 · 点按以设置</string>
+    <string name="dictate__floating_button_service_not_running">已启用但未运行 · 点按后将其关闭再重新开启</string>
     <string name="dictate__floating_button_disclosure_title">启用悬浮按钮</string>
     <string name="dictate__floating_button_disclosure_message">若要显示悬浮按钮，Dictate 需要无障碍服务。它会检测任意应用中文本框何时获得焦点（以便按钮可以出现），并将转写的语音插入该文本框。Dictate 仅读取获得焦点的文本框，以便放置您的文本；它不会收集、存储或分享任何其他屏幕内容。\n\n在下一个屏幕中，找到“Dictate 悬浮按钮”并将其开启。</string>
     <string name="dictate__floating_button_disclosure_continue">打开设置</string>
@@ -1264,9 +1268,6 @@
     <string name="dictate__floating_button_apps_search">搜索应用</string>
     <string name="dictate__floating_button_apps_none">未找到与“{search_term}”匹配的应用</string>
     <string name="dictate__floating_button_design_title">按钮样式</string>
-    <string name="dictate__floating_button_haptic_summary_off">点按时不振动。</string>
-    <string name="dictate__floating_button_haptic_summary_on">点按按钮时短暂振动。</string>
-    <string name="dictate__floating_button_haptic_title">点按时振动</string>
     <string name="dictate__floating_button_no_prompts">暂无改写提示词——请在 Dictate 设置中添加。</string>
     <string name="dictate__floating_button_remember_position_summary_off">所有应用共用一个位置。</string>
     <string name="dictate__floating_button_remember_position_summary_on">每个应用保留各自的按钮位置。</string>
@@ -1538,6 +1539,8 @@
     <string name="dictate__languages_follow_keyboard_summary">若该语言已选中，听写语言也随之切换</string>
     <string name="quick_action__dictate_switch_provider">转录服务商</string>
     <string name="quick_action__dictate_switch_provider__tooltip">切换转录服务商</string>
+    <string name="quick_action__dictate_classic_layout">经典布局</string>
+    <string name="quick_action__dictate_classic_layout__tooltip">返回经典听写布局</string>
     <string name="enum__space_bar_mode__transcription_provider">转录服务商</string>
     <string name="dictate__prompt_selection_none">无</string>
     <string name="dictate__prompt_selection_predefined">默认</string>
@@ -1737,9 +1740,7 @@
     <string name="dictate__floating_button_copy_to_clipboard_summary_off">听写仅插入，不复制到剪贴板。</string>
     <string name="dictate__floating_button_menu_group">长按菜单</string>
     <string name="dictate__floating_button_menu_settings_title">Dictate 设置</string>
-    <string name="dictate__floating_button_undo_summary_off">不显示撤销按钮。</string>
-    <string name="dictate__floating_button_undo_summary_on">听写完成后，按钮旁会出现撤销按钮，轻点一下即可删除已插入的文本。</string>
-    <string name="dictate__floating_button_undo_title">撤销按钮</string>
+    <string name="dictate__floating_button_side_buttons_title">额外按钮</string>
     <string name="dictate__mappings_add">添加映射</string>
     <string name="dictate__mappings_editor_title">映射</string>
     <string name="dictate__mappings_empty_summary">添加规则可在每条转录中自动替换字词或短语——精确匹配，不消耗 AI 令牌。</string>
@@ -2359,8 +2360,8 @@
     <string name="sticker__source_hint">这些只是起点，不是保证 — 文件夹不存在时，选择器会照常打开。像三星键盘这类把贴纸留给自己的应用，只能分享到 Dictate。</string>
     <string name="sticker__import_progress">正在复制 {done} / {total}</string>
     <string name="sticker__import_cancel">点按即可停止。已复制的会保留。</string>
-    <string name="sticker__refused_declares_nothing">此应用不接受来自键盘的图片 — 已复制到剪贴板，长按即可粘贴</string>
-    <string name="sticker__refused_accepts_only">此应用只接受 {accepted}，而这个贴纸是 {own} — 已复制到剪贴板，长按即可粘贴</string>
+    <string name="sticker__refused_declares_nothing">已复制 — 长按即可粘贴。此应用不接受来自键盘的图片。</string>
+    <string name="sticker__refused_accepts_only">已复制 — 长按即可粘贴。此应用只接受 {accepted}，而这个贴纸是 {own}。</string>
     <string name="sticker__move_to_pack">移动到贴纸包</string>
     <string name="sticker__pack_none">不属于任何包</string>
     <string name="sticker__move_failed">无法移动该贴纸</string>

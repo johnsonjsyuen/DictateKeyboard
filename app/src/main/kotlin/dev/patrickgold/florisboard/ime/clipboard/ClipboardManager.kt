@@ -18,11 +18,14 @@ package dev.patrickgold.florisboard.ime.clipboard
 
 import android.content.ClipData
 import android.content.ClipDescription
+import android.content.ContentUris
 import android.content.Context
 import android.net.Uri
+import dev.patrickgold.florisboard.R
 import dev.patrickgold.florisboard.app.FlorisPreferenceStore
 import dev.patrickgold.florisboard.appContext
 import dev.patrickgold.florisboard.editorInstance
+import dev.patrickgold.florisboard.ime.clipboard.provider.ClipboardFileStorage
 import dev.patrickgold.florisboard.ime.clipboard.provider.ClipboardHistoryDao
 import dev.patrickgold.florisboard.ime.clipboard.provider.ClipboardHistoryDatabase
 import dev.patrickgold.florisboard.ime.clipboard.provider.ClipboardItem
@@ -37,6 +40,7 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.getAndUpdate
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
@@ -46,6 +50,7 @@ import org.florisboard.lib.android.AndroidClipboardManager
 import org.florisboard.lib.android.AndroidClipboardManager_OnPrimaryClipChangedListener
 import org.florisboard.lib.android.clearPrimaryClipAnyApi
 import org.florisboard.lib.android.setOrClearPrimaryClip
+import org.florisboard.lib.android.showLongToast
 import org.florisboard.lib.android.showShortToastSync
 import org.florisboard.lib.android.systemService
 import org.florisboard.lib.kotlin.tryOrNull
@@ -106,6 +111,41 @@ class ClipboardManager(
     companion object {
         // 1 minute
         private const val INTERVAL = 60 * 1000L
+
+        /**
+         * Whether a clipboard history item refused by the editor's Commit Content API can fall back
+         * to being copied onto the system clipboard for long-press pasting. Sensitive items are
+         * excluded so masked content is never automatically republished to the system clipboard.
+         */
+        internal fun canFallbackCopyToSystemClipboard(
+            itemType: ItemType,
+            useInternalClipboard: Boolean,
+            syncToSystem: ClipboardSyncBehavior,
+            isSensitive: Boolean = false,
+        ): Boolean {
+            if (isSensitive) return false
+            if (itemType == ItemType.TEXT) return false
+            return !useInternalClipboard || syncToSystem.shouldSyncSet
+        }
+
+        /**
+         * Atomically captures the displaced clip while installing [newItem] via [MutableStateFlow.getAndUpdate],
+         * then rolls back via [MutableStateFlow.compareAndSet] if [publishToSystem] throws so neither a prior
+         * nor an intervening concurrent clipboard update can be lost.
+         */
+        internal inline fun <T> commitPrimaryClipUpdate(
+            flow: MutableStateFlow<T>,
+            newItem: T,
+            publishToSystem: () -> Unit,
+        ) {
+            val displaced = flow.getAndUpdate { newItem }
+            try {
+                publishToSystem()
+            } catch (t: Throwable) {
+                flow.compareAndSet(newItem, displaced)
+                throw t
+            }
+        }
 
         /**
          * Taken from ClipboardDescription.java from the AOSP
@@ -194,18 +234,25 @@ class ClipboardManager(
      * Sets the current primary clip without updating the internal clipboard history.
      */
     fun updatePrimaryClip(item: ClipboardItem?) {
-        primaryClip = item
-        if (prefs.clipboard.useInternalClipboard.get()) {
-            val syncBehavior = prefs.clipboard.syncToSystem.get()
-            val clipData = item?.toClipData(appContext)
-            if (clipData != null && syncBehavior.shouldSyncSet) {
-                systemClipboardManager.setPrimaryClip(clipData)
-            } else if (clipData == null && syncBehavior.shouldSyncClear) {
-                systemClipboardManager.clearPrimaryClipAnyApi()
-            }
-        } else {
-            systemClipboardManager.setOrClearPrimaryClip(item?.toClipData(appContext))
-        }
+        val useInternal = prefs.clipboard.useInternalClipboard.get()
+        val syncBehavior = prefs.clipboard.syncToSystem.get()
+        val clipData = item?.toClipData(appContext)
+        val flow = primaryClipFlow as MutableStateFlow<ClipboardItem?>
+        commitPrimaryClipUpdate(
+            flow = flow,
+            newItem = item,
+            publishToSystem = {
+                if (useInternal) {
+                    if (clipData != null && syncBehavior.shouldSyncSet) {
+                        systemClipboardManager.setPrimaryClip(clipData)
+                    } else if (clipData == null && syncBehavior.shouldSyncClear) {
+                        systemClipboardManager.clearPrimaryClipAnyApi()
+                    }
+                } else {
+                    systemClipboardManager.setOrClearPrimaryClip(clipData)
+                }
+            },
+        )
     }
 
     /**
@@ -533,10 +580,50 @@ class ClipboardManager(
 
     fun pasteItem(item: ClipboardItem) {
         val editorInstance by appContext.editorInstance()
-        editorInstance.commitClipboardItem(item).also { result ->
-            if (!result) {
-                appContext.showShortToastSync("Failed to paste item.")
-            }
+        if (editorInstance.commitClipboardItem(item)) return
+        // An editor can refuse an image from the keyboard and still take the same image from its own paste
+        // menu: Chrome and the browsers built on it keep keyboard image insertion switched off on phones. Put
+        // a refused image or video back on the system clipboard, where a long-press Paste reaches it, the same
+        // way the GIF and sticker panels fall back.
+        if (canFallbackCopyToSystemClipboard(
+                itemType = item.type,
+                useInternalClipboard = prefs.clipboard.useInternalClipboard.get(),
+                syncToSystem = prefs.clipboard.syncToSystem.get(),
+                isSensitive = item.isSensitive,
+            ) && copyItemToSystemClipboard(item)
+        ) {
+            ioScope.launch { appContext.showLongToast(R.string.clip__media_copied_to_clipboard) }
+            return
+        }
+        appContext.showShortToastSync("Failed to paste item.")
+    }
+
+    /**
+     * Makes a history [item] the current clip, and returns true only if that put it on the system clipboard.
+     *
+     * The history is left as it is: the item is already in it, and the system's change callback recognises
+     * the clip as the one we are holding instead of adding it a second time. When the internal clipboard is
+     * on and set to keep its clips to itself, nothing reaches the system, so there is nothing to tell the
+     * user to paste and this returns false.
+     */
+    private fun copyItemToSystemClipboard(item: ClipboardItem): Boolean {
+        if (!canFallbackCopyToSystemClipboard(
+                itemType = item.type,
+                useInternalClipboard = prefs.clipboard.useInternalClipboard.get(),
+                syncToSystem = prefs.clipboard.syncToSystem.get(),
+                isSensitive = item.isSensitive,
+            )
+        ) {
+            return false
+        }
+        val uri = item.uri ?: return false
+        return try {
+            if (!ClipboardFileStorage.getFileForId(appContext, ContentUris.parseId(uri)).exists()) return false
+            updatePrimaryClip(item)
+            true
+        } catch (e: Exception) {
+            flogError { "Failed to copy clipboard item to the system clipboard: ${e.message}" }
+            false
         }
     }
 

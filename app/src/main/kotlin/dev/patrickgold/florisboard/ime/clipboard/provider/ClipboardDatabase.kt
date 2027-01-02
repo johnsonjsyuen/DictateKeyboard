@@ -23,6 +23,7 @@ import android.content.ContentValues
 import android.content.Context
 import android.database.Cursor
 import android.net.Uri
+import android.os.PersistableBundle
 import android.provider.BaseColumns
 import android.provider.MediaStore.Images.Media
 import android.provider.OpenableColumns
@@ -107,6 +108,19 @@ data class ClipboardItem @OptIn(ExperimentalSerializationApi::class) constructor
 
         const val FLORIS_CLIP_LABEL = "florisboard/clipboard_item"
 
+        /**
+         * Shared sensitivity extra key across all supported Android versions (API 26+): matches
+         * [ClipDescription.EXTRA_IS_SENSITIVE] on API 33+ and Android's documented compatibility key
+         * on API 26-32 so sensitive clips imported on older Android versions keep their flag intact.
+         */
+        internal const val SENSITIVE_EXTRA_KEY = "android.content.extra.IS_SENSITIVE"
+
+        internal fun sensitiveExtraKey(isAtLeastApi33: Boolean = AndroidVersion.ATLEAST_API33_T): String =
+            if (isAtLeastApi33) EXTRA_IS_SENSITIVE else SENSITIVE_EXTRA_KEY
+
+        internal fun isSensitiveFlagSet(extraLookup: (String) -> Boolean): Boolean =
+            extraLookup(sensitiveExtraKey())
+
         fun text(text: String): ClipboardItem {
             return ClipboardItem(
                 type = ItemType.TEXT,
@@ -132,11 +146,8 @@ data class ClipboardItem @OptIn(ExperimentalSerializationApi::class) constructor
                 else -> ItemType.TEXT
             }
 
-            val isSensitive = if (AndroidVersion.ATLEAST_API33_T) {
-                data.description?.extras?.getBoolean(EXTRA_IS_SENSITIVE) ?: false
-            } else {
-                false
-            }
+            val extras = data.description?.extras
+            val isSensitive = extras != null && isSensitiveFlagSet { key -> extras.getBoolean(key, false) }
 
             val isRemoteDevice = if (AndroidVersion.ATLEAST_API34_U) {
                 data.description?.extras?.getBoolean(EXTRA_IS_REMOTE_DEVICE) ?: false
@@ -207,10 +218,11 @@ data class ClipboardItem @OptIn(ExperimentalSerializationApi::class) constructor
     }
 
     /**
-     * Creates a new ClipData which has the same contents as this.
+     * Creates a new ClipData which has the same contents as this, preserving Android 13+'s
+     * sensitive-content flag so masked clips never leak previews when republished.
      */
     fun toClipData(context: Context): ClipData {
-        return when (type) {
+        val clip = when (type) {
             ItemType.TEXT -> {
                 ClipData.newPlainText(FLORIS_CLIP_LABEL, text)
             }
@@ -218,6 +230,13 @@ data class ClipboardItem @OptIn(ExperimentalSerializationApi::class) constructor
                 ClipData.newUri(context.contentResolver, FLORIS_CLIP_LABEL, uri)
             }
         }
+        if (isSensitive) {
+            val key = sensitiveExtraKey()
+            clip.description.extras = (clip.description.extras ?: PersistableBundle()).apply {
+                putBoolean(key, true)
+            }
+        }
+        return clip
     }
 
     /**

@@ -45,8 +45,11 @@ import androidx.compose.ui.unit.dp
 import androidx.core.view.WindowCompat
 import android.view.WindowManager
 import androidx.lifecycle.lifecycleScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import dev.patrickgold.florisboard.dictate.DictateController
+import dev.patrickgold.florisboard.dictate.DictateScreenAwake
 import dev.patrickgold.florisboard.app.FlorisAppActivity
 import dev.patrickgold.florisboard.app.FlorisPreferenceStore
 import dev.patrickgold.florisboard.ime.ImeUiMode
@@ -58,6 +61,7 @@ import dev.patrickgold.florisboard.ime.landscapeinput.ExtractedInputRootView
 import dev.patrickgold.florisboard.ime.landscapeinput.LandscapeInputUiMode
 import dev.patrickgold.florisboard.ime.landscapeinput.showsFullscreenInput
 import dev.patrickgold.florisboard.ime.lifecycle.LifecycleInputMethodService
+import dev.patrickgold.florisboard.ime.media.emoji.EmojiData
 import dev.patrickgold.florisboard.ime.nlp.NlpInlineAutofill
 import dev.patrickgold.florisboard.ime.theme.WallpaperChangeReceiver
 import dev.patrickgold.florisboard.ime.window.ImeFormFactor
@@ -276,6 +280,13 @@ class FlorisImeService : LifecycleInputMethodService() {
         dev.patrickgold.florisboard.dictate.InstantRecordingArm.arm(this)
         systemLocalesFlow.value = resources.configuration.locales
 
+        // For the emoji panel, which has to be there at once when it is asked for. Not in the way of the
+        // keyboard itself coming up, hence the wait.
+        lifecycleScope.launch(Dispatchers.Default) {
+            delay(1500)
+            EmojiData.get(this@FlorisImeService, EmojiData.RootPath)
+        }
+
         WindowCompat.setDecorFitsSystemWindows(window.window!!, false)
         windowController.onConfigurationChanged(resources.configuration)
         windowController.activeWindowConfig.collectLatestIn(lifecycleScope) {
@@ -310,16 +321,8 @@ class FlorisImeService : LifecycleInputMethodService() {
         // no recent touch input the screen then turned off almost immediately, killing the recording.
         // Driving it from the controller state at window level makes it independent of what UI is shown.
         // Also held through transcribing/rewording so the finished text can't be lost to a sleeping screen.
-        combine(
-            DictateController.state,
-            prefs.dictate.keepScreenAwake.asFlow(),
-        ) { state, keepAwake ->
-            keepAwake && (
-                state is DictateController.UiState.Recording ||
-                    state is DictateController.UiState.Transcribing ||
-                    state is DictateController.UiState.Rewording
-                )
-        }.collectIn(lifecycleScope) { keepOn ->
+        // The rule itself is shared with every other voice surface (DictateScreenAwake, #512).
+        DictateScreenAwake.flow(prefs.dictate.keepScreenAwake.asFlow()).collectIn(lifecycleScope) { keepOn ->
             val imeWindow = window?.window ?: return@collectIn
             if (keepOn) {
                 imeWindow.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)

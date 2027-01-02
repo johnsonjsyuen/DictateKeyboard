@@ -13,14 +13,16 @@ package dev.patrickgold.florisboard.dictate.provider
 import dev.patrickgold.florisboard.dictate.data.prompts.DictatePromptDefaults
 import dev.patrickgold.florisboard.dictate.data.prompts.snippetBodyOf
 import dev.patrickgold.florisboard.dictate.field.seamSeparator
+import kotlinx.coroutines.CancellationException
 
 /**
  * The post-transcription rewording chain, shared by the phone (`DictateController`, and the tethered
  * watch path `PhoneTranscriber`) and the Wear app (standalone path). Mirrors
  * `DictateController.postProcessTranscript`: optional auto-formatting first, then the user's auto-apply
- * prompts in order. Each step is best-effort — a failing step keeps the text so far so a dictation is
- * never lost. Lives in `:lib:dictate-core` so the watch can run the exact same chain when it transcribes
- * standalone (issue #130 auto-rewording on the watch).
+ * prompts in order. Each step is best-effort by default — a failing step keeps the text so far so a
+ * dictation is never lost — while explicit user-triggered rewording passes [rethrowErrors] = true so
+ * failures are surfaced instead of silently returning the original transcript. Lives in `:lib:dictate-core`
+ * so the watch can run the exact same chain when it transcribes standalone (issue #130 auto-rewording on the watch).
  */
 object DictateRewording {
 
@@ -37,7 +39,8 @@ object DictateRewording {
      * hint; [systemPrompt] is the rewording system prompt (be-precise / custom) appended to each prompt.
      * [reasoningEffort] goes out with every request, null omitting it — these paths have no reasoning
      * setting of their own, so callers pass [ProviderPreset.reasoningEffortWhenOff].
-     * Returns the final text (or [transcript] unchanged when nothing applies / everything fails).
+     * When [rethrowErrors] is true, provider exceptions propagate directly to the caller; coroutine
+     * [CancellationException] always propagates regardless of [rethrowErrors].
      */
     suspend fun apply(
         client: LlmProvider,
@@ -48,16 +51,17 @@ object DictateRewording {
         systemPrompt: String?,
         autoApplyPrompts: List<Prompt>,
         reasoningEffort: String? = null,
+        rethrowErrors: Boolean = false,
     ): String {
         if (transcript.isBlank()) return transcript
         var text = transcript
 
         if (autoFormatting) {
             val formatPrompt = DictatePromptDefaults.buildAutoFormattingPrompt(languageName, text)
-            text = runCatching {
+            text = runStep(text, rethrowErrors) {
                 client.complete(ChatRequest.ofUser(chatModel, formatPrompt, reasoningEffort))
                     .text.trim().ifBlank { text }
-            }.getOrDefault(text)
+            }
         }
 
         for (prompt in autoApplyPrompts) {
@@ -74,10 +78,24 @@ object DictateRewording {
                 // model answers the bare instruction, and that answer would replace the dictation.
                 append("\n\n").append(text)
             }
-            text = runCatching {
+            text = runStep(text, rethrowErrors) {
                 client.complete(ChatRequest.ofUser(chatModel, content, reasoningEffort)).text.trim().ifBlank { text }
-            }.getOrDefault(text)
+            }
         }
         return text
+    }
+
+    private suspend inline fun runStep(
+        fallback: String,
+        rethrowErrors: Boolean,
+        block: () -> String,
+    ): String {
+        return try {
+            block()
+        } catch (c: CancellationException) {
+            throw c
+        } catch (t: Throwable) {
+            if (rethrowErrors) throw t else fallback
+        }
     }
 }

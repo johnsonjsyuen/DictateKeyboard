@@ -10,6 +10,7 @@
 
 package dev.patrickgold.florisboard.dictate.overlay
 
+import dev.patrickgold.florisboard.dictate.DictateController
 import dev.patrickgold.florisboard.dictate.DictationSink
 
 /**
@@ -20,7 +21,11 @@ import dev.patrickgold.florisboard.dictate.DictationSink
  */
 class AccessibilitySink : DictationSink {
     override fun commitText(text: String, verify: Boolean, allowClipboardFallback: Boolean): Boolean =
-        DictateAccessibilityService.injectText(text, verify, allowClipboardFallback)
+        DictateAccessibilityService.injectText(
+            text = text,
+            verify = verify,
+            allowClipboardFallback = allowClipboardFallback && !DictateController.isOverlayFieldSensitive(),
+        )
 
     override fun selectedText(): String = DictateAccessibilityService.selectedText()
 
@@ -48,7 +53,10 @@ class AccessibilitySink : DictationSink {
     }
 
     override fun commitDictationFinal(finalText: String, prevText: String, allowClipboardFallback: Boolean): Boolean =
-        DictateAccessibilityService.commitPreviewFinal(finalText, allowClipboardFallback)
+        DictateAccessibilityService.commitPreviewFinal(
+            finalText = finalText,
+            allowClipboardFallback = allowClipboardFallback && !DictateController.isOverlayFieldSensitive(),
+        )
 
     override fun clearDictationPreview(prevText: String): Boolean {
         DictateAccessibilityService.clearPreview()

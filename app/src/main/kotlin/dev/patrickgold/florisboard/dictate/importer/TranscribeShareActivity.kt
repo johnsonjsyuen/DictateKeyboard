@@ -17,6 +17,7 @@ import android.net.Uri
 import android.os.Bundle
 import android.provider.OpenableColumns
 import androidx.activity.ComponentActivity
+import androidx.activity.enableEdgeToEdge
 import androidx.activity.compose.setContent
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.material3.MaterialTheme
@@ -53,6 +54,26 @@ class TranscribeShareActivity : ComponentActivity() {
     /** The file picked here when the screen was opened without one ([EXTRA_PICK], issue #408). */
     private val picked = mutableStateOf<List<Uri>?>(null)
 
+    /** Share copies owned by this screen instance, deleted individually when this screen finishes. */
+    private val shareFilesLock = Any()
+    private var finishedForCleanup = false
+    private val ownedShareFiles = mutableListOf<File>()
+
+    private fun registerOwnedShareFile(file: File) {
+        val deleteNow = synchronized(shareFilesLock) {
+            if (finishedForCleanup) {
+                true
+            } else {
+                ownedShareFiles.add(file)
+                false
+            }
+        }
+        if (deleteNow) {
+            ImportTranscriber.clearUnfinishedFor(file)
+            runCatching { file.parentFile?.deleteRecursively() }
+        }
+    }
+
     private val picker = registerForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
         // Backing out of the picker means backing out of the whole screen: it was opened to transcribe
         // a file, and without one there is nothing here to read.
@@ -61,6 +82,10 @@ class TranscribeShareActivity : ComponentActivity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        // Edge to edge on every Android version, as Android 15 does it anyway for an app targeting 35 (6.5.1).
+        // Its screen pads itself with safeDrawingPadding.
+        enableEdgeToEdge()
+        openScreens++
 
         // Only what another app can honestly share: not a file:// path and not one of our own Uris (#383).
         val incoming = incomingUris(intent).filter { acceptsSharedUri(it) }
@@ -84,6 +109,7 @@ class TranscribeShareActivity : ComponentActivity() {
                             TranscribeShareScreen(
                                 uris = uris,
                                 onClose = { finish() },
+                                onShareFileOwned = ::registerOwnedShareFile,
                             )
                         }
                     }
@@ -94,14 +120,26 @@ class TranscribeShareActivity : ComponentActivity() {
 
     override fun onDestroy() {
         super.onDestroy()
-        // Finished with, one way or another: transcript read, cancelled, or backed out of. The copy in
-        // the cache existed for this screen alone — the history keeps its own in filesDir — and a
-        // shared video can be a hundred megabytes, so it goes with the screen rather than lying there
-        // until the next cold start clears the cache.
-        if (isFinishing) ImportTranscriber.clearCache(this)
+        // Delete this activity instance's own share copies and resume records on every destruction
+        // (including configuration changes, where the recreated activity makes its own copy), so
+        // large files are never orphaned while another share screen keeps openScreens > 0. Sweep
+        // any leftover cache directories only when the last screen finishes.
+        openScreens--
+        val files = synchronized(shareFilesLock) {
+            finishedForCleanup = true
+            ownedShareFiles.toList().also { ownedShareFiles.clear() }
+        }
+        for (file in files) {
+            ImportTranscriber.clearUnfinishedFor(file)
+            runCatching { file.parentFile?.deleteRecursively() }
+        }
+        if (isFinishing && openScreens == 0) ImportTranscriber.clearCache(this)
     }
 
     companion object {
+        /** How many of these screens exist right now; only touched on the main thread. */
+        private var openScreens = 0
+
         /** Extra carrying an already-picked file, used by the in-app "Transcribe a file" entry. */
         const val EXTRA_PICKED_URI = "dictate.pickedUri"
 
@@ -110,11 +148,21 @@ class TranscribeShareActivity : ComponentActivity() {
 
         val MIME_TYPES = arrayOf("audio/*", "video/*")
 
-        /** Launches the screen for a file the user picked inside the app. */
+        /**
+         * Launches the screen for a file the user picked inside the app. In a task of its own, like every other
+         * way here (see the manifest): on top of the settings, opening them from here would close it.
+         * Setting [Intent.setData] and [Intent.FLAG_ACTIVITY_MULTIPLE_TASK] ensures each selected file opens
+         * as its own distinct launch rather than reusing an existing task's previous transcript.
+         */
         fun intentFor(context: Context, uri: Uri): Intent =
             Intent(context, TranscribeShareActivity::class.java)
+                .setData(uri)
                 .putExtra(EXTRA_PICKED_URI, uri)
-                .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                .addFlags(
+                    Intent.FLAG_GRANT_READ_URI_PERMISSION or
+                        Intent.FLAG_ACTIVITY_NEW_TASK or
+                        Intent.FLAG_ACTIVITY_MULTIPLE_TASK,
+                )
 
         /**
          * Launches the screen with no file yet, for a caller that cannot run a picker of its own: the
@@ -168,6 +216,7 @@ data class SharedFileInfo(
 
 /** 80 ms between copy progress reports — often enough to look live, rarely enough to be free. */
 private const val COPY_REPORT_INTERVAL_NANOS = 80_000_000L
+private val shareCopySeq = java.util.concurrent.atomic.AtomicLong(0L)
 
 /**
  * What the sharing app says about [uri] before anything is read from it.
@@ -207,24 +256,36 @@ fun readSharedFileHeader(context: Context, uri: Uri): SharedFileHeader {
  * Returns null when the content could not be read at all — a share whose grant was already gone, or
  * a provider that hands back nothing. The caller shows that as an error rather than an empty screen.
  */
+internal fun allocateShareCopyTarget(cacheDir: File, displayName: String): File {
+    val shareRoot = File(cacheDir, ImportTranscriber.SHARE_DIR)
+    val dir = File(shareRoot, "share_${System.nanoTime()}_${shareCopySeq.incrementAndGet()}").apply { mkdirs() }
+    return File(dir, displayName)
+}
+
 fun copySharedFile(
     context: Context,
     uri: Uri,
     header: SharedFileHeader? = null,
+    onTargetCreated: (File) -> Unit = {},
+    checkpoint: () -> Unit = {},
     onProgress: (copied: Long, total: Long) -> Unit = { _, _ -> },
 ): Pair<File, SharedFileInfo>? {
     val resolved = header ?: readSharedFileHeader(context, uri)
     val safeName = resolved.displayName
     var size = resolved.sizeBytes
-    val dir = File(context.cacheDir, ImportTranscriber.SHARE_DIR).apply { deleteRecursively(); mkdirs() }
-    val target = File(dir, safeName)
-    val copied = runCatching {
+    val target = allocateShareCopyTarget(context.cacheDir, safeName)
+    val dir = target.parentFile!!
+    // Register ownership before bytes are written so cancellation during copy or dispatcher return
+    // can never orphan the copied file even while another share screen keeps openScreens > 0.
+    onTargetCreated(target)
+    val copied = try {
         context.contentResolver.openInputStream(uri)?.use { input ->
             target.outputStream().use { output ->
                 val buffer = ByteArray(64 * 1024)
                 var moved = 0L
                 var reportedAtNanos = 0L
                 while (true) {
+                    checkpoint()
                     val read = input.read(buffer)
                     if (read < 0) break
                     output.write(buffer, 0, read)
@@ -240,11 +301,15 @@ fun copySharedFile(
                 }
                 onProgress(moved, if (size > 0L) size else moved)
             }
-        } ?: return@runCatching false
-        true
-    }.getOrDefault(false)
+        } != null
+    } catch (e: kotlinx.coroutines.CancellationException) {
+        runCatching { dir.deleteRecursively() }
+        throw e
+    } catch (_: Throwable) {
+        false
+    }
     if (!copied || !target.exists() || target.length() == 0L) {
-        target.delete()
+        runCatching { dir.deleteRecursively() }
         return null
     }
     if (size <= 0L) size = target.length()

@@ -77,6 +77,7 @@
     <string name="quick_action__clipboard_select_all" comment="Please mind the limited available space for the quick action strings">Vybrat vše</string>
     <string name="quick_action__clipboard_select_all__tooltip">Vykonat vybrání všeho do schránky</string>
     <string name="quick_action__forward_delete" comment="Please mind the limited available space for the quick action strings">Smazat za</string>
+    <string name="quick_action__forward_delete__tooltip">Smazat znak za kurzorem</string>
     <string name="quick_action__ime_ui_mode_clipboard" comment="Please mind the limited available space for the quick action strings">Schránka</string>
     <string name="quick_action__ime_ui_mode_clipboard__tooltip">Otevřít historii schránky</string>
     <string name="quick_action__ime_ui_mode_media" comment="Please mind the limited available space for the quick action strings">Emotikony</string>
@@ -150,6 +151,7 @@
     <string name="settings__search__keywords__momentary_layer">podržet přeject symbol vrstva interpunkce dočasně okamžitě 123 iphone</string>
     <string name="settings__search__keywords__emoji_row">emodži emoji řádek lišta nedávné použité nad klávesnicí rychlý</string>
     <string name="settings__search__keywords__request_timeout">časový limit timeout pomalé čekání spojení sekundy</string>
+    <string name="settings__search__keywords__floating_side_buttons">zpět zrušit pauza pozastavit pokračovat zahodit</string>
     <string name="settings__localization__title" comment="Title of languages and Layout screen">Jazyky a rozložení</string>
     <string name="settings__localization__display_language_names_in__label" comment="Label of Display language names in preference">Zobrazovat názvy jazyků v</string>
     <string name="settings__localization__display_keyboard_labels_in_subtype_language" comment="Label of Display keyboard labels in subtype language preference">Zobrazit popisky kláves v jazyce podtypu</string>
@@ -748,6 +750,7 @@
     <string name="clip__paste_item">Vložit</string>
     <string name="clip__back_to_text_input">Zpět na zadávání textu</string>
     <string name="clip__cant_paste">Tato aplikace neumožňuje vkládání daného obsahu.</string>
+    <string name="clip__media_copied_to_clipboard">Zkopírováno — dlouhým stiskem vložíte. Tato aplikace nepřijímá obrázky z klávesnice.</string>
     <string name="clipboard__cleared_primary_clip">Primární zkopírovaná položka vymazána</string>
     <string name="clipboard__cleared_history">Historie vymazána</string>
     <string name="clipboard__cleared_full_history">Celá historie vymazána</string>
@@ -1242,6 +1245,7 @@
     <string name="dictate__floating_button_service_title">Služba přístupnosti</string>
     <string name="dictate__floating_button_service_enabled">Zapnuto · klepnutím otevřete nastavení systému</string>
     <string name="dictate__floating_button_service_disabled">Zatím nezapnuto · klepnutím nastavíte</string>
+    <string name="dictate__floating_button_service_not_running">Zapnuto, ale neběží · klepněte, pak vypněte a znovu zapněte</string>
     <string name="dictate__floating_button_disclosure_title">Zapnout plovoucí tlačítko</string>
     <string name="dictate__floating_button_disclosure_message">Aby se plovoucí tlačítko zobrazilo, Dictate potřebuje službu přístupnosti. Rozpozná, že je textové pole zaměřené v jakékoli aplikaci — aby se tlačítko mohlo zobrazit — a vloží přepsanou řeč do tohoto pole. Dictate čte pouze zaměřené pole, aby umístil váš text; nesbírá, neukládá ani nesdílí žádný jiný obsah obrazovky.\n\nNa další obrazovce najděte „Plovoucí tlačítko Dictate” a zapněte ho.</string>
     <string name="dictate__floating_button_disclosure_continue">Otevřít nastavení</string>
@@ -1285,9 +1289,6 @@
     <string name="dictate__floating_button_apps_search">Hledat aplikace</string>
     <string name="dictate__floating_button_apps_none">Pro „{search_term}“ nebyla nalezena žádná aplikace</string>
     <string name="dictate__floating_button_design_title">Styl tlačítka</string>
-    <string name="dictate__floating_button_haptic_summary_off">Bez vibrace při klepnutí.</string>
-    <string name="dictate__floating_button_haptic_summary_on">Krátké zavibrování při klepnutí na tlačítko.</string>
-    <string name="dictate__floating_button_haptic_title">Vibrovat při klepnutí</string>
     <string name="dictate__floating_button_no_prompts">Zatím žádné přeformulovací pokyny — přidejte je v nastavení Dictate.</string>
     <string name="dictate__floating_button_remember_position_summary_off">Jedna společná poloha pro všechny aplikace.</string>
     <string name="dictate__floating_button_remember_position_summary_on">Každá aplikace si pamatuje vlastní polohu tlačítka.</string>
@@ -1559,6 +1560,8 @@
     <string name="dictate__languages_follow_keyboard_summary">Přepne i diktování, pokud je jazyk vybraný</string>
     <string name="quick_action__dictate_switch_provider">Poskytovatel přepisu</string>
     <string name="quick_action__dictate_switch_provider__tooltip">Přepnout poskytovatele přepisu</string>
+    <string name="quick_action__dictate_classic_layout">Klasické rozvržení</string>
+    <string name="quick_action__dictate_classic_layout__tooltip">Zpět na klasické rozvržení diktování</string>
     <string name="enum__space_bar_mode__transcription_provider">Poskytovatel přepisu</string>
     <string name="dictate__prompt_selection_none">Žádný</string>
     <string name="dictate__prompt_selection_predefined">Výchozí</string>
@@ -1761,9 +1764,7 @@
     <string name="dictate__floating_button_copy_to_clipboard_summary_off">Diktování se pouze vkládají, nekopírují se do schránky.</string>
     <string name="dictate__floating_button_menu_group">Nabídka při podržení</string>
     <string name="dictate__floating_button_menu_settings_title">Nastavení Dictate</string>
-    <string name="dictate__floating_button_undo_summary_off">Tlačítko zpět se nezobrazuje.</string>
-    <string name="dictate__floating_button_undo_summary_on">Po diktování se vedle tlačítka zobrazí tlačítko zpět, kterým jedním klepnutím odstraníte vložený text.</string>
-    <string name="dictate__floating_button_undo_title">Tlačítko zpět</string>
+    <string name="dictate__floating_button_side_buttons_title">Další tlačítka</string>
     <string name="dictate__mappings_add">Přidat pravidlo</string>
     <string name="dictate__mappings_editor_title">Pravidlo</string>
     <string name="dictate__mappings_empty_summary">Přidejte pravidlo pro automatické nahrazení slov nebo frází v každém přepisu — přesně, bez AI tokenů.</string>
@@ -2384,8 +2385,8 @@
     <string name="sticker__source_hint">Jsou to výchozí body, ne záruky — pokud složka neexistuje, výběr se otevře jako obvykle. Aplikace, které si samolepky nechávají pro sebe, třeba klávesnice Samsungu, je umí jen sdílet do Dictate.</string>
     <string name="sticker__import_progress">Kopíruje se {done} z {total}</string>
     <string name="sticker__import_cancel">Klepnutím zastavíte. Co je zkopírované, zůstává.</string>
-    <string name="sticker__refused_declares_nothing">Tato aplikace nepřijímá obrázky z klávesnice — zkopírováno do schránky, dlouhým stiskem vložíte</string>
-    <string name="sticker__refused_accepts_only">Tato aplikace přijímá jen {accepted}, tato samolepka je {own} — zkopírováno do schránky, dlouhým stiskem vložíte</string>
+    <string name="sticker__refused_declares_nothing">Zkopírováno — dlouhým stiskem vložíte. Tato aplikace nepřijímá obrázky z klávesnice.</string>
+    <string name="sticker__refused_accepts_only">Zkopírováno — dlouhým stiskem vložíte. Tato aplikace přijímá jen {accepted}, tato samolepka je {own}.</string>
     <string name="sticker__move_to_pack">Přesunout do balíčku</string>
     <string name="sticker__pack_none">Bez balíčku</string>
     <string name="sticker__move_failed">Samolepku se nepodařilo přesunout</string>

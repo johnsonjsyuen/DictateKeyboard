@@ -78,6 +78,7 @@
     <string name="quick_action__clipboard_select_all" comment="Please mind the limited available space for the quick action strings">Избор всички</string>
     <string name="quick_action__clipboard_select_all__tooltip">Избира всичко</string>
     <string name="quick_action__forward_delete" comment="Please mind the limited available space for the quick action strings">Премахване →</string>
+    <string name="quick_action__forward_delete__tooltip">Изтриване на знака след курсора</string>
     <string name="quick_action__ime_ui_mode_clipboard" comment="Please mind the limited available space for the quick action strings">Памет</string>
     <string name="quick_action__ime_ui_mode_clipboard__tooltip">Хронология на междинната памет</string>
     <string name="quick_action__ime_ui_mode_media" comment="Please mind the limited available space for the quick action strings">Емоции</string>
@@ -151,6 +152,7 @@
     <string name="settings__search__keywords__momentary_layer">задръжане плъзгане символ слой пунктуация временно 123 iphone</string>
     <string name="settings__search__keywords__emoji_row">емоджи ред лента наскоро използвани над клавиатурата бърз смайлик</string>
     <string name="settings__search__keywords__request_timeout">изчакване таймаут бавно чакане връзка секунди прекъсване</string>
+    <string name="settings__search__keywords__floating_side_buttons">отмяна отказ пауза спиране продължаване</string>
     <string name="settings__localization__title" comment="Title of languages and Layout screen">Езици и подредби</string>
     <string name="settings__localization__display_language_names_in__label" comment="Label of Display language names in preference">Изписване на езиците на</string>
     <string name="settings__localization__display_keyboard_labels_in_subtype_language" comment="Label of Display keyboard labels in subtype language preference">Етикети на клавиатурата на езика на подредбата</string>
@@ -746,6 +748,7 @@
     <string name="clip__paste_item">Поставяне</string>
     <string name="clip__back_to_text_input">Към въвеждане на текст</string>
     <string name="clip__cant_paste">Приложението не поддържа поставяне на такова съдържание.</string>
+    <string name="clip__media_copied_to_clipboard">Копирано — задръжте за поставяне. Това приложение не приема изображения от клавиатурата.</string>
     <string name="clipboard__cleared_primary_clip">Текущото съдържание на междинната памет е изчистено</string>
     <string name="clipboard__cleared_history">Историята е изчистена</string>
     <string name="clipboard__cleared_full_history">Цялата история е изчистена</string>
@@ -1226,6 +1229,7 @@
     <string name="dictate__floating_button_service_title">Услуга за достъпност</string>
     <string name="dictate__floating_button_service_enabled">Включена · докоснете, за да отворите системните настройки</string>
     <string name="dictate__floating_button_service_disabled">Все още не е включена · докоснете, за да настроите</string>
+    <string name="dictate__floating_button_service_not_running">Включена, но не работи · докоснете, после я изключете и включете отново</string>
     <string name="dictate__floating_button_disclosure_title">Включване на плаващия бутон</string>
     <string name="dictate__floating_button_disclosure_message">За да се покаже плаващият бутон, Dictate се нуждае от услугата за достъпност. Тя разпознава кога текстово поле е на фокус в което и да е приложение — за да може бутонът да се появи — и вмъква разпознатата реч в това поле. Dictate чете само фокусираното поле, за да постави текста ви; не събира, не съхранява и не споделя друго съдържание от екрана.\n\nНа следващия екран намерете „Плаващ бутон на Dictate” и го включете.</string>
     <string name="dictate__floating_button_disclosure_continue">Отваряне на настройките</string>
@@ -1269,9 +1273,6 @@
     <string name="dictate__floating_button_apps_search">Търсене на приложения</string>
     <string name="dictate__floating_button_apps_none">Няма намерено приложение за „{search_term}“</string>
     <string name="dictate__floating_button_design_title">Стил на бутона</string>
-    <string name="dictate__floating_button_haptic_summary_off">Без вибрация при докосване.</string>
-    <string name="dictate__floating_button_haptic_summary_on">Кратка вибрация при докосване на бутона.</string>
-    <string name="dictate__floating_button_haptic_title">Вибрация при докосване</string>
     <string name="dictate__floating_button_no_prompts">Все още няма подкани за преформулиране — добавете в настройките на Dictate.</string>
     <string name="dictate__floating_button_remember_position_summary_off">Една обща позиция за всички приложения.</string>
     <string name="dictate__floating_button_remember_position_summary_on">Всяко приложение запазва собствена позиция на бутона.</string>
@@ -1543,6 +1544,8 @@
     <string name="dictate__languages_follow_keyboard_summary">Сменя и диктовката, ако езикът е избран</string>
     <string name="quick_action__dictate_switch_provider">Доставчик на транскрибиране</string>
     <string name="quick_action__dictate_switch_provider__tooltip">Смяна на доставчика на транскрибиране</string>
+    <string name="quick_action__dictate_classic_layout">Класическа подредба</string>
+    <string name="quick_action__dictate_classic_layout__tooltip">Назад към класическата подредба за диктовка</string>
     <string name="enum__space_bar_mode__transcription_provider">Доставчик на транскрибиране</string>
     <string name="dictate__prompt_selection_none">Няма</string>
     <string name="dictate__prompt_selection_predefined">По подразбиране</string>
@@ -1743,9 +1746,7 @@
     <string name="dictate__floating_button_copy_to_clipboard_summary_off">Диктовките само се вмъкват, но не се копират в клипборда.</string>
     <string name="dictate__floating_button_menu_group">Меню при задържане</string>
     <string name="dictate__floating_button_menu_settings_title">Настройки на Dictate</string>
-    <string name="dictate__floating_button_undo_summary_off">Не се показва бутон за отмяна.</string>
-    <string name="dictate__floating_button_undo_summary_on">След диктовка до бутона се появява бутон за отмяна, който премахва вмъкнатия текст с едно докосване.</string>
-    <string name="dictate__floating_button_undo_title">Бутон за отмяна</string>
+    <string name="dictate__floating_button_side_buttons_title">Допълнителни бутони</string>
     <string name="dictate__mappings_add">Добавяне на правило</string>
     <string name="dictate__mappings_editor_title">Правило</string>
     <string name="dictate__mappings_empty_summary">Добавете правило за автоматична замяна на думи или фрази във всяка транскрипция — точно, без ИИ токени.</string>
@@ -2366,8 +2367,8 @@
     <string name="sticker__source_hint">Това са отправни точки, не гаранции — ако папката я няма, изборът се отваря както обикновено. Приложения, които пазят стикерите си за себе си, като клавиатурата на Samsung, могат само да ги споделят към Dictate.</string>
     <string name="sticker__import_progress">Копира се {done} от {total}</string>
     <string name="sticker__import_cancel">Докоснете за спиране. Копираното остава.</string>
-    <string name="sticker__refused_declares_nothing">Това приложение не приема изображения от клавиатурата — копирано в клипборда, задръжте за поставяне</string>
-    <string name="sticker__refused_accepts_only">Това приложение приема само {accepted}, а този стикер е {own} — копирано в клипборда, задръжте за поставяне</string>
+    <string name="sticker__refused_declares_nothing">Копирано — задръжте за поставяне. Това приложение не приема изображения от клавиатурата.</string>
+    <string name="sticker__refused_accepts_only">Копирано — задръжте за поставяне. Това приложение приема само {accepted}, а този стикер е {own}.</string>
     <string name="sticker__move_to_pack">Премести в пакет</string>
     <string name="sticker__pack_none">Без пакет</string>
     <string name="sticker__move_failed">Стикерът не можа да бъде преместен</string>

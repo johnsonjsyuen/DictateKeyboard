@@ -143,6 +143,7 @@
     <string name="settings__search__keywords__momentary_layer">maintenir glisser symbole couche ponctuation temporaire momentané 123 iphone</string>
     <string name="settings__search__keywords__emoji_row">emoji émoji rangée ligne barre récents utilisés au-dessus clavier rapide</string>
     <string name="settings__search__keywords__request_timeout">délai timeout lent attente connexion secondes expiré</string>
+    <string name="settings__search__keywords__floating_side_buttons">annuler pause reprendre arrêter supprimer</string>
     <string name="settings__localization__title" comment="Title of languages and Layout screen">Langues &amp; Dispositions</string>
     <string name="settings__localization__display_language_names_in__label" comment="Label of Display language names in preference">Afficher les noms de langue dans</string>
     <string name="settings__localization__display_keyboard_labels_in_subtype_language" comment="Label of Display keyboard labels in subtype language preference">Affiche les libellés de clavier dans le sous-type de langue</string>
@@ -672,6 +673,7 @@
     <string name="clip__paste_item">Coller</string>
     <string name="clip__back_to_text_input">Retour à la saisie de texte</string>
     <string name="clip__cant_paste">Cette app ne permet pas de coller ce contenu.</string>
+    <string name="clip__media_copied_to_clipboard">Copié — appuyez longuement pour coller. Cette application n\'accepte pas d\'images du clavier.</string>
     <string name="clipboard__cleared_primary_clip">Attache principale effacée</string>
     <string name="clipboard__cleared_history">Historique effacé</string>
     <string name="clipboard__cleared_full_history">Historique complet effacé</string>
@@ -1104,6 +1106,7 @@
     <string name="dictate__floating_button_service_title">Service d’accessibilité</string>
     <string name="dictate__floating_button_service_enabled">Activé · touchez pour ouvrir les paramètres système</string>
     <string name="dictate__floating_button_service_disabled">Pas encore activé · touchez pour configurer</string>
+    <string name="dictate__floating_button_service_not_running">Activé, mais ne fonctionne pas · touchez, puis désactivez-le et réactivez-le</string>
     <string name="dictate__floating_button_disclosure_title">Activer le bouton flottant</string>
     <string name="dictate__floating_button_disclosure_message">Pour afficher le bouton flottant, Dictate a besoin du service d’accessibilité. Il détecte quand un champ de texte a le focus dans n’importe quelle application — afin que le bouton puisse apparaître — et insère votre parole transcrite dans ce champ. Dictate lit uniquement le champ ciblé pour placer votre texte ; il ne collecte, ne stocke ni ne partage aucun autre contenu de l’écran.\n\nSur l’écran suivant, trouvez « Bouton flottant de Dictate » et activez-le.</string>
     <string name="dictate__floating_button_disclosure_continue">Ouvrir les paramètres</string>
@@ -1147,9 +1150,6 @@
     <string name="dictate__floating_button_apps_search">Rechercher une application</string>
     <string name="dictate__floating_button_apps_none">Aucune application trouvée pour « {search_term} »</string>
     <string name="dictate__floating_button_design_title">Style du bouton</string>
-    <string name="dictate__floating_button_haptic_summary_off">Pas de vibration au toucher.</string>
-    <string name="dictate__floating_button_haptic_summary_on">Une brève vibration quand vous touchez le bouton.</string>
-    <string name="dictate__floating_button_haptic_title">Vibrer au toucher</string>
     <string name="dictate__floating_button_no_prompts">Aucune instruction de reformulation pour l’instant — ajoutez-en dans les réglages de Dictate.</string>
     <string name="dictate__floating_button_remember_position_summary_off">Une position partagée pour toutes les applis.</string>
     <string name="dictate__floating_button_remember_position_summary_on">Chaque appli conserve sa propre position du bouton.</string>
@@ -1421,6 +1421,8 @@
     <string name="dictate__languages_follow_keyboard_summary">Change aussi la dictée si la langue est sélectionnée</string>
     <string name="quick_action__dictate_switch_provider">Fournisseur de transcription</string>
     <string name="quick_action__dictate_switch_provider__tooltip">Changer de fournisseur de transcription</string>
+    <string name="quick_action__dictate_classic_layout">Disposition classique</string>
+    <string name="quick_action__dictate_classic_layout__tooltip">Revenir à la disposition de dictée classique</string>
     <string name="enum__space_bar_mode__transcription_provider">Fournisseur de transcription</string>
     <string name="dictate__prompt_selection_none">Aucun</string>
     <string name="dictate__prompt_selection_predefined">Par défaut</string>
@@ -1621,9 +1623,7 @@
     <string name="dictate__floating_button_copy_to_clipboard_summary_off">Les dictées sont seulement insérées, pas copiées dans le presse-papiers.</string>
     <string name="dictate__floating_button_menu_group">Menu de l’appui long</string>
     <string name="dictate__floating_button_menu_settings_title">Paramètres de Dictate</string>
-    <string name="dictate__floating_button_undo_summary_off">Aucun bouton d\'annulation affiché.</string>
-    <string name="dictate__floating_button_undo_summary_on">Après une dictée, un bouton d\'annulation apparaît à côté du bouton pour supprimer le texte inséré en une seule fois.</string>
-    <string name="dictate__floating_button_undo_title">Bouton d\'annulation</string>
+    <string name="dictate__floating_button_side_buttons_title">Boutons supplémentaires</string>
     <string name="dictate__mappings_add">Ajouter un remplacement</string>
     <string name="dictate__mappings_editor_title">Remplacement</string>
     <string name="dictate__mappings_empty_summary">Ajoutez une règle pour remplacer des mots ou des phrases dans chaque transcription — exact, sans jetons IA.</string>
@@ -2242,8 +2242,8 @@
     <string name="sticker__source_hint">Ce sont des points de départ, pas des garanties — si le dossier n\'existe pas, le sélecteur s\'ouvre comme d\'habitude. Les applications qui gardent leurs autocollants pour elles, comme le clavier Samsung, ne peuvent que les partager vers Dictate.</string>
     <string name="sticker__import_progress">Copie {done} sur {total}</string>
     <string name="sticker__import_cancel">Appuyez pour arrêter. Ce qui est copié reste.</string>
-    <string name="sticker__refused_declares_nothing">Cette application n\'accepte pas d\'images du clavier — copié dans le presse-papiers, appuyez longuement pour coller</string>
-    <string name="sticker__refused_accepts_only">Cette application n\'accepte que {accepted}, cet autocollant est {own} — copié dans le presse-papiers, appuyez longuement pour coller</string>
+    <string name="sticker__refused_declares_nothing">Copié — appuyez longuement pour coller. Cette application n\'accepte pas d\'images du clavier.</string>
+    <string name="sticker__refused_accepts_only">Copié — appuyez longuement pour coller. Cette application n\'accepte que {accepted}, cet autocollant est {own}.</string>
     <string name="sticker__move_to_pack">Déplacer vers un pack</string>
     <string name="sticker__pack_none">Aucun pack</string>
     <string name="sticker__move_failed">Impossible de déplacer l\'autocollant</string>
@@ -2295,4 +2295,5 @@
     <string name="translate__missing">Non téléchargé : {language}</string>
     <string name="translate__failed">Échec de la traduction</string>
     <string name="translate__unsupported">La traduction n\'est pas disponible sur cet appareil</string>
+    <string name="quick_action__forward_delete__tooltip">Supprimer le caractère après le curseur</string>
 </resources>

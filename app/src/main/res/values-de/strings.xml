@@ -143,6 +143,7 @@
     <string name="settings__search__keywords__momentary_layer">halten ziehen symbol ebene sonderzeichen umschalten kurz vorübergehend 123 satzzeichen iphone</string>
     <string name="settings__search__keywords__emoji_row">emoji reihe zeile leiste zuletzt benutzt über tastatur schnell smiley</string>
     <string name="settings__search__keywords__request_timeout">Zeitlimit Timeout Zeitüberschreitung langsam warten Verbindung Sekunden abgebrochen</string>
+    <string name="settings__search__keywords__floating_side_buttons">rückgängig abbrechen pause pausieren fortsetzen verwerfen</string>
     <string name="settings__localization__title" comment="Title of languages and Layout screen">Sprachen &amp; Layouts</string>
     <string name="settings__localization__display_language_names_in__label" comment="Label of Display language names in preference">Sprachnamen anzeigen in</string>
     <string name="settings__localization__group_subtypes__label" comment="Label of subtypes group">Untertypen</string>
@@ -692,6 +693,7 @@
     <string name="clip__paste_item">Einfügen</string>
     <string name="clip__back_to_text_input">Zurück zur Texteingabe</string>
     <string name="clip__cant_paste">Diese App erlaubt kein Einfügen aus der Zwischenablage.</string>
+    <string name="clip__media_copied_to_clipboard">Kopiert — zum Einfügen lange drücken. Diese App nimmt keine Bilder von der Tastatur an.</string>
     <string name="clipboard__cleared_primary_clip">Aktives Element gelöscht</string>
     <string name="clipboard__cleared_history">Verlauf gelöscht</string>
     <string name="clipboard__cleared_full_history">Kompletten Verlauf gelöscht</string>
@@ -1161,6 +1163,7 @@
     <string name="dictate__floating_button_service_title">Bedienungshilfe-Dienst</string>
     <string name="dictate__floating_button_service_enabled">Aktiviert · tippen, um die Systemeinstellungen zu öffnen</string>
     <string name="dictate__floating_button_service_disabled">Noch nicht aktiviert · tippen, um einzurichten</string>
+    <string name="dictate__floating_button_service_not_running">Aktiviert, läuft aber nicht · tippen, dann aus- und wieder einschalten</string>
     <string name="dictate__floating_button_disclosure_title">Floating-Button aktivieren</string>
     <string name="dictate__floating_button_disclosure_message">Um den schwebenden Button anzuzeigen, benötigt Dictate den Bedienungshilfe-Dienst. Er erkennt, wann in einer beliebigen App ein Textfeld fokussiert wird – damit der Button erscheinen kann – und fügt deine transkribierte Sprache in dieses Feld ein. Dictate liest nur das fokussierte Feld, um deinen Text einzufügen; es sammelt, speichert oder teilt keine anderen Bildschirminhalte.\n\nSuche auf dem nächsten Bildschirm „Dictate Floating-Button\" und schalte ihn ein.</string>
     <string name="dictate__floating_button_disclosure_continue">Einstellungen öffnen</string>
@@ -1208,9 +1211,6 @@
     <string name="dictate__floating_button_remember_position_title">Position pro App merken</string>
     <string name="dictate__floating_button_remember_position_summary_on">Jede App behält ihre eigene Button-Position.</string>
     <string name="dictate__floating_button_remember_position_summary_off">Eine gemeinsame Position für alle Apps.</string>
-    <string name="dictate__floating_button_haptic_title">Vibrieren beim Tippen</string>
-    <string name="dictate__floating_button_haptic_summary_on">Kurzes Vibrieren beim Antippen des Buttons.</string>
-    <string name="dictate__floating_button_haptic_summary_off">Kein Vibrieren beim Tippen.</string>
     <string name="dictate__floating_button_no_prompts">Noch keine Umformulieren-Prompts — füge welche in den Dictate-Einstellungen hinzu.</string>
     <string name="dictate__floating_button_badge_new">Neu</string>
 
@@ -1471,6 +1471,8 @@
     <string name="dictate__languages_follow_keyboard_summary">Wechselt das Diktat mit, wenn die Sprache ausgewählt ist</string>
     <string name="quick_action__dictate_switch_provider">Transkriptionsanbieter</string>
     <string name="quick_action__dictate_switch_provider__tooltip">Transkriptionsanbieter wechseln</string>
+    <string name="quick_action__dictate_classic_layout">Klassisches Layout</string>
+    <string name="quick_action__dictate_classic_layout__tooltip">Zurück zum klassischen Diktier-Layout</string>
     <string name="enum__space_bar_mode__transcription_provider">Transkriptionsanbieter</string>
     <string name="dictate__prompt_selection_none">Keine</string>
     <string name="dictate__prompt_selection_predefined">Standard</string>
@@ -1651,9 +1653,7 @@
     <string name="dictate__floating_button_copy_to_clipboard_summary_off">Diktate werden nur eingefügt, nicht in die Zwischenablage kopiert.</string>
     <string name="dictate__floating_button_menu_group">Menü beim Halten</string>
     <string name="dictate__floating_button_menu_settings_title">Dictate-Einstellungen</string>
-    <string name="dictate__floating_button_undo_summary_off">Es wird keine Rückgängig-Schaltfläche angezeigt.</string>
-    <string name="dictate__floating_button_undo_summary_on">Nach einer Diktateingabe erscheint neben der Schaltfläche eine Rückgängig-Schaltfläche, mit der du den eingefügten Text mit einem Tippen wieder entfernst.</string>
-    <string name="dictate__floating_button_undo_title">Rückgängig-Schaltfläche</string>
+    <string name="dictate__floating_button_side_buttons_title">Zusätzliche Schaltflächen</string>
     <string name="dictate__mappings_add">Zuordnung hinzufügen</string>
     <string name="dictate__mappings_editor_title">Zuordnung</string>
     <string name="dictate__mappings_empty_summary">Füge eine Regel hinzu, um Wörter oder Wortgruppen in jedem Transkript automatisch zu ersetzen — exakt, ohne KI-Tokens.</string>
@@ -2276,8 +2276,8 @@
     <string name="sticker__source_hint">Das sind Startpunkte, keine Zusagen — gibt es den Ordner nicht, öffnet die Auswahl wie gewohnt. Apps, die ihre Sticker für sich behalten, etwa die Samsung-Tastatur, kann man nur zu Dictate teilen.</string>
     <string name="sticker__import_progress">Kopiere {done} von {total}</string>
     <string name="sticker__import_cancel">Zum Anhalten tippen. Was kopiert ist, bleibt.</string>
-    <string name="sticker__refused_declares_nothing">Diese App nimmt keine Bilder von der Tastatur an — in die Zwischenablage kopiert, zum Einfügen lange drücken</string>
-    <string name="sticker__refused_accepts_only">Diese App nimmt nur {accepted}, dieser Sticker ist {own} — in die Zwischenablage kopiert, zum Einfügen lange drücken</string>
+    <string name="sticker__refused_declares_nothing">Kopiert — zum Einfügen lange drücken. Diese App nimmt keine Bilder von der Tastatur an.</string>
+    <string name="sticker__refused_accepts_only">Kopiert — zum Einfügen lange drücken. Diese App nimmt nur {accepted}, dieser Sticker ist {own}.</string>
     <string name="sticker__move_to_pack">In ein Pack verschieben</string>
     <string name="sticker__pack_none">Kein Pack</string>
     <string name="sticker__move_failed">Sticker konnte nicht verschoben werden</string>
@@ -2329,4 +2329,5 @@
     <string name="translate__missing">{language} ist nicht heruntergeladen</string>
     <string name="translate__failed">Übersetzung fehlgeschlagen</string>
     <string name="translate__unsupported">Übersetzen ist auf diesem Gerät nicht verfügbar</string>
+    <string name="quick_action__forward_delete__tooltip">Das Zeichen hinter dem Cursor löschen</string>
 </resources>

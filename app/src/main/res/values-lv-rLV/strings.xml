@@ -144,6 +144,7 @@
     <string name="settings__search__keywords__momentary_layer">turēt vilkt simbols slānis pieturzīmes pagaidu Īsā brīdī 123 iphone</string>
     <string name="settings__search__keywords__emoji_row">emocijzīmes rinda josla nesen izmantotās virs tastatūras ātri</string>
     <string name="settings__search__keywords__request_timeout">noildze taimauts lēns gaidīšana savienojums sekundes</string>
+    <string name="settings__search__keywords__floating_side_buttons">atsaukt atcelt pauze apturēt turpināt</string>
     <string name="settings__localization__title" comment="Title of languages and Layout screen">Valodas un izkārtojumi</string>
     <string name="settings__localization__display_language_names_in__label" comment="Label of Display language names in preference">Attēlot valodu nosaukumu</string>
     <string name="settings__localization__display_keyboard_labels_in_subtype_language" comment="Label of Display keyboard labels in subtype language preference">Attēlot tastatūras iezīmes apakšveida valodā</string>
@@ -701,6 +702,7 @@
     <string name="clip__paste_item">Ielīmēt</string>
     <string name="clip__back_to_text_input">Atgriezties pie teksta ievades</string>
     <string name="clip__cant_paste">Pašreizējā lietotne neļauj ielīmēt šo saturu.</string>
+    <string name="clip__media_copied_to_clipboard">Nokopēts — turiet nospiestu, lai ielīmētu. Šī lietotne nepieņem attēlus no tastatūras.</string>
     <string name="clipboard__cleared_primary_clip">Galvenais vienums notīrīts</string>
     <string name="clipboard__cleared_history">Vēsture notīrīta</string>
     <string name="clipboard__cleared_full_history">Visa vēsture notīrīta</string>
@@ -1171,6 +1173,7 @@
     <string name="dictate__floating_button_service_title">Pieejamības pakalpojums</string>
     <string name="dictate__floating_button_service_enabled">Iespējots · pieskarieties, lai atvērtu sistēmas iestatījumus</string>
     <string name="dictate__floating_button_service_disabled">Vēl nav iespējots · pieskarieties, lai iestatītu</string>
+    <string name="dictate__floating_button_service_not_running">Iespējots, bet nedarbojas · pieskarieties, tad izslēdziet un atkal ieslēdziet</string>
     <string name="dictate__floating_button_disclosure_title">Iespējot peldošo pogu</string>
     <string name="dictate__floating_button_disclosure_message">Lai parādītu peldošo pogu, Dictate ir nepieciešams pieejamības pakalpojums. Tas nosaka, kad teksta lauks ir fokusēts jebkurā lietotnē — lai poga varētu parādīties — un ievieto jūsu transkribēto runu šajā laukā. Dictate nolasa tikai fokusēto lauku, lai novietotu jūsu tekstu; tas nevāc, neuzglabā un nekopīgo citu ekrāna saturu.\n\nNākamajā ekrānā atrodiet «Dictate peldošā poga» un ieslēdziet to.</string>
     <string name="dictate__floating_button_disclosure_continue">Atvērt iestatījumus</string>
@@ -1214,9 +1217,6 @@
     <string name="dictate__floating_button_apps_search">Meklēt lietotnes</string>
     <string name="dictate__floating_button_apps_none">Nav atrasta neviena lietotne vaicājumam “{search_term}”</string>
     <string name="dictate__floating_button_design_title">Pogas stils</string>
-    <string name="dictate__floating_button_haptic_summary_off">Bez vibrācijas, pieskaroties.</string>
-    <string name="dictate__floating_button_haptic_summary_on">Īsa vibrācija, pieskaroties pogai.</string>
-    <string name="dictate__floating_button_haptic_title">Vibrēt, pieskaroties</string>
     <string name="dictate__floating_button_no_prompts">Vēl nav pārformulēšanas uzvednes — pievienojiet tās Dictate iestatījumos.</string>
     <string name="dictate__floating_button_remember_position_summary_off">Viena kopīga pozīcija visām lietotnēm.</string>
     <string name="dictate__floating_button_remember_position_summary_on">Katra lietotne saglabā savu pogas pozīciju.</string>
@@ -1488,6 +1488,8 @@
     <string name="dictate__languages_follow_keyboard_summary">Maina arī diktēšanas valodu, ja tā ir atlasīta</string>
     <string name="quick_action__dictate_switch_provider">Transkribēšanas pakalpojuma sniedzējs</string>
     <string name="quick_action__dictate_switch_provider__tooltip">Mainīt transkribēšanas pakalpojuma sniedzēju</string>
+    <string name="quick_action__dictate_classic_layout">Klasiskais izkārtojums</string>
+    <string name="quick_action__dictate_classic_layout__tooltip">Atgriezties klasiskajā diktēšanas izkārtojumā</string>
     <string name="enum__space_bar_mode__transcription_provider">Transkribēšanas pakalpojuma sniedzējs</string>
     <string name="dictate__prompt_selection_none">Nav</string>
     <string name="dictate__prompt_selection_predefined">Noklusējums</string>
@@ -1689,9 +1691,7 @@
     <string name="dictate__floating_button_copy_to_clipboard_summary_off">Diktāti tiek tikai ievietoti, nevis kopēti starpliktuvē.</string>
     <string name="dictate__floating_button_menu_group">Turēšanas izvēlne</string>
     <string name="dictate__floating_button_menu_settings_title">Dictate iestatījumi</string>
-    <string name="dictate__floating_button_undo_summary_off">Atsaukšanas poga netiek rādīta.</string>
-    <string name="dictate__floating_button_undo_summary_on">Pēc diktēšanas blakus pogai parādās atsaukšanas poga, kas ar vienu pieskārienu noņem ievietoto tekstu.</string>
-    <string name="dictate__floating_button_undo_title">Atsaukšanas poga</string>
+    <string name="dictate__floating_button_side_buttons_title">Papildu pogas</string>
     <string name="dictate__mappings_add">Pievienot kārtulu</string>
     <string name="dictate__mappings_editor_title">Kārtula</string>
     <string name="dictate__mappings_empty_summary">Pievieno kārtulu, lai katrā transkripcijā automātiski aizstātu vārdus vai frāzes — precīzi, bez MI marķieriem.</string>
@@ -2312,8 +2312,8 @@
     <string name="sticker__source_hint">Tie ir sākumpunkti, nevis garantijas — ja mapes nav, izvēle atveras kā parasti. Lietotnes, kas savas uzlīmes patur sev, piemēram, Samsung tastatūra, tās var tikai kopīgot ar Dictate.</string>
     <string name="sticker__import_progress">Kopē {done} no {total}</string>
     <string name="sticker__import_cancel">Pieskarieties, lai apturētu. Nokopētais paliek.</string>
-    <string name="sticker__refused_declares_nothing">Šī lietotne nepieņem attēlus no tastatūras — nokopēts starpliktuvē, turiet nospiestu, lai ielīmētu</string>
-    <string name="sticker__refused_accepts_only">Šī lietotne pieņem tikai {accepted}, bet šī uzlīme ir {own} — nokopēts starpliktuvē, turiet nospiestu, lai ielīmētu</string>
+    <string name="sticker__refused_declares_nothing">Nokopēts — turiet nospiestu, lai ielīmētu. Šī lietotne nepieņem attēlus no tastatūras.</string>
+    <string name="sticker__refused_accepts_only">Nokopēts — turiet nospiestu, lai ielīmētu. Šī lietotne pieņem tikai {accepted}, bet šī uzlīme ir {own}.</string>
     <string name="sticker__move_to_pack">Pārvietot uz paku</string>
     <string name="sticker__pack_none">Bez pakas</string>
     <string name="sticker__move_failed">Uzlīmi neizdevās pārvietot</string>
@@ -2365,4 +2365,5 @@
     <string name="translate__missing">Nav lejupielādēta: {language}</string>
     <string name="translate__failed">Tulkošana neizdevās</string>
     <string name="translate__unsupported">Tulkošana šajā ierīcē nav pieejama</string>
+    <string name="quick_action__forward_delete__tooltip">Dzēst rakstzīmi aiz kursora</string>
 </resources>

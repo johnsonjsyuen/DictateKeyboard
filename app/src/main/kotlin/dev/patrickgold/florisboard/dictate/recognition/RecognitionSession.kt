@@ -37,12 +37,48 @@ import kotlinx.coroutines.launch
  * All host callbacks are invoked on the main thread. Terminal outcomes ([Host.onResults]/[Host.onError])
  * fire exactly once.
  */
-class RecognitionSession(
+class RecognitionSession internal constructor(
     private val appContext: Context,
     private val host: Host,
     /** The caller's field is a password or incognito field: keep the dictation out of the history (#383). */
     private val sensitiveField: Boolean = false,
+    private val controller: Controller = DefaultController,
+    dispatcher: kotlinx.coroutines.CoroutineDispatcher = Dispatchers.Main.immediate,
 ) : RecognitionBridge.OutcomeReceiver {
+    constructor(
+        appContext: Context,
+        host: Host,
+        sensitiveField: Boolean = false,
+    ) : this(appContext, host, sensitiveField, DefaultController, Dispatchers.Main.immediate)
+
+    internal interface Controller {
+        fun isBusyForRecognition(): Boolean
+        fun hasRetainedAudio(): Boolean
+        fun startRecognition(context: Context, sensitiveField: Boolean, sessionId: Long): DictateController.RecognitionStart
+        fun resendRecognition(context: Context, sessionId: Long): Boolean
+        fun stopRecognition(context: Context, sessionId: Long): Boolean
+        fun cancelRecognition(sessionId: Long)
+        fun isRecording(): Boolean
+        fun audioLevel(): Float
+    }
+
+    private object DefaultController : Controller {
+        override fun isBusyForRecognition(): Boolean = DictateController.isBusyForRecognition()
+        override fun hasRetainedAudio(): Boolean = DictateController.hasRetainedAudio()
+        override fun startRecognition(
+            context: Context,
+            sensitiveField: Boolean,
+            sessionId: Long,
+        ): DictateController.RecognitionStart = DictateController.startRecognition(context, sensitiveField, sessionId)
+        override fun resendRecognition(context: Context, sessionId: Long): Boolean =
+            DictateController.resendRecognition(context, sessionId)
+        override fun stopRecognition(context: Context, sessionId: Long): Boolean =
+            DictateController.stopRecognition(context, sessionId)
+        override fun cancelRecognition(sessionId: Long) = DictateController.cancelRecognition(sessionId)
+        override fun isRecording(): Boolean = DictateController.state.value is DictateController.UiState.Recording
+        override fun audioLevel(): Float = DictateController.audioLevel.value
+    }
+
     /** Receives lifecycle + result callbacks; the service maps these to its `RecognitionService.Callback`,
      *  the activity updates its UI and returns an activity result. Only [onResults]/[onError] are required. */
     interface Host {
@@ -57,27 +93,40 @@ class RecognitionSession(
     }
 
     private val buffer = StringBuilder()
-    private val scope = CoroutineScope(Dispatchers.Main.immediate + Job())
+    private val scope = CoroutineScope(dispatcher + Job())
     private var watchdog: Job? = null
     private var beginningSent = false
     private var stopping = false
     private var completed = false
-    private var ownsControllerSession = false
+    private var bridgeSessionId: Long = 0L
 
     fun start() {
-        val accepted = DictateController.startRecognition(
-            context = appContext,
-            sensitiveField = sensitiveField,
-            onAccepted = {
-                ownsControllerSession = true
-                RecognitionBridge.register(this)
-            },
-        )
-        if (!accepted) {
-            completed = true
-            scope.cancel()
-            host.onError(SpeechRecognizer.ERROR_RECOGNIZER_BUSY)
+        // A keyboard, floating-button, or existing recognition dictation owns the controller: refused before
+        // registering. Registered, even for a moment, it would displace the active receiver or hide the
+        // floating button in the middle of that dictation.
+        if (controller.isBusyForRecognition()) {
+            endWithout(SpeechRecognizer.ERROR_RECOGNIZER_BUSY)
             return
+        }
+        val sessionId = RecognitionBridge.registerReceiverIfIdle(this)
+        if (sessionId == null) {
+            endWithout(SpeechRecognizer.ERROR_RECOGNIZER_BUSY)
+            return
+        }
+        bridgeSessionId = sessionId
+        // Only a started request ever gets an outcome. Any other one must end here: left registered, it hid the
+        // floating button for as long as the caller kept its recognizer (RecognitionBridge.active), and its
+        // stop or timeout later reached a dictation that was not its own.
+        when (controller.startRecognition(appContext, sensitiveField, sessionId)) {
+            DictateController.RecognitionStart.STARTED -> Unit
+            DictateController.RecognitionStart.BUSY -> {
+                endWithout(SpeechRecognizer.ERROR_RECOGNIZER_BUSY)
+                return
+            }
+            DictateController.RecognitionStart.REFUSED -> {
+                endWithout(SpeechRecognizer.ERROR_CLIENT)
+                return
+            }
         }
         watchdog = scope.launch {
             val startedMs = System.currentTimeMillis()
@@ -90,11 +139,11 @@ class RecognitionSession(
             while (isActive && !completed && !stopping) {
                 // Ready once the recorder runs, not when the request arrived: audio focus and Bluetooth come
                 // first, and a caller that prompts "speak now" on ready would lose the first words (#489).
-                if (!ready && DictateController.state.value is DictateController.UiState.Recording) {
+                if (!ready && controller.isRecording()) {
                     ready = true
                     host.onReadyForSpeech()
                 }
-                val level = DictateController.audioLevel.value
+                val level = controller.audioLevel()
                 val now = System.currentTimeMillis()
                 host.onRmsChanged(level * 10f - 2f) // rough dB-ish for the caller's level meter
                 if (level >= SPEECH_LEVEL) {
@@ -122,29 +171,39 @@ class RecognitionSession(
      * Re-sends the audio kept from a failed attempt instead of capturing a new one (issue #409), so the
      * voice-input surfaces can offer the retry the keyboard's error chip already has. No endpointing
      * watchdog runs — nothing is being recorded — and the outcome still arrives through [onOutcome], so
-     * the host sees the same callbacks a spoken attempt produces. Returns false when nothing is kept.
+     * the host sees the same callbacks a spoken attempt produces. Returns false when nothing is kept or
+     * another dictation/recognition owns the controller.
      */
     fun resend(): Boolean {
-        if (!DictateController.canStartRecording()) return false
-        RecognitionBridge.register(this)
-        if (!DictateController.resendRecognition(appContext)) {
-            RecognitionBridge.unregister(this)
+        if (completed) return false
+        if (controller.isBusyForRecognition() || !controller.hasRetainedAudio()) return false
+        val sessionId = RecognitionBridge.registerReceiverIfIdle(this) ?: return false
+        bridgeSessionId = sessionId
+        if (!controller.resendRecognition(appContext, sessionId)) {
+            RecognitionBridge.unregisterReceiver(this, sessionId)
+            bridgeSessionId = 0L
             return false
         }
-        ownsControllerSession = true
         // The recording is already over; a host drawing a level meter must not be left waiting for speech.
-        host.onEndOfSpeech()
+        if (!completed) host.onEndOfSpeech()
         return true
     }
 
     /** Stop capturing and transcribe; the outcome arrives asynchronously via [onOutcome]. */
     fun stop() {
         if (stopping || completed) return
+        val sessionId = bridgeSessionId
+        if (sessionId == 0L || !RecognitionBridge.isCurrentSession(sessionId)) {
+            endWithout(SpeechRecognizer.ERROR_NO_MATCH)
+            return
+        }
         stopping = true
         watchdog?.cancel()
         host.onEndOfSpeech()
-        if (ownsControllerSession) {
-            DictateController.stopRecognition(appContext)
+        if (!controller.stopRecognition(appContext, sessionId)) {
+            // Nothing of this request is recording or being sent any more (a screen-off stash took it, say), so
+            // no outcome will come. Waiting for one kept the session registered and the floating button hidden.
+            endWithout(SpeechRecognizer.ERROR_NO_MATCH)
         }
     }
 
@@ -154,9 +213,12 @@ class RecognitionSession(
         completed = true
         watchdog?.cancel()
         scope.cancel()
-        if (ownsControllerSession) {
-            RecognitionBridge.unregister(this)
-            DictateController.cancelRecognition()
+        val sessionId = bridgeSessionId
+        bridgeSessionId = 0L
+        val owned = sessionId != 0L && RecognitionBridge.isCurrentSession(sessionId)
+        RecognitionBridge.unregisterReceiver(this, sessionId.takeIf { it != 0L })
+        if (owned) {
+            controller.cancelRecognition(sessionId)
         }
     }
 
@@ -177,7 +239,9 @@ class RecognitionSession(
         completed = true
         watchdog?.cancel()
         scope.cancel()
-        RecognitionBridge.unregister(this)
+        val sessionId = bridgeSessionId
+        bridgeSessionId = 0L
+        RecognitionBridge.unregisterReceiver(this, sessionId.takeIf { it != 0L })
         when (outcome) {
             "success" -> {
                 val text = buffer.toString().trim()
@@ -198,13 +262,30 @@ class RecognitionSession(
         }
     }
 
+    /** Ends a request that has no recording of its own (refused, or gone): the controller is not touched. */
+    private fun endWithout(code: Int) {
+        if (completed) return
+        completed = true
+        watchdog?.cancel()
+        scope.cancel()
+        val sessionId = bridgeSessionId
+        bridgeSessionId = 0L
+        RecognitionBridge.unregisterReceiver(this, sessionId.takeIf { it != 0L })
+        host.onError(code)
+    }
+
     private fun failAndCancel(code: Int) {
         if (completed) return
         completed = true
         watchdog?.cancel()
         scope.cancel()
-        RecognitionBridge.unregister(this)
-        DictateController.cancelRecognition()
+        val sessionId = bridgeSessionId
+        bridgeSessionId = 0L
+        val owned = sessionId != 0L && RecognitionBridge.isCurrentSession(sessionId)
+        RecognitionBridge.unregisterReceiver(this, sessionId.takeIf { it != 0L })
+        if (owned) {
+            controller.cancelRecognition(sessionId)
+        }
         host.onError(code)
     }
 

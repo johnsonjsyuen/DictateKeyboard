@@ -77,6 +77,7 @@
     <string name="quick_action__clipboard_select_all" comment="Please mind the limited available space for the quick action strings">Tümünü seç</string>
     <string name="quick_action__clipboard_select_all__tooltip">Tümünü seç eylemini gerçekleştir</string>
     <string name="quick_action__forward_delete" comment="Please mind the limited available space for the quick action strings">İletiyi sil</string>
+    <string name="quick_action__forward_delete__tooltip">İmlecin sonrasındaki karakteri sil</string>
     <string name="quick_action__ime_ui_mode_clipboard" comment="Please mind the limited available space for the quick action strings">Pano</string>
     <string name="quick_action__ime_ui_mode_clipboard__tooltip">Pano geçmişini aç</string>
     <string name="quick_action__ime_ui_mode_media" comment="Please mind the limited available space for the quick action strings">Emoji</string>
@@ -148,6 +149,7 @@
     <string name="settings__search__keywords__momentary_layer">basılı tut kaydır sembol katman noktalama geçici anlık 123 iphone</string>
     <string name="settings__search__keywords__emoji_row">emoji satır şerit son kullanılan klavye üstünde hızlı</string>
     <string name="settings__search__keywords__request_timeout">zaman aşımı yavaş bekleme bağlantı saniye</string>
+    <string name="settings__search__keywords__floating_side_buttons">geri al iptal duraklat devam vazgeç</string>
     <string name="settings__localization__title" comment="Title of languages and Layout screen">Diller &amp; Düzenler</string>
     <string name="settings__localization__display_language_names_in__label" comment="Label of Display language names in preference">Dil adlarını şu dilde göster</string>
     <string name="settings__localization__display_keyboard_labels_in_subtype_language" comment="Label of Display keyboard labels in subtype language preference">Klavye etiketlerini alt tür dilinde göster</string>
@@ -737,6 +739,7 @@
     <string name="clip__paste_item">Yapıştır</string>
     <string name="clip__back_to_text_input">Metin girişine geri dön</string>
     <string name="clip__cant_paste">Bu uygulama bu içeriğin yapıştırılmasına izin vermiyor.</string>
+    <string name="clip__media_copied_to_clipboard">Kopyalandı — yapıştırmak için uzun basın. Bu uygulama klavyeden görsel kabul etmiyor.</string>
     <string name="clipboard__cleared_primary_clip">Birincil klip temizlendi</string>
     <string name="clipboard__cleared_history">Geçmiş temizlendi</string>
     <string name="clipboard__cleared_full_history">Tüm geçmiş temizlendi</string>
@@ -1205,6 +1208,7 @@
     <string name="dictate__floating_button_service_title">Erişilebilirlik hizmeti</string>
     <string name="dictate__floating_button_service_enabled">Etkin · sistem ayarlarını açmak için dokunun</string>
     <string name="dictate__floating_button_service_disabled">Henüz etkin değil · kurmak için dokunun</string>
+    <string name="dictate__floating_button_service_not_running">Etkin ama çalışmıyor · dokunun, ardından kapatıp yeniden açın</string>
     <string name="dictate__floating_button_disclosure_title">Kayan düğmeyi etkinleştir</string>
     <string name="dictate__floating_button_disclosure_message">Kayan düğmeyi göstermek için Dictate’in erişilebilirlik hizmetine ihtiyacı var. Herhangi bir uygulamada bir metin alanının odaklandığını algılar — böylece düğme görünebilir — ve yazıya dökülen konuşmanızı o alana ekler. Dictate metninizi yerleştirmek için yalnızca odaklanılan alanı okur; başka hiçbir ekran içeriğini toplamaz, saklamaz veya paylaşmaz.\n\nSonraki ekranda “Dictate kayan düğmesi” öğesini bulun ve açın.</string>
     <string name="dictate__floating_button_disclosure_continue">Ayarları aç</string>
@@ -1248,9 +1252,6 @@
     <string name="dictate__floating_button_apps_search">Uygulama ara</string>
     <string name="dictate__floating_button_apps_none">“{search_term}” için uygulama bulunamadı</string>
     <string name="dictate__floating_button_design_title">Düğme stili</string>
-    <string name="dictate__floating_button_haptic_summary_off">Dokununca titreşim yok.</string>
-    <string name="dictate__floating_button_haptic_summary_on">Düğmeye dokununca kısa bir titreşim.</string>
-    <string name="dictate__floating_button_haptic_title">Dokununca titreşim</string>
     <string name="dictate__floating_button_no_prompts">Henüz yeniden ifade istemi yok — Dictate ayarlarından ekleyin.</string>
     <string name="dictate__floating_button_remember_position_summary_off">Tüm uygulamalar için tek ortak konum.</string>
     <string name="dictate__floating_button_remember_position_summary_on">Her uygulama kendi düğme konumunu korur.</string>
@@ -1522,6 +1523,8 @@
     <string name="dictate__languages_follow_keyboard_summary">Dil seçiliyse dikte dili de değişir</string>
     <string name="quick_action__dictate_switch_provider">Yazıya dökme sağlayıcısı</string>
     <string name="quick_action__dictate_switch_provider__tooltip">Yazıya dökme sağlayıcısını değiştir</string>
+    <string name="quick_action__dictate_classic_layout">Klasik düzen</string>
+    <string name="quick_action__dictate_classic_layout__tooltip">Klasik dikte düzenine dön</string>
     <string name="enum__space_bar_mode__transcription_provider">Yazıya dökme sağlayıcısı</string>
     <string name="dictate__prompt_selection_none">Yok</string>
     <string name="dictate__prompt_selection_predefined">Varsayılan</string>
@@ -1722,9 +1725,7 @@
     <string name="dictate__floating_button_copy_to_clipboard_summary_off">Dikteler yalnızca eklenir, panoya kopyalanmaz.</string>
     <string name="dictate__floating_button_menu_group">Basılı tutma menüsü</string>
     <string name="dictate__floating_button_menu_settings_title">Dictate ayarları</string>
-    <string name="dictate__floating_button_undo_summary_off">Geri alma düğmesi gösterilmiyor.</string>
-    <string name="dictate__floating_button_undo_summary_on">Bir dikteden sonra, eklenen metni tek dokunuşla kaldırmak için düğmenin yanında bir geri alma düğmesi belirir.</string>
-    <string name="dictate__floating_button_undo_title">Geri alma düğmesi</string>
+    <string name="dictate__floating_button_side_buttons_title">Ek düğmeler</string>
     <string name="dictate__mappings_add">Eşleme ekle</string>
     <string name="dictate__mappings_editor_title">Eşleme</string>
     <string name="dictate__mappings_empty_summary">Her metinde kelime veya ifadeleri otomatik değiştirmek için kural ekleyin — tam, YZ tokeni yok.</string>
@@ -2345,8 +2346,8 @@
     <string name="sticker__source_hint">Bunlar başlangıç noktalarıdır, garanti değil — klasör yoksa seçici her zamanki gibi açılır. Çıkartmalarını kendine saklayan uygulamalar, örneğin Samsung klavyesi, yalnızca Dictate ile paylaşılabilir.</string>
     <string name="sticker__import_progress">Kopyalanıyor: {done} / {total}</string>
     <string name="sticker__import_cancel">Durdurmak için dokunun. Kopyalananlar kalır.</string>
-    <string name="sticker__refused_declares_nothing">Bu uygulama klavyeden görsel kabul etmiyor — panoya kopyalandı, yapıştırmak için uzun basın</string>
-    <string name="sticker__refused_accepts_only">Bu uygulama yalnızca {accepted} kabul ediyor, bu çıkartma ise {own} — panoya kopyalandı, yapıştırmak için uzun basın</string>
+    <string name="sticker__refused_declares_nothing">Kopyalandı — yapıştırmak için uzun basın. Bu uygulama klavyeden görsel kabul etmiyor.</string>
+    <string name="sticker__refused_accepts_only">Kopyalandı — yapıştırmak için uzun basın. Bu uygulama yalnızca {accepted} kabul ediyor, bu çıkartma ise {own}.</string>
     <string name="sticker__move_to_pack">Bir pakete taşı</string>
     <string name="sticker__pack_none">Paket yok</string>
     <string name="sticker__move_failed">Çıkartma taşınamadı</string>

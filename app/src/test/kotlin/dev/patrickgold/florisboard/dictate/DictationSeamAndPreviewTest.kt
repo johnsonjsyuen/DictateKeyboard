@@ -558,23 +558,23 @@ class DictationSeamAndPreviewTest {
     fun `sensitive origins suppress overlay clipboard fallback and failure recovery copy`() {
         // Sensitive origin suppresses accessibility clipboard paste fallback even on an ordinary target.
         assertFalse(
-            DictateController.shouldAllowOverlayPasteFallback(
-                allowClipboardFallback = false,
-                targetIsPassword = false,
+            DictateController.shouldAllowOverlayClipboardPaste(
+                capturedSensitive = true,
+                nodeIsPassword = false,
             ),
         )
         // Ordinary origin suppresses paste fallback if live target is a password field.
         assertFalse(
-            DictateController.shouldAllowOverlayPasteFallback(
-                allowClipboardFallback = true,
-                targetIsPassword = true,
+            DictateController.shouldAllowOverlayClipboardPaste(
+                capturedSensitive = false,
+                nodeIsPassword = true,
             ),
         )
         // Ordinary origin on ordinary target allows paste fallback.
         assertTrue(
-            DictateController.shouldAllowOverlayPasteFallback(
-                allowClipboardFallback = true,
-                targetIsPassword = false,
+            DictateController.shouldAllowOverlayClipboardPaste(
+                capturedSensitive = false,
+                nodeIsPassword = false,
             ),
         )
         // Sensitive origin suppresses failure clipboard copy; ordinary origin allows it.

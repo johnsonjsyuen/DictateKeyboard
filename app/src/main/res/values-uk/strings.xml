@@ -143,6 +143,7 @@
     <string name="settings__search__keywords__momentary_layer">утримати провести символ шар пунктуація тимчасово миттєво 123 iphone</string>
     <string name="settings__search__keywords__emoji_row">емодзі ряд рядок панель нещодавні використані над клавіатурою швидкий</string>
     <string name="settings__search__keywords__request_timeout">час очікування таймаут повільно чекання зʼєднання секунди</string>
+    <string name="settings__search__keywords__floating_side_buttons">скасувати пауза призупинити продовжити відкинути</string>
     <string name="settings__localization__title" comment="Title of languages and Layout screen">Мови &amp; Розкладки</string>
     <string name="settings__localization__display_language_names_in__label" comment="Label of Display language names in preference">Показувати назви мов у</string>
     <string name="settings__localization__group_subtypes__label" comment="Label of subtypes group">Підтипи</string>
@@ -625,6 +626,7 @@
     <string name="clip__paste_item">Вставити</string>
     <string name="clip__back_to_text_input">Повернутися до вводу тексту</string>
     <string name="clip__cant_paste">Цей додаток не дозволяє вставляти такі дані.</string>
+    <string name="clip__media_copied_to_clipboard">Скопійовано — утримуйте, щоб вставити. Цей застосунок не приймає зображення з клавіатури.</string>
     <string name="clipboard__cleared_primary_clip">Основний запис очищено</string>
     <string name="clipboard__cleared_history">Очищена історія</string>
     <string name="clipboard__cleared_full_history">Очищена повна історія</string>
@@ -1071,6 +1073,7 @@
     <string name="dictate__floating_button_service_title">Служба доступності</string>
     <string name="dictate__floating_button_service_enabled">Увімкнено · торкніться, щоб відкрити системні налаштування</string>
     <string name="dictate__floating_button_service_disabled">Ще не ввімкнено · торкніться, щоб налаштувати</string>
+    <string name="dictate__floating_button_service_not_running">Увімкнено, але не працює · торкніться, потім вимкніть і знову ввімкніть</string>
     <string name="dictate__floating_button_disclosure_title">Увімкнути плаваючу кнопку</string>
     <string name="dictate__floating_button_disclosure_message">Щоб показати плаваючу кнопку, Dictate потрібна служба доступності. Вона визначає, що текстове поле отримало фокус у будь-якому застосунку — щоб кнопка могла з’явитися — і вставляє ваше розпізнане мовлення в це поле. Dictate читає лише поле у фокусі, щоб розмістити ваш текст; вона не збирає, не зберігає та не передає інший вміст екрана.\n\nНа наступному екрані знайдіть «Плаваюча кнопка Dictate» та ввімкніть її.</string>
     <string name="dictate__floating_button_disclosure_continue">Відкрити налаштування</string>
@@ -1114,9 +1117,6 @@
     <string name="dictate__floating_button_apps_search">Пошук застосунків</string>
     <string name="dictate__floating_button_apps_none">Застосунків за запитом «{search_term}» не знайдено</string>
     <string name="dictate__floating_button_design_title">Стиль кнопки</string>
-    <string name="dictate__floating_button_haptic_summary_off">Без вібрації під час дотику.</string>
-    <string name="dictate__floating_button_haptic_summary_on">Коротка вібрація під час дотику до кнопки.</string>
-    <string name="dictate__floating_button_haptic_title">Вібрувати під час дотику</string>
     <string name="dictate__floating_button_no_prompts">Поки немає підказок для переформулювання — додайте їх у налаштуваннях Dictate.</string>
     <string name="dictate__floating_button_remember_position_summary_off">Одна спільна позиція для всіх застосунків.</string>
     <string name="dictate__floating_button_remember_position_summary_on">Кожен застосунок зберігає власну позицію кнопки.</string>
@@ -1388,6 +1388,8 @@
     <string name="dictate__languages_follow_keyboard_summary">Змінює й мову диктування, якщо її вибрано</string>
     <string name="quick_action__dictate_switch_provider">Постачальник транскрибування</string>
     <string name="quick_action__dictate_switch_provider__tooltip">Змінити постачальника транскрибування</string>
+    <string name="quick_action__dictate_classic_layout">Класичний режим</string>
+    <string name="quick_action__dictate_classic_layout__tooltip">Повернутися до класичного режиму диктування</string>
     <string name="enum__space_bar_mode__transcription_provider">Постачальник транскрибування</string>
     <string name="dictate__prompt_selection_none">Немає</string>
     <string name="dictate__prompt_selection_predefined">За замовчуванням</string>
@@ -1590,9 +1592,7 @@
     <string name="dictate__floating_button_copy_to_clipboard_summary_off">Диктовки лише вставляються, а не копіюються в буфер обміну.</string>
     <string name="dictate__floating_button_menu_group">Меню при утриманні</string>
     <string name="dictate__floating_button_menu_settings_title">Налаштування Dictate</string>
-    <string name="dictate__floating_button_undo_summary_off">Кнопку скасування не показано.</string>
-    <string name="dictate__floating_button_undo_summary_on">Після диктування поруч із кнопкою з\'являється кнопка скасування, яка одним дотиком видаляє вставлений текст.</string>
-    <string name="dictate__floating_button_undo_title">Кнопка скасування</string>
+    <string name="dictate__floating_button_side_buttons_title">Додаткові кнопки</string>
     <string name="dictate__mappings_add">Додати правило</string>
     <string name="dictate__mappings_editor_title">Правило заміни</string>
     <string name="dictate__mappings_empty_summary">Додайте правило для автозаміни слів або фраз у кожній розшифровці — точно, без токенів ШІ.</string>
@@ -2213,8 +2213,8 @@
     <string name="sticker__source_hint">Це відправні точки, а не гарантії: якщо теки немає, вибір відкриється як завжди. Застосунки, які тримають стікери при собі — наприклад, клавіатура Samsung, — можуть лише надіслати їх до Dictate через «Поділитися».</string>
     <string name="sticker__import_progress">Копіювання {done} з {total}</string>
     <string name="sticker__import_cancel">Торкніться, щоб зупинити. Скопійоване залишиться.</string>
-    <string name="sticker__refused_declares_nothing">Цей застосунок не приймає зображення з клавіатури — скопійовано в буфер обміну, утримуйте, щоб вставити</string>
-    <string name="sticker__refused_accepts_only">Цей застосунок приймає лише {accepted}, а цей стікер — {own}. Скопійовано в буфер обміну, утримуйте, щоб вставити</string>
+    <string name="sticker__refused_declares_nothing">Скопійовано — утримуйте, щоб вставити. Цей застосунок не приймає зображення з клавіатури.</string>
+    <string name="sticker__refused_accepts_only">Скопійовано — утримуйте, щоб вставити. Цей застосунок приймає лише {accepted}, а цей стікер — {own}.</string>
     <string name="sticker__move_to_pack">Перемістити до набору</string>
     <string name="sticker__pack_none">Без набору</string>
     <string name="sticker__move_failed">Не вдалося перемістити стікер</string>
@@ -2266,4 +2266,5 @@
     <string name="translate__missing">Не завантажено: {language}</string>
     <string name="translate__failed">Не вдалося перекласти</string>
     <string name="translate__unsupported">Переклад недоступний на цьому пристрої</string>
+    <string name="quick_action__forward_delete__tooltip">Видалити символ після курсора</string>
 </resources>

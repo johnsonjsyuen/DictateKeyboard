@@ -147,6 +147,7 @@ Klik di sini untuk menyelesaikan masalah ini.</string>
     <string name="settings__search__keywords__momentary_layer">tahan geser simbol lapisan tanda baca sementara sesaat 123 iphone</string>
     <string name="settings__search__keywords__emoji_row">emoji baris deret terbaru digunakan di atas papan ketik cepat</string>
     <string name="settings__search__keywords__request_timeout">batas waktu timeout lambat menunggu koneksi detik</string>
+    <string name="settings__search__keywords__floating_side_buttons">urungkan batal jeda lanjutkan buang</string>
     <string name="settings__localization__title" comment="Title of languages and Layout screen">Tata letak Bahasa &amp;</string>
     <string name="settings__localization__display_language_names_in__label" comment="Label of Display language names in preference">Tampilkan nama-nama bahasa di</string>
     <string name="settings__localization__display_keyboard_labels_in_subtype_language" comment="Label of Display keyboard labels in subtype language preference">Tampilkan label keyboard dalam bahasa subtipe</string>
@@ -733,6 +734,7 @@ Klik di sini untuk menyelesaikan masalah ini.</string>
     <string name="clip__paste_item">Tempel</string>
     <string name="clip__back_to_text_input">Kembali ke teks input</string>
     <string name="clip__cant_paste">Aplikasi ini tidak mengizinkan untuk menempel konten ini.</string>
+    <string name="clip__media_copied_to_clipboard">Disalin — tekan lama untuk menempel. Aplikasi ini tidak menerima gambar dari papan ketik.</string>
     <string name="clipboard__cleared_primary_clip">Klip utama dibersihkan</string>
     <string name="clipboard__cleared_history">Riwayat dibersihkan</string>
     <string name="clipboard__cleared_full_history">Seluruh riwayat dibersihkan</string>
@@ -1181,6 +1183,7 @@ Klik di sini untuk menyelesaikan masalah ini.</string>
     <string name="dictate__floating_button_service_title">Layanan aksesibilitas</string>
     <string name="dictate__floating_button_service_enabled">Aktif · ketuk untuk membuka pengaturan sistem</string>
     <string name="dictate__floating_button_service_disabled">Belum aktif · ketuk untuk menyiapkan</string>
+    <string name="dictate__floating_button_service_not_running">Aktif, tetapi tidak berjalan · ketuk, lalu nonaktifkan dan aktifkan lagi</string>
     <string name="dictate__floating_button_disclosure_title">Aktifkan tombol mengambang</string>
     <string name="dictate__floating_button_disclosure_message">Untuk menampilkan tombol mengambang, Dictate memerlukan layanan aksesibilitas. Layanan ini mendeteksi ketika kolom teks mendapat fokus di aplikasi mana pun — agar tombol dapat muncul — dan menyisipkan ucapan Anda yang ditranskripsikan ke kolom tersebut. Dictate hanya membaca kolom yang difokuskan untuk menempatkan teks Anda; layanan ini tidak mengumpulkan, menyimpan, atau membagikan konten layar lainnya.\n\nDi layar berikutnya, temukan “Tombol mengambang Dictate” dan aktifkan.</string>
     <string name="dictate__floating_button_disclosure_continue">Buka pengaturan</string>
@@ -1224,9 +1227,6 @@ Klik di sini untuk menyelesaikan masalah ini.</string>
     <string name="dictate__floating_button_apps_search">Cari aplikasi</string>
     <string name="dictate__floating_button_apps_none">Tidak ada aplikasi untuk “{search_term}”</string>
     <string name="dictate__floating_button_design_title">Gaya tombol</string>
-    <string name="dictate__floating_button_haptic_summary_off">Tanpa getaran saat diketuk.</string>
-    <string name="dictate__floating_button_haptic_summary_on">Getaran singkat saat Anda mengetuk tombol.</string>
-    <string name="dictate__floating_button_haptic_title">Getar saat diketuk</string>
     <string name="dictate__floating_button_no_prompts">Belum ada prompt penyusunan ulang — tambahkan di pengaturan Dictate.</string>
     <string name="dictate__floating_button_remember_position_summary_off">Satu posisi bersama untuk semua aplikasi.</string>
     <string name="dictate__floating_button_remember_position_summary_on">Setiap aplikasi menyimpan posisi tombolnya sendiri.</string>
@@ -1498,6 +1498,8 @@ Klik di sini untuk menyelesaikan masalah ini.</string>
     <string name="dictate__languages_follow_keyboard_summary">Juga mengganti bahasa dikte, jika bahasanya dipilih</string>
     <string name="quick_action__dictate_switch_provider">Penyedia transkripsi</string>
     <string name="quick_action__dictate_switch_provider__tooltip">Ganti penyedia transkripsi</string>
+    <string name="quick_action__dictate_classic_layout">Tata letak klasik</string>
+    <string name="quick_action__dictate_classic_layout__tooltip">Kembali ke tata letak dikte klasik</string>
     <string name="enum__space_bar_mode__transcription_provider">Penyedia transkripsi</string>
     <string name="dictate__prompt_selection_none">Tidak ada</string>
     <string name="dictate__prompt_selection_predefined">Bawaan</string>
@@ -1697,9 +1699,7 @@ Klik di sini untuk menyelesaikan masalah ini.</string>
     <string name="dictate__floating_button_copy_to_clipboard_summary_off">Dikte hanya disisipkan, tidak disalin ke papan klip.</string>
     <string name="dictate__floating_button_menu_group">Menu saat ditahan</string>
     <string name="dictate__floating_button_menu_settings_title">Pengaturan Dictate</string>
-    <string name="dictate__floating_button_undo_summary_off">Tidak ada tombol urungkan yang ditampilkan.</string>
-    <string name="dictate__floating_button_undo_summary_on">Setelah dikte, tombol urungkan muncul di samping tombol untuk menghapus teks yang disisipkan dengan satu ketukan.</string>
-    <string name="dictate__floating_button_undo_title">Tombol urungkan</string>
+    <string name="dictate__floating_button_side_buttons_title">Tombol tambahan</string>
     <string name="dictate__mappings_add">Tambah pemetaan</string>
     <string name="dictate__mappings_editor_title">Pemetaan</string>
     <string name="dictate__mappings_empty_summary">Tambahkan aturan untuk mengganti otomatis kata atau frasa di tiap transkrip — tepat, tanpa token AI.</string>
@@ -2320,8 +2320,8 @@ Klik di sini untuk menyelesaikan masalah ini.</string>
     <string name="sticker__source_hint">Ini titik awal, bukan jaminan — kalau foldernya tidak ada, pemilih terbuka seperti biasa. Aplikasi yang menyimpan stikernya sendiri, seperti papan ketik Samsung, hanya bisa dibagikan ke Dictate.</string>
     <string name="sticker__import_progress">Menyalin {done} dari {total}</string>
     <string name="sticker__import_cancel">Ketuk untuk berhenti. Yang sudah tersalin tetap ada.</string>
-    <string name="sticker__refused_declares_nothing">Aplikasi ini tidak menerima gambar dari papan ketik — disalin ke papan klip, tekan lama untuk menempel</string>
-    <string name="sticker__refused_accepts_only">Aplikasi ini hanya menerima {accepted}, stiker ini {own} — disalin ke papan klip, tekan lama untuk menempel</string>
+    <string name="sticker__refused_declares_nothing">Disalin — tekan lama untuk menempel. Aplikasi ini tidak menerima gambar dari papan ketik.</string>
+    <string name="sticker__refused_accepts_only">Disalin — tekan lama untuk menempel. Aplikasi ini hanya menerima {accepted}, stiker ini {own}.</string>
     <string name="sticker__move_to_pack">Pindahkan ke paket</string>
     <string name="sticker__pack_none">Tanpa paket</string>
     <string name="sticker__move_failed">Stiker tidak dapat dipindahkan</string>
@@ -2373,4 +2373,5 @@ Klik di sini untuk menyelesaikan masalah ini.</string>
     <string name="translate__missing">{language} belum diunduh</string>
     <string name="translate__failed">Terjemahan gagal</string>
     <string name="translate__unsupported">Terjemahan tidak tersedia di perangkat ini</string>
+    <string name="quick_action__forward_delete__tooltip">Hapus karakter setelah kursor</string>
 </resources>

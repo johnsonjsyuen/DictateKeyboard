@@ -78,6 +78,7 @@
     <string name="quick_action__clipboard_select_all" comment="Please mind the limited available space for the quick action strings">Wszystko</string>
     <string name="quick_action__clipboard_select_all__tooltip">Zaznacz wszystko</string>
     <string name="quick_action__forward_delete" comment="Please mind the limited available space for the quick action strings">Usuń w przód</string>
+    <string name="quick_action__forward_delete__tooltip">Usuń znak za kursorem</string>
     <string name="quick_action__ime_ui_mode_clipboard" comment="Please mind the limited available space for the quick action strings">Schowek</string>
     <string name="quick_action__ime_ui_mode_clipboard__tooltip">Otwórz historię schowka</string>
     <string name="quick_action__ime_ui_mode_media" comment="Please mind the limited available space for the quick action strings">Emotki</string>
@@ -151,6 +152,7 @@
     <string name="settings__search__keywords__momentary_layer">przytrzymaj przesuń symbol warstwa interpunkcja tymczasowo chwilowo 123 iphone</string>
     <string name="settings__search__keywords__emoji_row">emoji rząd pasek ostatnio używane nad klawiaturą szybki</string>
     <string name="settings__search__keywords__request_timeout">limit czasu timeout wolno czekanie połączenie sekundy</string>
+    <string name="settings__search__keywords__floating_side_buttons">cofnij anuluj pauza wstrzymaj wznów odrzuć</string>
     <string name="settings__localization__title" comment="Title of languages and Layout screen">Język i układ</string>
     <string name="settings__localization__display_language_names_in__label" comment="Label of Display language names in preference">Wyświetla nazwy języków w</string>
     <string name="settings__localization__display_keyboard_labels_in_subtype_language" comment="Label of Display keyboard labels in subtype language preference">Wyświetlaj etykiety klawiatury w języku podtypu</string>
@@ -749,6 +751,7 @@
     <string name="clip__paste_item">Wklej</string>
     <string name="clip__back_to_text_input">Wróć do wprowadzania tekstu</string>
     <string name="clip__cant_paste">Ta aplikacja nie pozwala na wklejanie tej zawartości.</string>
+    <string name="clip__media_copied_to_clipboard">Skopiowano — przytrzymaj, aby wkleić. Ta aplikacja nie przyjmuje obrazów z klawiatury.</string>
     <string name="clipboard__cleared_primary_clip">Wyczyść główny schowek</string>
     <string name="clipboard__cleared_history">Historia została usunięta</string>
     <string name="clipboard__cleared_full_history">Cała historia została usunięta</string>
@@ -1243,6 +1246,7 @@
     <string name="dictate__floating_button_service_title">Usługa ułatwień dostępu</string>
     <string name="dictate__floating_button_service_enabled">Włączona · dotknij, aby otworzyć ustawienia systemowe</string>
     <string name="dictate__floating_button_service_disabled">Jeszcze nie włączona · dotknij, aby skonfigurować</string>
+    <string name="dictate__floating_button_service_not_running">Włączona, ale nie działa · dotknij, a potem wyłącz i włącz ponownie</string>
     <string name="dictate__floating_button_disclosure_title">Włącz pływający przycisk</string>
     <string name="dictate__floating_button_disclosure_message">Aby pokazać pływający przycisk, Dictate potrzebuje usługi ułatwień dostępu. Wykrywa, kiedy pole tekstowe ma fokus w dowolnej aplikacji — aby przycisk mógł się pojawić — i wstawia rozpoznaną mowę do tego pola. Dictate odczytuje tylko pole z fokusem, aby umieścić tekst; nie zbiera, nie przechowuje ani nie udostępnia innej zawartości ekranu.\n\nNa następnym ekranie znajdź „Pływający przycisk Dictate” i włącz go.</string>
     <string name="dictate__floating_button_disclosure_continue">Otwórz ustawienia</string>
@@ -1286,9 +1290,6 @@
     <string name="dictate__floating_button_apps_search">Szukaj aplikacji</string>
     <string name="dictate__floating_button_apps_none">Nie znaleziono aplikacji dla „{search_term}”</string>
     <string name="dictate__floating_button_design_title">Styl przycisku</string>
-    <string name="dictate__floating_button_haptic_summary_off">Bez wibracji po dotknięciu.</string>
-    <string name="dictate__floating_button_haptic_summary_on">Krótka wibracja po dotknięciu przycisku.</string>
-    <string name="dictate__floating_button_haptic_title">Wibracja po dotknięciu</string>
     <string name="dictate__floating_button_no_prompts">Brak jeszcze monitów do przeredagowania — dodaj je w ustawieniach Dictate.</string>
     <string name="dictate__floating_button_remember_position_summary_off">Jedna wspólna pozycja dla wszystkich aplikacji.</string>
     <string name="dictate__floating_button_remember_position_summary_on">Każda aplikacja zachowuje własną pozycję przycisku.</string>
@@ -1560,6 +1561,8 @@
     <string name="dictate__languages_follow_keyboard_summary">Zmienia też język dyktowania, jeśli jest wybrany</string>
     <string name="quick_action__dictate_switch_provider">Dostawca transkrypcji</string>
     <string name="quick_action__dictate_switch_provider__tooltip">Zmień dostawcę transkrypcji</string>
+    <string name="quick_action__dictate_classic_layout">Klasyczny układ</string>
+    <string name="quick_action__dictate_classic_layout__tooltip">Wróć do klasycznego układu dyktowania</string>
     <string name="enum__space_bar_mode__transcription_provider">Dostawca transkrypcji</string>
     <string name="dictate__prompt_selection_none">Brak</string>
     <string name="dictate__prompt_selection_predefined">Domyślny</string>
@@ -1762,9 +1765,7 @@
     <string name="dictate__floating_button_copy_to_clipboard_summary_off">Dyktowania są tylko wstawiane, nie kopiowane do schowka.</string>
     <string name="dictate__floating_button_menu_group">Menu po przytrzymaniu</string>
     <string name="dictate__floating_button_menu_settings_title">Ustawienia Dictate</string>
-    <string name="dictate__floating_button_undo_summary_off">Nie wyświetlono przycisku cofania.</string>
-    <string name="dictate__floating_button_undo_summary_on">Po dyktowaniu obok przycisku pojawia się przycisk cofania, który jednym dotknięciem usuwa wstawiony tekst.</string>
-    <string name="dictate__floating_button_undo_title">Przycisk cofania</string>
+    <string name="dictate__floating_button_side_buttons_title">Dodatkowe przyciski</string>
     <string name="dictate__mappings_add">Dodaj mapowanie</string>
     <string name="dictate__mappings_editor_title">Mapowanie</string>
     <string name="dictate__mappings_empty_summary">Dodaj regułę, aby automatycznie zastępować słowa lub frazy w każdej transkrypcji — dokładnie, bez tokenów AI.</string>
@@ -2385,8 +2386,8 @@
     <string name="sticker__source_hint">To punkty wyjścia, nie gwarancje — jeśli folderu nie ma, wybór otworzy się jak zwykle. Aplikacje, które trzymają naklejki dla siebie, jak klawiatura Samsunga, można tylko udostępnić do Dictate.</string>
     <string name="sticker__import_progress">Kopiowanie {done} z {total}</string>
     <string name="sticker__import_cancel">Dotknij, aby zatrzymać. To, co skopiowane, zostaje.</string>
-    <string name="sticker__refused_declares_nothing">Ta aplikacja nie przyjmuje obrazów z klawiatury — skopiowano do schowka, przytrzymaj, aby wkleić</string>
-    <string name="sticker__refused_accepts_only">Ta aplikacja przyjmuje tylko {accepted}, a ta naklejka to {own} — skopiowano do schowka, przytrzymaj, aby wkleić</string>
+    <string name="sticker__refused_declares_nothing">Skopiowano — przytrzymaj, aby wkleić. Ta aplikacja nie przyjmuje obrazów z klawiatury.</string>
+    <string name="sticker__refused_accepts_only">Skopiowano — przytrzymaj, aby wkleić. Ta aplikacja przyjmuje tylko {accepted}, a ta naklejka to {own}.</string>
     <string name="sticker__move_to_pack">Przenieś do pakietu</string>
     <string name="sticker__pack_none">Bez pakietu</string>
     <string name="sticker__move_failed">Nie udało się przenieść naklejki</string>

@@ -15,7 +15,9 @@ import androidx.compose.ui.unit.TextUnit
 import androidx.compose.ui.unit.sp
 import kotlin.test.Test
 import kotlin.test.assertEquals
+import kotlin.test.assertFalse
 import kotlin.test.assertNull
+import kotlin.test.assertTrue
 
 /**
  * The shrink-to-fit range a themed size turns into (issue #346).
@@ -69,6 +71,56 @@ class SnyggTextAutoSizeTest {
             TextAutoSize.StepBased(minFontSize = 6.sp, maxFontSize = 20.sp, stepSize = 0.5.sp),
             autoSizeFor(20.sp, 0.3f, oneLineRatio = 1f),
         )
+    }
+
+    @Test
+    fun `whole words are a search of their own`() {
+        assertEquals(
+            WholeWordsAutoSize(maxFontSize = 12.sp, minFontSize = 9.sp),
+            autoSizeFor(12.sp, 0.75f, wholeWords = true),
+        )
+        assertNull(autoSizeFor(12.sp, null, wholeWords = true))
+        assertNull(autoSizeFor(Float.NaN.sp, 0.75f, wholeWords = true))
+    }
+
+    @Test
+    fun `a word is broken where a line ends inside it`() {
+        val label = "Transcription provider"
+        assertTrue(breaksWord(label, "Transcriptio".length))
+        assertFalse(breaksWord(label, "Transcription".length))
+        assertFalse(breaksWord(label, "Transcription ".length))
+        assertFalse(breaksWord(label, label.length))
+        // A hyphen is a place to break at.
+        assertFalse(breaksWord("Spracheingabe-Anbieter", "Spracheingabe-".length))
+        assertTrue(breaksWord("Поставщик", 4))
+    }
+
+    @Test
+    fun `scripts without spaces have no words to break`() {
+        assertFalse(breaksWord("语音转写服务", 2))
+        assertFalse(breaksWord("文字起こし", 3))
+        assertFalse(breaksWord("ผู้ให้บริการ", 6))
+    }
+
+    @Test
+    fun `combining marks and grapheme clusters stay attached to their word or emoji`() {
+        // Decomposed "école" ("e\u0301cole"): neither inside "e + \u0301" nor immediately after "\u0301" is a valid break.
+        val decomposed = "e\u0301cole"
+        assertTrue(breaksWord(decomposed, 1))
+        assertTrue(breaksWord(decomposed, 2))
+        // After a space following a combining mark is a clean break.
+        assertFalse(breaksWord("cafe\u0301 latte", "cafe\u0301".length))
+        // Emoji ZWJ and skin-tone modifier must not be split, while adjacent distinct emojis can break.
+        val family = "\uD83D\uDC68\u200D\uD83D\uDC69"
+        assertTrue(breaksWord(family, 2))
+        assertTrue(breaksWord(family, 3))
+        val toned = "\uD83D\uDC4D\uD83C\uDFFD"
+        assertTrue(breaksWord(toned, 2))
+        // Variation selector (heart + VS16) must stay attached to its base symbol.
+        val heartVs16 = "\u2764\uFE0F"
+        assertTrue(breaksWord(heartVs16, 1))
+        val twoEmojis = "\uD83D\uDE00\uD83D\uDE01"
+        assertFalse(breaksWord(twoEmojis, 2))
     }
 
     @Test
