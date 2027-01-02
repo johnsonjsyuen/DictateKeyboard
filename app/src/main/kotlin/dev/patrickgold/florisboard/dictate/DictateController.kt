@@ -4078,25 +4078,15 @@ object DictateController {
                     if (keptSeconds == null) {
                         clearInterruptedAudioPref()
                     } else {
-                        prefs.dictate.interruptedAudioSeconds.set(keptSeconds)
-                        prefs.dictate.interruptedAudioLive.set(wasLive)
-                        prefs.dictate.interruptedAudioPending.set(true)
-                        published = true
+                        published = publishInterruptedAudio(stashGen, keptSeconds, wasLive)
                         // If the keyboard reopened while the merge was still running, surface the offer now.
-                        if (!prefs.dictate.instantRecording.get()) {
+                        if (published && !prefs.dictate.instantRecording.get()) {
                             maybeOfferInterruptedRecording(appContext)
                         }
                     }
                 } finally {
                     if (!published) {
-                        withContext(NonCancellable + Dispatchers.IO) {
-                            synchronized(stashDestLock) {
-                                if (stashDestOwnerGen == stashGen) {
-                                    runCatching { dest.delete() }
-                                    stashDestOwnerGen = null
-                                }
-                            }
-                        }
+                        cleanupUnpublishedStash(dest, stashGen)
                     }
                 }
             }
@@ -4144,21 +4134,55 @@ object DictateController {
             return
         }
         // Persist the marker + metadata so the offer can be restored even after a process death.
-        scope.launch {
-            if (plainStashGen != segmentGeneration) {
-                withContext(NonCancellable + Dispatchers.IO) {
-                    synchronized(stashDestLock) {
-                        if (stashDestOwnerGen == plainStashGen) {
-                            runCatching { dest.delete() }
-                            stashDestOwnerGen = null
-                        }
-                    }
+        // Tracked in [stashJob] with UNDISPATCHED so a new recording cancelling before or during any
+        // pref write rolls back and removes [dest] cleanly unless superseded by a newer stash.
+        stashJob?.cancel()
+        stashJob = scope.launch(start = CoroutineStart.UNDISPATCHED) {
+            var published = false
+            try {
+                published = publishInterruptedAudio(plainStashGen, keptSeconds, wasLive)
+            } finally {
+                if (!published) {
+                    cleanupUnpublishedStash(dest, plainStashGen)
                 }
-                return@launch
             }
-            prefs.dictate.interruptedAudioSeconds.set(keptSeconds)
-            prefs.dictate.interruptedAudioLive.set(wasLive)
-            prefs.dictate.interruptedAudioPending.set(true)
+        }
+    }
+
+    /**
+     * Publishes interrupted-audio metadata and pending flag, re-checking generation and JetPref
+     * [Result] at every step so cancellation or a persistence failure never orphans [dest] or
+     * publishes stale metadata over a newer recording.
+     */
+    private suspend fun publishInterruptedAudio(
+        stashGen: Int,
+        keptSeconds: Long,
+        wasLive: Boolean,
+    ): Boolean {
+        if (!currentCoroutineContext().isActive || stashGen != segmentGeneration) return false
+        if (prefs.dictate.interruptedAudioSeconds.set(keptSeconds).isFailure) return false
+        if (!currentCoroutineContext().isActive || stashGen != segmentGeneration) return false
+        if (prefs.dictate.interruptedAudioLive.set(wasLive).isFailure) return false
+        if (!currentCoroutineContext().isActive || stashGen != segmentGeneration) return false
+        if (prefs.dictate.interruptedAudioPending.set(true).isFailure) return false
+        if (!currentCoroutineContext().isActive || stashGen != segmentGeneration) {
+            withContext(NonCancellable) {
+                val stillOurs = synchronized(stashDestLock) { stashDestOwnerGen == stashGen }
+                if (stillOurs) clearInterruptedAudioPref()
+            }
+            return false
+        }
+        return true
+    }
+
+    private suspend fun cleanupUnpublishedStash(dest: File, stashGen: Int) {
+        withContext(NonCancellable + Dispatchers.IO) {
+            synchronized(stashDestLock) {
+                if (stashDestOwnerGen == stashGen) {
+                    runCatching { dest.delete() }
+                    stashDestOwnerGen = null
+                }
+            }
         }
     }
 
