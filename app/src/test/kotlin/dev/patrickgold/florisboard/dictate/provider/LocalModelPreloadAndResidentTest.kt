@@ -516,6 +516,46 @@ class LocalModelPreloadAndResidentTest {
     }
 
     @Test
+    fun `launchAsyncWithImmediateCleanup runs finally cleanup when cancelled before first dispatch`() = runBlocking {
+        val pending = ArrayDeque<Runnable>()
+        val manualDispatcher = object : kotlinx.coroutines.CoroutineDispatcher() {
+            override fun dispatch(context: kotlin.coroutines.CoroutineContext, block: Runnable) {
+                pending.addLast(block)
+            }
+        }
+        val testScope = kotlinx.coroutines.CoroutineScope(kotlinx.coroutines.SupervisorJob() + manualDispatcher)
+        val tempWav = File.createTempFile("dictate-undispatched-cancel-", ".wav")
+        tempWav.writeBytes(byteArrayOf(1, 2, 3, 4))
+        var bodyRan = false
+        var cleanupRan = false
+        try {
+            val job = DictateController.launchAsyncWithImmediateCleanup(testScope) { awaitFirstDispatch ->
+                try {
+                    awaitFirstDispatch()
+                    bodyRan = true
+                } finally {
+                    cleanupRan = true
+                    tempWav.delete()
+                }
+            }
+            // The coroutine suspended at awaitFirstDispatch(); body has not run yet.
+            assertFalse(bodyRan)
+            assertTrue(pending.isNotEmpty())
+            // Cancel before the first dispatched continuation ever runs.
+            job.cancel()
+            while (pending.isNotEmpty()) {
+                pending.removeFirst().run()
+            }
+            job.join()
+            assertFalse(bodyRan)
+            assertTrue(cleanupRan)
+            assertFalse(tempWav.exists())
+        } finally {
+            tempWav.delete()
+        }
+    }
+
+    @Test
     fun `UiState Transcribing derives onDevice from localModel`() {
         val cloud = DictateController.UiState.Transcribing(startedAtMs = 100L)
         assertEquals(null, cloud.localModel)

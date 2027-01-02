@@ -1949,7 +1949,7 @@ object DictateController {
         val unwinding = unwindingTranscribeJob
         unwindingTranscribeJob = null
         val coroutineScheduledNanos = SystemClock.elapsedRealtimeNanos()
-        transcribeJob = scope.launch {
+        transcribeJob = launchAsyncWithImmediateCleanup(scope) launch@{ awaitFirstDispatch ->
             var keepAudio = false
             var outcome = "failed"
             // The history row written when the audio went out (#358), waiting to become the finished
@@ -1975,6 +1975,10 @@ object DictateController {
             // as packedFrom, kept separate because the two can in principle both run.
             var convertedFrom: File? = null
             try {
+                // Suspend immediately while already inside try/finally so cancelling before the first
+                // dispatched continuation still runs cleanup (preserving async execution while never
+                // orphaning session-unique WAV files).
+                awaitFirstDispatch()
                 logLatency(latencyTrace, "coroutineStarted", coroutineScheduledNanos)
                 // A request that was stopped may still be unwinding its audio work; see [unwindingTranscribeJob].
                 unwinding?.join()
@@ -2307,6 +2311,18 @@ object DictateController {
                 logLatency(latencyTrace, "terminal:$outcome")
             }
         }
+    }
+
+    /**
+     * Launches an asynchronous job whose `try/finally` cleanup is installed synchronously before the
+     * first dispatch via [CoroutineStart.UNDISPATCHED], then yields via `awaitFirstDispatch()` so the
+     * actual work remains asynchronous while cancellation before first dispatch still runs `finally`.
+     */
+    internal fun launchAsyncWithImmediateCleanup(
+        targetScope: CoroutineScope,
+        body: suspend CoroutineScope.(awaitFirstDispatch: suspend () -> Unit) -> Unit,
+    ): Job = targetScope.launch(start = CoroutineStart.UNDISPATCHED) {
+        body { yield() }
     }
 
     /**
