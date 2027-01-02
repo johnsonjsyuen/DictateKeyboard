@@ -1559,6 +1559,70 @@ class DictationSeamAndPreviewTest {
         } finally {
             historyDir.deleteRecursively()
         }
+
+        // 5. Failed audio publication MUST NOT evict older recordings within the audio byte budget
+        //    (e.g., 10 MB budget, existing 8 MB recording + new 6 MB recording whose publication fails).
+        val existing8Mb = pendingRow.copy(
+            id = 200L,
+            text = "existing recording",
+            createdAt = 100L,
+            audioPath = "/history/200_existing.wav",
+            audioBytes = 8_000_000L,
+            failed = false,
+        )
+        val budgetDb = mutableListOf(existing8Mb)
+        val budgetDeletedFiles = mutableListOf<String>()
+        val staged6Mb = java.io.File("/cache/staged_6mb.wav")
+        val failedPubResult = store.executeAtomicFreshRecord(
+            isStillAllowed = { true },
+            trySealForCommit = { true },
+            publishLock = publishLock,
+            stageAudio = { staged6Mb },
+            runInTransaction = { block -> block() },
+            insertRow = {
+                budgetDb.add(
+                    existing8Mb.copy(
+                        id = 201L,
+                        text = "new recording whose audio copy fails",
+                        createdAt = 200L,
+                        audioPath = null,
+                        audioBytes = 0L,
+                    ),
+                )
+                201L
+            },
+            publishAudio = { _, _ -> null }, // simulated disk-full / copy failure
+            linkAudio = { id, dest ->
+                val idx = budgetDb.indexOfFirst { it.id == id }
+                if (idx >= 0) {
+                    budgetDb[idx] = budgetDb[idx].copy(audioPath = dest.absolutePath, audioBytes = 6_000_000L)
+                }
+            },
+            loadAll = { budgetDb.sortedByDescending { it.createdAt } },
+            maxEntries = 10,
+            ageCutoff = 0L,
+            budgetBytes = 10_000_000L,
+            deleteRow = { rowId -> budgetDb.removeAll { it.id == rowId } },
+            clearAudioRow = { rowId ->
+                val idx = budgetDb.indexOfFirst { it.id == rowId }
+                if (idx >= 0) budgetDb[idx] = budgetDb[idx].copy(audioPath = null, audioBytes = 0L)
+            },
+            getEntry = { rowId -> budgetDb.firstOrNull { it.id == rowId } },
+            fileExistsNonEmpty = { false },
+            deleteFile = { budgetDeletedFiles.add(it) },
+            enqueueExport = { },
+        )
+        assertNotNull(failedPubResult)
+        assertEquals(201L, failedPubResult.id)
+        assertFalse(failedPubResult.audioKept)
+        val preservedExisting = budgetDb.single { it.id == 200L }
+        val newEntry = budgetDb.single { it.id == 201L }
+        assertEquals("/history/200_existing.wav", preservedExisting.audioPath)
+        assertEquals(8_000_000L, preservedExisting.audioBytes)
+        assertNull(newEntry.audioPath)
+        assertEquals(0L, newEntry.audioBytes)
+        assertFalse("/history/200_existing.wav" in budgetDeletedFiles)
+        assertTrue(staged6Mb.absolutePath in budgetDeletedFiles)
     }
 
     @Test

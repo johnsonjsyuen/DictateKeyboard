@@ -38,13 +38,15 @@ import okhttp3.Request
 class KlipyGifProvider(
     private val apiKeyProvider: () -> String,
     private val contentFilterProvider: () -> GifContentFilter = { GifContentFilter.HIGH },
+    private val enabledProvider: () -> Boolean = { true },
+    private val clientOverride: OkHttpClient? = null,
 ) : GifProvider {
 
     override val isConfigured: Boolean
-        get() = apiKeyProvider().isNotBlank()
+        get() = enabledProvider() && apiKeyProvider().isNotBlank()
 
     private val client: OkHttpClient by lazy {
-        OkHttpClient.Builder()
+        clientOverride ?: OkHttpClient.Builder()
             .callTimeout(30, TimeUnit.SECONDS)
             .connectTimeout(30, TimeUnit.SECONDS)
             .readTimeout(30, TimeUnit.SECONDS)
@@ -57,6 +59,7 @@ class KlipyGifProvider(
 
     private suspend fun fetch(endpoint: String, page: Int, query: String?): GifPage =
         withContext(Dispatchers.IO) {
+            check(enabledProvider()) { "GIF search is disabled" }
             val apiKey = apiKeyProvider()
             require(apiKey.isNotBlank()) { "KLIPY API key is not set" }
             val urlBuilder = "https://api.klipy.com/api/v1/$apiKey/gifs/$endpoint".toHttpUrl()

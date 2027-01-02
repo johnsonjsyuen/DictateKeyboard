@@ -12,6 +12,9 @@
         <include
             domain="database"
             path="floris_user_dictionary"/>
+        <include
+            domain="database"
+            path="prompts.db"/>
     </cloud-backup>
     <device-transfer>
         <include
@@ -23,5 +26,8 @@
         <include
             domain="database"
             path="floris_user_dictionary"/>
+        <include
+            domain="database"
+            path="prompts.db"/>
     </device-transfer>
 </data-extraction-rules>

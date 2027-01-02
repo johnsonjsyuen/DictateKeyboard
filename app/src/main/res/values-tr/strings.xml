@@ -679,6 +679,13 @@
     <string name="backup_and_restore__back_up__files_jetpref_datastore">Tercihler</string>
     <string name="backup_and_restore__back_up__files_provider_credentials">API anahtarları ve şifreler</string>
     <string name="backup_and_restore__back_up__personal_content_note">Bu arşivde API anahtarı ve şifre yok, ama aşağıda işaretli olan her şey var: saklanan kayıtlarla birlikte dikte geçmişiniz, panonuz, istemleriniz ve klavyenin sizden öğrendiği kelimeler.</string>
+    <string name="backup_and_restore__back_up__encrypted_note">Bu arşiv şifrenizle şifrelenir ve aşağıda işaretli olan her şey yalnızca bu şifreyle geri yüklenebilir. Şifreyi unutursanız bu yedeği kimse geri yükleyemez, siz bile.</string>
+    <string name="backup_and_restore__back_up__password">Şifre koruması</string>
+    <string name="backup_and_restore__back_up__password_enabled">Şifreyle koru</string>
+    <string name="backup_and_restore__back_up__password_too_short">En az {count} karakter</string>
+    <string name="backup_and_restore__back_up__password_mismatch">Şifreler eşleşmiyor</string>
+    <string name="backup_and_restore__password">Şifre</string>
+    <string name="backup_and_restore__password_repeat">Şifreyi tekrarlayın</string>
     <string name="backup_and_restore__back_up__files_ime_keyboard">Klavye eklentileri</string>
     <string name="backup_and_restore__back_up__files_ime_spelling">Yazım denetimi eklentileri / sözlükler</string>
     <string name="backup_and_restore__back_up__files_ime_theme">Tema eklentileri</string>
@@ -694,6 +701,10 @@
     <string name="backup_and_restore__restore__metadata">Seçilen yedek arşivi</string>
     <string name="backup_and_restore__restore__metadata_warn_different_version">Bu yedek arşivi mevcut sürümden farklı bir sürümde oluşturulmuştur, bu genellikle desteklenir. Ancak küçük sorunların ortaya çıkabileceğini veya özellik farklılıkları nedeniyle bazı tercihlerin düzgün aktarılamayabileceğini unutmayın.</string>
     <string name="backup_and_restore__restore__metadata_warn_different_vendor">Bu yedek arşivi üçüncü taraf bir uygulamada oluşturulmuştur, bu genellikle desteklenmez. Veri kayıpları meydana gelebilir, riski size ait olmak üzere geri yükleyin!</string>
+    <string name="backup_and_restore__restore__encrypted">Bu yedekleme arşivi şifreyle korunuyor. İçeriğini görmek için şifreyi girin.</string>
+    <string name="backup_and_restore__restore__unlock">Kilidi aç</string>
+    <string name="backup_and_restore__restore__wrong_password">Yanlış şifre</string>
+    <string name="backup_and_restore__restore__encrypted_unreadable">Bu arşiv açılamıyor. Arşiv bozuk ya da Dictate’in daha yeni bir sürümüyle oluşturulmuş.</string>
     <string name="backup_and_restore__restore__metadata_error_invalid_metadata">Bu yedek arşivi geçersiz meta veriler içeriyor. Ya bozulmuş ya da kötü bir şekilde değiştirilmiş. Bu arşivden geri yükleme yapmak mümkün değil, lütfen başka bir tane seçin.</string>
     <string name="backup_and_restore__restore__metadata_error_nothing_to_restore">Bu yedek arşivi geri yüklenecek herhangi bir dosya içermiyor, lütfen başka bir tane seçin.</string>
     <string name="backup_and_restore__restore__mode">Geri yükleme modu</string>
@@ -2249,6 +2260,7 @@
     <string name="gif__error">GIF\'ler yüklenemedi. Bağlantınızı ve API anahtarınızı kontrol edin.</string>
     <string name="gif__setup_needed">GIF aramak için Ayarlar\'da ücretsiz bir KLIPY API anahtarı ekleyin</string>
     <string name="gif__setup_needed_action">GIF aramayı kur</string>
+    <string name="gif__search_off">GIF arama kapalı</string>
     <string name="gif__copied_to_clipboard">GIF panoya kopyalandı — yapıştırmak için uzun basın</string>
     <string name="gif__insert_failed">GIF eklenemedi</string>
     <string name="quick_action__ime_ui_mode_gif">GIF</string>

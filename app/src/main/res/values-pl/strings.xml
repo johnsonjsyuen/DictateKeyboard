@@ -691,6 +691,13 @@
     <string name="backup_and_restore__back_up__files_jetpref_datastore">Preferencje</string>
     <string name="backup_and_restore__back_up__files_provider_credentials">Klucze API i hasła</string>
     <string name="backup_and_restore__back_up__personal_content_note">To archiwum nie zawiera kluczy API ani haseł, ale zawiera wszystko, co zaznaczono poniżej: historię transkrypcji wraz z zachowanymi nagraniami, schowek, twoje prompty i słowa, których klawiatura się od ciebie nauczyła.</string>
+    <string name="backup_and_restore__back_up__encrypted_note">To archiwum jest zaszyfrowane twoim hasłem i wszystko, co zaznaczono poniżej, da się przywrócić tylko z nim. Jeśli zapomnisz hasła, nikt nie przywróci tej kopii zapasowej – nawet ty.</string>
+    <string name="backup_and_restore__back_up__password">Ochrona hasłem</string>
+    <string name="backup_and_restore__back_up__password_enabled">Zaszyfruj hasłem</string>
+    <string name="backup_and_restore__back_up__password_too_short">Co najmniej {count} znaków</string>
+    <string name="backup_and_restore__back_up__password_mismatch">Hasła nie są zgodne</string>
+    <string name="backup_and_restore__password">Hasło</string>
+    <string name="backup_and_restore__password_repeat">Powtórz hasło</string>
     <string name="backup_and_restore__back_up__files_ime_keyboard">Rozszerzenia klawiatury</string>
     <string name="backup_and_restore__back_up__files_ime_spelling">Rozszerzenia pisowni / słowniki</string>
     <string name="backup_and_restore__back_up__files_ime_theme">Rozszerzenia motywów</string>
@@ -706,6 +713,10 @@
     <string name="backup_and_restore__restore__metadata">Wybrane archiwum kopii zapasowej</string>
     <string name="backup_and_restore__restore__metadata_warn_different_version">To archiwum kopii zapasowej zostało wygenerowane w wersji innej niż bieżąca, jest to ogólnie wspierane przez aplikacje. Należy jednak pamiętać, że mogą wystąpić drobne problemy lub niektóre preferencje mogą nie zostać poprawnie przeniesione z powodu różnic w funkcjach.</string>
     <string name="backup_and_restore__restore__metadata_warn_different_vendor">To archiwum kopii zapasowej zostało wygenerowane w innej aplikacji, co nie jest wspierane. Może dojść do utraty danych, przywracasz na własne ryzyko!</string>
+    <string name="backup_and_restore__restore__encrypted">To archiwum kopii zapasowej jest chronione hasłem. Wpisz je, aby zobaczyć, co zawiera.</string>
+    <string name="backup_and_restore__restore__unlock">Odblokuj</string>
+    <string name="backup_and_restore__restore__wrong_password">Nieprawidłowe hasło</string>
+    <string name="backup_and_restore__restore__encrypted_unreadable">Nie można otworzyć tego archiwum. Jest uszkodzone albo zostało utworzone w nowszej wersji Dictate.</string>
     <string name="backup_and_restore__restore__metadata_error_invalid_metadata">To archiwum kopii zapasowej zawiera nieprawidłowe metadane. Albo zostało ono uszkodzone, albo źle zmodyfikowane. Przywrócenie z tego archiwum nie jest możliwe, wybierz inne.</string>
     <string name="backup_and_restore__restore__metadata_error_nothing_to_restore">To archiwum kopii zapasowej nie zawiera żadnych plików do przywrócenia, wybierz inne.</string>
     <string name="backup_and_restore__restore__mode">Tryb przywracania</string>
@@ -2289,6 +2300,7 @@
     <string name="gif__error">Nie udało się wczytać GIFs. Sprawdź połączenie i klucz API.</string>
     <string name="gif__setup_needed">Dodaj darmowy klucz API KLIPY w Ustawieniach, aby wyszukiwać GIFs</string>
     <string name="gif__setup_needed_action">Skonfiguruj wyszukiwanie GIFs</string>
+    <string name="gif__search_off">Wyszukiwanie GIF-ów jest wyłączone</string>
     <string name="gif__copied_to_clipboard">GIF skopiowany do schowka — przytrzymaj, aby wkleić</string>
     <string name="gif__insert_failed">Nie udało się wstawić GIF</string>
     <string name="quick_action__ime_ui_mode_gif">GIF</string>

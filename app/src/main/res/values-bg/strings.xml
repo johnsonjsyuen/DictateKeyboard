@@ -688,6 +688,13 @@
     <string name="backup_and_restore__back_up__files_jetpref_datastore">Настройки</string>
     <string name="backup_and_restore__back_up__files_provider_credentials">API ключове и пароли</string>
     <string name="backup_and_restore__back_up__personal_content_note">Този архив не съдържа API ключове и пароли, но съдържа всичко, отметнато по-долу: историята на транскрипциите заедно със запазените записи, клипборда, вашите промптове и думите, които клавиатурата е научила от вас.</string>
+    <string name="backup_and_restore__back_up__encrypted_note">Този архив е шифрован с вашата парола и всичко, отметнато по-долу, може да бъде възстановено само с нея. Ако забравите паролата, никой не може да възстанови това резервно копие – дори вие.</string>
+    <string name="backup_and_restore__back_up__password">Защита с парола</string>
+    <string name="backup_and_restore__back_up__password_enabled">Шифроване с парола</string>
+    <string name="backup_and_restore__back_up__password_too_short">Поне {count} знака</string>
+    <string name="backup_and_restore__back_up__password_mismatch">Паролите не съвпадат</string>
+    <string name="backup_and_restore__password">Парола</string>
+    <string name="backup_and_restore__password_repeat">Повторете паролата</string>
     <string name="backup_and_restore__back_up__files_ime_keyboard">Добавки за клавиатури</string>
     <string name="backup_and_restore__back_up__files_ime_spelling">Добавки за правопис / речници</string>
     <string name="backup_and_restore__back_up__files_ime_theme">Добавки за теми</string>
@@ -703,6 +710,10 @@
     <string name="backup_and_restore__restore__metadata">Избор на резервно копие</string>
     <string name="backup_and_restore__restore__metadata_warn_different_version">Резервното копие е създадено от издание, различно от текущото, което, като цяло, се поддържа от приложението. Въпреки това, може да възникнат незначителни проблеми или някои настройки може да не се прехвърлят изцяло, поради разлики във възможностите.</string>
     <string name="backup_and_restore__restore__metadata_warn_different_vendor">Резервното копие е създадено от друго приложение, което, като цяло, не се поддържа от приложението. Въможна е загуба на данни, възстановете на ваша отговорност!</string>
+    <string name="backup_and_restore__restore__encrypted">Този архив с резервно копие е защитен с парола. Въведете я, за да видите какво съдържа архивът.</string>
+    <string name="backup_and_restore__restore__unlock">Отключване</string>
+    <string name="backup_and_restore__restore__wrong_password">Грешна парола</string>
+    <string name="backup_and_restore__restore__encrypted_unreadable">Този архив не може да бъде отворен. Повреден е или е създаден с по-нова версия на Dictate.</string>
     <string name="backup_and_restore__restore__metadata_error_invalid_metadata">Резервното копие съдържа грешна описателна информация. Или е била повредена, или неправилно променена. Да възстановите това резервно копие е невъзможно. Изберете друго.</string>
     <string name="backup_and_restore__restore__metadata_error_nothing_to_restore">Резервното копие не съдържа файлове, които да бъдат възстановени. Изберете друго.</string>
     <string name="backup_and_restore__restore__mode">Режим на възстановяване</string>
@@ -2270,6 +2281,7 @@
     <string name="gif__error">GIFs не могат да се заредят. Проверете връзката и API ключа си.</string>
     <string name="gif__setup_needed">Добавете безплатен ключ за KLIPY API в Настройки, за да търсите GIFs</string>
     <string name="gif__setup_needed_action">Настройване на търсенето на GIF</string>
+    <string name="gif__search_off">Търсенето на GIF е изключено</string>
     <string name="gif__copied_to_clipboard">GIF е копиран в клипборда — задръжте натиснато за поставяне</string>
     <string name="gif__insert_failed">GIF не може да бъде вмъкнат</string>
     <string name="quick_action__ime_ui_mode_gif">GIF</string>

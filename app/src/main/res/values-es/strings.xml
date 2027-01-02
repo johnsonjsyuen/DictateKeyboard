@@ -681,6 +681,13 @@
     <string name="backup_and_restore__back_up__files_jetpref_datastore">Preferencias</string>
     <string name="backup_and_restore__back_up__files_provider_credentials">Claves de API y contraseñas</string>
     <string name="backup_and_restore__back_up__personal_content_note">Este archivo no contiene claves de API ni contraseñas, pero sí todo lo que esté marcado abajo: tu historial de transcripción con las grabaciones conservadas, tu portapapeles, tus prompts y las palabras que el teclado ha aprendido de ti.</string>
+    <string name="backup_and_restore__back_up__encrypted_note">Este archivo está cifrado con tu contraseña, y todo lo que esté marcado abajo solo se puede restaurar con ella. Si olvidas la contraseña, nadie podrá restaurar esta copia de seguridad, ni siquiera tú.</string>
+    <string name="backup_and_restore__back_up__password">Protección con contraseña</string>
+    <string name="backup_and_restore__back_up__password_enabled">Cifrar con una contraseña</string>
+    <string name="backup_and_restore__back_up__password_too_short">Al menos {count} caracteres</string>
+    <string name="backup_and_restore__back_up__password_mismatch">Las contraseñas no coinciden</string>
+    <string name="backup_and_restore__password">Contraseña</string>
+    <string name="backup_and_restore__password_repeat">Repite la contraseña</string>
     <string name="backup_and_restore__back_up__files_ime_keyboard">Extensiones del teclado</string>
     <string name="backup_and_restore__back_up__files_ime_spelling">Extensiones de corrección ortográfica / diccionarios</string>
     <string name="backup_and_restore__back_up__files_ime_theme">Extensiones de temas</string>
@@ -696,6 +703,10 @@
     <string name="backup_and_restore__restore__metadata">Fichero de respaldo seleccionado</string>
     <string name="backup_and_restore__restore__metadata_warn_different_version">Este fichero de respaldo fue generado en una versión distinta de la actual, la cual usualmente es compatible. Tenga en cuenta que errores menores pueden suceder o que algunas preferencias no se hayan transferido apropiadamente debido a diferencias en las características.</string>
     <string name="backup_and_restore__restore__metadata_warn_different_vendor">Este fichero de respaldo fue generado por una aplicación de terceros que, por lo general, no es compatible. Se podría incurrir en pérdidas de datos, ¡restaure bajo su propio riesgo!</string>
+    <string name="backup_and_restore__restore__encrypted">Este archivo de copia de seguridad está protegido con contraseña. Introdúcela para ver qué contiene.</string>
+    <string name="backup_and_restore__restore__unlock">Desbloquear</string>
+    <string name="backup_and_restore__restore__wrong_password">Contraseña incorrecta</string>
+    <string name="backup_and_restore__restore__encrypted_unreadable">No se puede abrir este archivo. Está dañado o se creó con una versión más reciente de Dictate.</string>
     <string name="backup_and_restore__restore__metadata_error_invalid_metadata">Este fichero de respaldo contiene metadatos no válidos. O bien ha sido corrompido o erróneamente modificado. Restaurar desde este fichero no es posible. Por favor, seleccione otro.</string>
     <string name="backup_and_restore__restore__metadata_error_nothing_to_restore">Este fichero de respaldo no contiene ningún archivo para restaurar. Por favor, seleccione otro.</string>
     <string name="backup_and_restore__restore__mode">Modo de restauración</string>
@@ -2252,6 +2263,7 @@
     <string name="gif__error">No se pudieron cargar los GIFs. Comprueba tu conexión y clave de API.</string>
     <string name="gif__setup_needed">Añade una clave de API gratuita de KLIPY en Ajustes para buscar GIFs</string>
     <string name="gif__setup_needed_action">Configurar búsqueda de GIFs</string>
+    <string name="gif__search_off">La búsqueda de GIFs está desactivada</string>
     <string name="gif__copied_to_clipboard">GIF copiado al portapapeles — mantén pulsado para pegar</string>
     <string name="gif__insert_failed">No se pudo insertar el GIF</string>
     <string name="quick_action__ime_ui_mode_gif">GIF</string>

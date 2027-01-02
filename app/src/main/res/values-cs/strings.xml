@@ -690,6 +690,13 @@
     <string name="backup_and_restore__back_up__files_jetpref_datastore">Předvolby</string>
     <string name="backup_and_restore__back_up__files_provider_credentials">Klíče API a hesla</string>
     <string name="backup_and_restore__back_up__personal_content_note">Tento archiv neobsahuje klíče API ani hesla, ale obsahuje všechno zaškrtnuté níže: historii přepisů i s uchovanými nahrávkami, schránku, tvoje prompty a slova, která se klávesnice od tebe naučila.</string>
+    <string name="backup_and_restore__back_up__encrypted_note">Tento archiv je zašifrovaný tvým heslem a vše zaškrtnuté níže lze obnovit jen s ním. Pokud heslo zapomeneš, tuto zálohu nikdo neobnoví – ani ty.</string>
+    <string name="backup_and_restore__back_up__password">Ochrana heslem</string>
+    <string name="backup_and_restore__back_up__password_enabled">Zašifrovat heslem</string>
+    <string name="backup_and_restore__back_up__password_too_short">Alespoň {count} znaků</string>
+    <string name="backup_and_restore__back_up__password_mismatch">Hesla se neshodují</string>
+    <string name="backup_and_restore__password">Heslo</string>
+    <string name="backup_and_restore__password_repeat">Zopakuj heslo</string>
     <string name="backup_and_restore__back_up__files_ime_keyboard">Rozšíření klávesnice</string>
     <string name="backup_and_restore__back_up__files_ime_spelling">Rozšíření kontroly pravopisu / slovníky</string>
     <string name="backup_and_restore__back_up__files_ime_theme">Rozšíření témat</string>
@@ -705,6 +712,10 @@
     <string name="backup_and_restore__restore__metadata">Vybraný archiv zálohy</string>
     <string name="backup_and_restore__restore__metadata_warn_different_version">Tento archiv zálohy byl vygenerován v jiné verzi, než jakou aktuálně používáte, což je většinou podporováno. Mějte ale prosím na vědomí, že se mohou vyskytnout menší problémy nebo se některé předvolby nemusí správně převést kvůli rozdílům ve funkcích.</string>
     <string name="backup_and_restore__restore__metadata_warn_different_vendor">Tento archiv zálohy byl vygenerován v aplikaci třetí strany, což většinou není podporováno. Mohou se vyskytnout ztráty dat, obnovte na vlastní nebezpečí!</string>
+    <string name="backup_and_restore__restore__encrypted">Tento archiv zálohy je chráněný heslem. Zadej ho a uvidíš, co archiv obsahuje.</string>
+    <string name="backup_and_restore__restore__unlock">Odemknout</string>
+    <string name="backup_and_restore__restore__wrong_password">Špatné heslo</string>
+    <string name="backup_and_restore__restore__encrypted_unreadable">Tento archiv nelze otevřít. Je poškozený, nebo byl vytvořen novější verzí Dictate.</string>
     <string name="backup_and_restore__restore__metadata_error_invalid_metadata">Tento archiv zálohy obsahuje neplatná metadata. Buď byl poškozen, nebo nesprávně upraven. Obnovení zálohy z tohoto archivu není možné, zvolte prosím jiný.</string>
     <string name="backup_and_restore__restore__metadata_error_nothing_to_restore">Tento archiv zálohy neobsahuje žádné soubory k obnovení, vyberte prosím jiný.</string>
     <string name="backup_and_restore__restore__mode">Obnovovací reřim</string>
@@ -2288,6 +2299,7 @@
     <string name="gif__error">GIFs se nepodařilo načíst. Zkontrolujte připojení a API klíč.</string>
     <string name="gif__setup_needed">Přidejte v Nastavení bezplatný klíč KLIPY API pro vyhledávání GIFs</string>
     <string name="gif__setup_needed_action">Nastavit vyhledávání GIFs</string>
+    <string name="gif__search_off">Vyhledávání GIFů je vypnuté</string>
     <string name="gif__copied_to_clipboard">GIF zkopírován do schránky — vložíte dlouhým stisknutím</string>
     <string name="gif__insert_failed">GIF se nepodařilo vložit</string>
     <string name="quick_action__ime_ui_mode_gif">GIF</string>
