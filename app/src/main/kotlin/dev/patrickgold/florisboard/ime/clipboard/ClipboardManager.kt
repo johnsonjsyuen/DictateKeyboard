@@ -113,15 +113,37 @@ class ClipboardManager(
 
         /**
          * Whether a clipboard history item refused by the editor's Commit Content API can fall back
-         * to being copied onto the system clipboard for long-press pasting.
+         * to being copied onto the system clipboard for long-press pasting. Sensitive items are
+         * excluded so masked content is never automatically republished to the system clipboard.
          */
         internal fun canFallbackCopyToSystemClipboard(
             itemType: ItemType,
             useInternalClipboard: Boolean,
             syncToSystem: ClipboardSyncBehavior,
+            isSensitive: Boolean = false,
         ): Boolean {
+            if (isSensitive) return false
             if (itemType == ItemType.TEXT) return false
             return !useInternalClipboard || syncToSystem.shouldSyncSet
+        }
+
+        /**
+         * Updates internal primary-clip state around a system clipboard write and rolls back to
+         * [previousItem] if publishing to the system clipboard fails.
+         */
+        internal inline fun <T> commitPrimaryClipUpdate(
+            previousItem: T,
+            newItem: T,
+            setInternal: (T) -> Unit,
+            publishToSystem: () -> Unit,
+        ) {
+            setInternal(newItem)
+            try {
+                publishToSystem()
+            } catch (t: Throwable) {
+                setInternal(previousItem)
+                throw t
+            }
         }
 
         /**
@@ -211,18 +233,25 @@ class ClipboardManager(
      * Sets the current primary clip without updating the internal clipboard history.
      */
     fun updatePrimaryClip(item: ClipboardItem?) {
-        primaryClip = item
-        if (prefs.clipboard.useInternalClipboard.get()) {
-            val syncBehavior = prefs.clipboard.syncToSystem.get()
-            val clipData = item?.toClipData(appContext)
-            if (clipData != null && syncBehavior.shouldSyncSet) {
-                systemClipboardManager.setPrimaryClip(clipData)
-            } else if (clipData == null && syncBehavior.shouldSyncClear) {
-                systemClipboardManager.clearPrimaryClipAnyApi()
-            }
-        } else {
-            systemClipboardManager.setOrClearPrimaryClip(item?.toClipData(appContext))
-        }
+        val useInternal = prefs.clipboard.useInternalClipboard.get()
+        val syncBehavior = prefs.clipboard.syncToSystem.get()
+        val clipData = item?.toClipData(appContext)
+        commitPrimaryClipUpdate(
+            previousItem = primaryClip,
+            newItem = item,
+            setInternal = { primaryClip = it },
+            publishToSystem = {
+                if (useInternal) {
+                    if (clipData != null && syncBehavior.shouldSyncSet) {
+                        systemClipboardManager.setPrimaryClip(clipData)
+                    } else if (clipData == null && syncBehavior.shouldSyncClear) {
+                        systemClipboardManager.clearPrimaryClipAnyApi()
+                    }
+                } else {
+                    systemClipboardManager.setOrClearPrimaryClip(clipData)
+                }
+            },
+        )
     }
 
     /**
@@ -559,6 +588,7 @@ class ClipboardManager(
                 itemType = item.type,
                 useInternalClipboard = prefs.clipboard.useInternalClipboard.get(),
                 syncToSystem = prefs.clipboard.syncToSystem.get(),
+                isSensitive = item.isSensitive,
             ) && copyItemToSystemClipboard(item)
         ) {
             ioScope.launch { appContext.showLongToast(R.string.clip__media_copied_to_clipboard) }
@@ -580,6 +610,7 @@ class ClipboardManager(
                 itemType = item.type,
                 useInternalClipboard = prefs.clipboard.useInternalClipboard.get(),
                 syncToSystem = prefs.clipboard.syncToSystem.get(),
+                isSensitive = item.isSensitive,
             )
         ) {
             return false

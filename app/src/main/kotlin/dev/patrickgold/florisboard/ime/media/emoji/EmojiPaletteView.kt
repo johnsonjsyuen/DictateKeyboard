@@ -288,27 +288,13 @@ fun EmojiPaletteView(
         )
     }
 
-    fun calculatePageNumbers(): Int {
-        return when {
-            !emojiHistoryEnabled -> EmojiCategoryValues.size - 1
-            else -> EmojiCategoryValues.size
-        }
-    }
+    fun calculatePageNumbers(): Int = emojiPageCount(emojiHistoryEnabled)
 
-    fun pageNumberToCategory(pageNumber: Int): EmojiCategory {
-        return when {
-            !emojiHistoryEnabled -> EmojiCategoryValues[pageNumber + 1]
-            else -> EmojiCategoryValues[pageNumber]
-        }
-    }
+    fun pageNumberToCategory(pageNumber: Int): EmojiCategory =
+        emojiPageNumberToCategory(pageNumber, emojiHistoryEnabled)
 
-    fun categoryToPageNumber(category: EmojiCategory): Int {
-        return if (emojiHistoryEnabled) {
-            EmojiCategoryValues.indexOf(category)
-        } else {
-            EmojiCategoryValues.indexOf(category) - 1
-        }
-    }
+    fun categoryToPageNumber(category: EmojiCategory): Int =
+        emojiCategoryToPageNumber(category, emojiHistoryEnabled)
 
 
     /**
@@ -498,7 +484,7 @@ fun EmojiPaletteView(
                     )
                 }
             } else {
-                remember(emojiCompatInstance, fullEmojiMappings, metadataVersion, systemFontPaint) {
+                remember(category, emojiCompatInstance, fullEmojiMappings, metadataVersion, systemFontPaint) {
                     EmojiMappingForView(
                         pinned = emptyList(),
                         recent = emptyList(),
@@ -850,8 +836,44 @@ fun EmojiText(
     Layout(
         modifier = modifier
             .semantics { this.text = AnnotatedString(text) }
-            .drawBehind { drawIntoCanvas { glyph.draw(it.nativeCanvas) } },
+            .drawBehind {
+                val transform = emojiGlyphTransform(glyph.width, glyph.height, size.width, size.height)
+                    ?: return@drawBehind
+                drawIntoCanvas { canvas ->
+                    val native = canvas.nativeCanvas
+                    native.save()
+                    native.clipRect(0f, 0f, size.width, size.height)
+                    native.translate(transform.dx, transform.dy)
+                    if (transform.scale < 1f) native.scale(transform.scale, transform.scale)
+                    glyph.draw(native)
+                    native.restore()
+                }
+            },
     ) { _, constraints ->
         layout(constraints.constrainWidth(glyph.width), constraints.constrainHeight(glyph.height)) { }
     }
+}
+
+internal fun emojiPageCount(historyEnabled: Boolean): Int =
+    if (historyEnabled) EmojiCategoryValues.size else EmojiCategoryValues.size - 1
+
+internal fun emojiPageNumberToCategory(pageNumber: Int, historyEnabled: Boolean): EmojiCategory =
+    if (historyEnabled) EmojiCategoryValues[pageNumber] else EmojiCategoryValues[pageNumber + 1]
+
+internal fun emojiCategoryToPageNumber(category: EmojiCategory, historyEnabled: Boolean): Int =
+    if (historyEnabled) EmojiCategoryValues.indexOf(category) else EmojiCategoryValues.indexOf(category) - 1
+
+internal data class EmojiGlyphTransform(val scale: Float, val dx: Float, val dy: Float)
+
+internal fun emojiGlyphTransform(
+    glyphWidth: Int,
+    glyphHeight: Int,
+    boundsWidth: Float,
+    boundsHeight: Float,
+): EmojiGlyphTransform? {
+    if (glyphWidth <= 0 || glyphHeight <= 0 || boundsWidth <= 0f || boundsHeight <= 0f) return null
+    val scale = minOf(1f, boundsWidth / glyphWidth, boundsHeight / glyphHeight)
+    val dx = (boundsWidth - glyphWidth * scale) / 2f
+    val dy = (boundsHeight - glyphHeight * scale) / 2f
+    return EmojiGlyphTransform(scale = scale, dx = dx, dy = dy)
 }

@@ -69,4 +69,45 @@ class ClipboardFallbackTest : FunSpec({
             ) shouldBe false
         }
     }
+
+    test("sensitive media items are never automatically republished via system-clipboard fallback") {
+        for (mediaType in listOf(ItemType.IMAGE, ItemType.VIDEO)) {
+            for (useInternal in listOf(false, true)) {
+                for (sync in ClipboardSyncBehavior.entries) {
+                    ClipboardManager.canFallbackCopyToSystemClipboard(
+                        itemType = mediaType,
+                        useInternalClipboard = useInternal,
+                        syncToSystem = sync,
+                        isSensitive = true,
+                    ) shouldBe false
+                }
+            }
+        }
+    }
+
+    test("commitPrimaryClipUpdate rolls back internal primaryClip when system clipboard write throws") {
+        var current: String? = "previous"
+        val thrown = runCatching {
+            ClipboardManager.commitPrimaryClipUpdate(
+                previousItem = current,
+                newItem = "incoming",
+                setInternal = { current = it },
+                publishToSystem = { error("system clipboard rejected URI") },
+            )
+        }.exceptionOrNull()
+
+        (thrown != null) shouldBe true
+        current shouldBe "previous"
+    }
+
+    test("commitPrimaryClipUpdate retains new primaryClip when system clipboard write succeeds") {
+        var current: String? = "previous"
+        ClipboardManager.commitPrimaryClipUpdate(
+            previousItem = current,
+            newItem = "incoming",
+            setInternal = { current = it },
+            publishToSystem = { },
+        )
+        current shouldBe "incoming"
+    }
 })

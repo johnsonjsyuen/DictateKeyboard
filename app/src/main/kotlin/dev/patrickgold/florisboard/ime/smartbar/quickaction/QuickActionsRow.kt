@@ -49,16 +49,24 @@ internal val ToggleOverflowPanelAction = QuickAction.InsertKey(TextKeyData.TOGGL
  *    layouts to go between. Hidden and not greyed out: most people never switch that layout on, and a dead
  *    button would be all they ever saw of it.
  */
+internal fun QuickAction.isDictateHidden(
+    promptsLayout: DictatePromptsLayout,
+    legacyLayout: DictateLegacyLayout,
+): Boolean = when (keyData().code) {
+    KeyCode.DICTATE_PROMPTS -> promptsLayout == DictatePromptsLayout.ROW
+    KeyCode.DICTATE_CLASSIC_LAYOUT -> legacyLayout != DictateLegacyLayout.SWIPE
+    else -> false
+}
+
+internal fun QuickAction?.filterDictateHidden(
+    promptsLayout: DictatePromptsLayout,
+    legacyLayout: DictateLegacyLayout,
+): QuickAction? = this?.takeUnless { it.isDictateHidden(promptsLayout, legacyLayout) }
+
 internal fun List<QuickAction>.filterDictateHidden(
     promptsLayout: DictatePromptsLayout,
     legacyLayout: DictateLegacyLayout,
-): List<QuickAction> = filterNot {
-    when (it.keyData().code) {
-        KeyCode.DICTATE_PROMPTS -> promptsLayout == DictatePromptsLayout.ROW
-        KeyCode.DICTATE_CLASSIC_LAYOUT -> legacyLayout != DictateLegacyLayout.SWIPE
-        else -> false
-    }
-}
+): List<QuickAction> = filterNot { it.isDictateHidden(promptsLayout, legacyLayout) }
 
 @SuppressLint("UnusedBoxWithConstraintsScope")
 @Composable
@@ -80,18 +88,22 @@ fun QuickActionsRow(
 
     val legacyLayout by prefs.dictate.legacyLayout.collectAsState()
 
+    val stickyAction = remember(actionArrangement, promptsLayout, legacyLayout) {
+        actionArrangement.stickyAction.filterDictateHidden(promptsLayout, legacyLayout)
+    }
+
     val dynamicActions = remember(smartbarLayout, actionArrangement, promptsLayout, legacyLayout) {
         val dynamic = actionArrangement.dynamicActions.filterDictateHidden(promptsLayout, legacyLayout)
-        if (smartbarLayout == SmartbarLayout.ACTIONS_ONLY && actionArrangement.stickyAction != null) {
+        if (smartbarLayout == SmartbarLayout.ACTIONS_ONLY && stickyAction != null) {
             buildList {
-                add(actionArrangement.stickyAction!!)
+                add(stickyAction)
                 addAll(dynamic)
             }
         } else {
             dynamic
         }
     }
-    val showOverflowAction = actionArrangement.stickyAction != null ||
+    val showOverflowAction = stickyAction != null ||
         smartbarLayout != SmartbarLayout.SUGGESTIONS_ACTIONS_SHARED || !sharedActionsExpanded
 
     BoxWithConstraints(modifier = modifier.fillMaxSize()) {
@@ -103,7 +115,7 @@ fun QuickActionsRow(
 
         SideEffect {
             keyboardManager.smartbarVisibleDynamicActionsCount =
-                if (smartbarLayout == SmartbarLayout.ACTIONS_ONLY && actionArrangement.stickyAction != null) {
+                if (smartbarLayout == SmartbarLayout.ACTIONS_ONLY && stickyAction != null) {
                     numActionsToShow - 1
                 } else {
                     numActionsToShow

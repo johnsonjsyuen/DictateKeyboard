@@ -153,7 +153,7 @@ class ImeWindowSubtypePropsTest : FunSpec({
             windowController.updateShownSubtype(english)
 
             prefs.localization.activeSubtypeId.set(hindi)
-            testScheduler.advanceUntilIdle()
+            testScheduler.runCurrent()
             windowController.activeWindowSpec.value.hasHeight(220.dp) shouldBe true
 
             // Without anything running in between, and with the user's own spacing.
@@ -162,8 +162,43 @@ class ImeWindowSubtypePropsTest : FunSpec({
             shownInHindi.hasHeight(160.dp) shouldBe true
             shownInHindi.userPreferredOptions shouldBe shownInEnglish.userPreferredOptions
 
-            testScheduler.advanceUntilIdle()
+            testScheduler.runCurrent()
             windowController.activeWindowSpec.value.hasHeight(160.dp) shouldBe true
+        }
+
+        test("rapid English to Hindi to English switch keeps heights aligned with shown subtype") {
+            val prefs by jetprefDataStoreOf(FlorisPreferenceModel::class)
+            prefs.keyboard.windowConfig.set(
+                mapOf(
+                    phone.formFactor.typeGuess to ImeWindowConfig(
+                        mode = ImeWindowMode.FIXED,
+                        subtypeProps = mapOf(english to props(220.dp), hindi to props(160.dp)),
+                    ),
+                ),
+            )
+            prefs.localization.activeSubtypeId.set(english)
+            val windowController = ImeWindowController(prefs, backgroundScope)
+            windowController.updateRootInsets(phone)
+            windowController.activeWindowSpec.first { it.hasHeight(220.dp) }
+            windowController.updateShownSubtype(english)
+
+            prefs.localization.activeSubtypeId.set(hindi)
+            testScheduler.runCurrent()
+            windowController.activeWindowSpec.value.hasHeight(220.dp) shouldBe true
+
+            windowController.updateShownSubtype(hindi)
+            windowController.activeWindowSpec.value.hasHeight(160.dp) shouldBe true
+            testScheduler.runCurrent()
+            windowController.activeWindowSpec.value.hasHeight(160.dp) shouldBe true
+
+            prefs.localization.activeSubtypeId.set(english)
+            testScheduler.runCurrent()
+            windowController.activeWindowSpec.value.hasHeight(160.dp) shouldBe true
+
+            windowController.updateShownSubtype(english)
+            windowController.activeWindowSpec.value.hasHeight(220.dp) shouldBe true
+            testScheduler.runCurrent()
+            windowController.activeWindowSpec.value.hasHeight(220.dp) shouldBe true
         }
 
         test("a reset between the switch and the new keys is for the keys on screen") {

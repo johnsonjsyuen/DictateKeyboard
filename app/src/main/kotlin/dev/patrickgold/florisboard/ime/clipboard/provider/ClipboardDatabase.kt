@@ -23,6 +23,7 @@ import android.content.ContentValues
 import android.content.Context
 import android.database.Cursor
 import android.net.Uri
+import android.os.PersistableBundle
 import android.provider.BaseColumns
 import android.provider.MediaStore.Images.Media
 import android.provider.OpenableColumns
@@ -207,10 +208,11 @@ data class ClipboardItem @OptIn(ExperimentalSerializationApi::class) constructor
     }
 
     /**
-     * Creates a new ClipData which has the same contents as this.
+     * Creates a new ClipData which has the same contents as this, preserving Android 13+'s
+     * sensitive-content flag so masked clips never leak previews when republished.
      */
     fun toClipData(context: Context): ClipData {
-        return when (type) {
+        val clip = when (type) {
             ItemType.TEXT -> {
                 ClipData.newPlainText(FLORIS_CLIP_LABEL, text)
             }
@@ -218,6 +220,17 @@ data class ClipboardItem @OptIn(ExperimentalSerializationApi::class) constructor
                 ClipData.newUri(context.contentResolver, FLORIS_CLIP_LABEL, uri)
             }
         }
+        if (isSensitive) {
+            val key = if (AndroidVersion.ATLEAST_API33_T) {
+                EXTRA_IS_SENSITIVE
+            } else {
+                "android.content.extra.IS_SENSITIVE"
+            }
+            clip.description.extras = (clip.description.extras ?: PersistableBundle()).apply {
+                putBoolean(key, true)
+            }
+        }
+        return clip
     }
 
     /**

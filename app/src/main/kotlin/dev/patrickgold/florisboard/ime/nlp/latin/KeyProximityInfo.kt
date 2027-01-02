@@ -122,6 +122,7 @@ object KeyProximityInfo {
             val code = (k.data as? KeyData)?.code ?: continue
             if (code < 32) continue // skip control/action keys (space, shift, delete, …)
             val bounds = k.visibleBounds
+            if (bounds.width <= 0f || bounds.height <= 0f) continue
             codes.add(code)
             xs.add(bounds.center.x / width)
             ys.add(bounds.center.y / width)
@@ -148,7 +149,7 @@ object KeyProximityInfo {
         var previous: TextKey? = null
         for (k in keys) {
             val code = (k.data as? KeyData)?.code ?: continue
-            if (code < 32 || k.visibleBounds.width <= 0f) continue
+            if (code < 32 || k.visibleBounds.width <= 0f || k.visibleBounds.height <= 0f) continue
             if (visibleWidth <= 0f) visibleWidth = k.visibleBounds.width
             val here = k.visibleBounds.center
             val before = previous?.visibleBounds?.center

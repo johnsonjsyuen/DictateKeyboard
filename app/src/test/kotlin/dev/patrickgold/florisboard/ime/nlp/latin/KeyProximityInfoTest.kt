@@ -67,4 +67,33 @@ class KeyProximityInfoTest : FunSpec({
         AutoCommitGate.allows(slip, tapCount = 4, AutoCorrectStrength.BALANCED) shouldBe true
         AutoCommitGate.allows(slip, tapCount = 4, AutoCorrectStrength.CAUTIOUS) shouldBe false
     }
+
+    test("degenerate zero-width and zero-height keys are excluded from the snapshot") {
+        val zeroWidth = TextKey(TextKeyData(code = 'x'.code, label = "x")).apply {
+            visibleBounds.left = 0f; visibleBounds.right = 0f
+            visibleBounds.top = 0f; visibleBounds.bottom = 120f
+        }
+        val zeroHeight = TextKey(TextKeyData(code = 'y'.code, label = "y")).apply {
+            visibleBounds.left = 0f; visibleBounds.right = 100f
+            visibleBounds.top = 50f; visibleBounds.bottom = 50f
+        }
+        val valid = row("ab", 0f, 0f)
+        KeyProximityInfo.update(listOf(zeroWidth, zeroHeight) + valid)
+
+        val snapshot = KeyProximityInfo.snapshot()!!
+        snapshot.indexOf('x') shouldBe -1
+        snapshot.indexOf('y') shouldBe -1
+        KeyProximityInfo.normSqDistance('a', 'b')!! shouldBe (1f plusOrMinus 0.001f)
+    }
+
+    test("singleton and single-column layouts fall back to visible key width") {
+        val single = row("a", 0f, 0f, pitch = 100f, gap = 0f)
+        KeyProximityInfo.update(single)
+        KeyProximityInfo.snapshot()!!.indexOf('a') shouldBe 0
+        KeyProximityInfo.normSqDistance('a', 'a') shouldBe 0f
+
+        val column = row("a", 0f, 0f, pitch = 100f, gap = 0f) + row("b", 0f, 100f, pitch = 100f, gap = 0f)
+        KeyProximityInfo.update(column)
+        KeyProximityInfo.normSqDistance('a', 'b')!! shouldBe (1f plusOrMinus 0.001f)
+    }
 })
