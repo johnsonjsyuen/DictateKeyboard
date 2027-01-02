@@ -6261,8 +6261,7 @@ object DictateController {
             return false
         }
         return runFreshHistoryPersistence {
-            if (isSensitiveOverride() == true) return@runFreshHistoryPersistence false
-            val recorded = DictateHistoryStore.recordWithStatus(
+            DictateHistoryStore.recordFreshGuarded(
                 context = appContext,
                 prefs = prefs,
                 text = text,
@@ -6276,26 +6275,8 @@ object DictateController {
                 reworded = reworded,
                 audioFile = capture.audioFile,
                 forceAudio = capture.forceAudio,
-                deferPruning = true,
-            ) ?: return@runFreshHistoryPersistence false
-            if (isSensitiveOverride() == true) {
-                runCatching { DictateHistoryStore.deleteById(appContext, recorded.id) }
-                return@runFreshHistoryPersistence false
-            }
-            val refreshed = runCatching {
-                DictateHistoryStore.pruneAndRefreshStatus(
-                    context = appContext,
-                    prefs = prefs,
-                    id = recorded.id,
-                    isStillAllowed = { isSensitiveOverride() != true },
-                )
-            }.getOrElse { recorded.copy(audioKept = false) }
-            val published = DictateHistoryStore.publishValidatedEntry(
-                context = appContext,
-                id = refreshed.id,
                 isStillAllowed = { isSensitiveOverride() != true },
-            )
-            if (published) refreshed.audioKept else false
+            )?.audioKept == true
         }
     }
 

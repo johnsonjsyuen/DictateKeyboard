@@ -27,6 +27,8 @@ import androidx.sqlite.db.SupportSQLiteDatabase
 import dev.patrickgold.florisboard.app.FlorisPreferenceModel
 import dev.patrickgold.florisboard.dictate.provider.AudioContainer
 import kotlinx.coroutines.NonCancellable
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.Serializable
@@ -124,9 +126,6 @@ interface DictateHistoryDao {
             "WHERE ${BaseColumns._ID} = :id"
     )
     suspend fun restoreRowState(id: Long, text: String, originalText: String, failed: Boolean)
-
-    @Query("UPDATE $DICTATE_HISTORY_TABLE SET failed = 0 WHERE ${BaseColumns._ID} = :id")
-    suspend fun markPublished(id: Long)
 
     @Query("UPDATE $DICTATE_HISTORY_TABLE SET pinned = :pinned WHERE ${BaseColumns._ID} = :id")
     suspend fun setPinned(id: Long, pinned: Boolean)
@@ -307,10 +306,7 @@ object DictateHistoryStore {
                         audioBytes = 0L,
                         source = source,
                         reworded = reworded,
-                        // When deferred pruning/privacy validation is requested, stage the row as failed=true
-                        // so bulk export (which filters `!failed`) cannot observe or export it until
-                        // [publishValidatedEntry] commits after final privacy validation passes.
-                        failed = failed || deferPruning,
+                        failed = failed,
                     )
                 )
             },
@@ -533,61 +529,187 @@ object DictateHistoryStore {
     }
 
     /**
-     * Atomically marks a staged (`failed = true`) fresh history row as published (`failed = false`)
-     * and enqueues export ONLY if [isStillAllowed] passes before, during, and after commit. If
-     * sensitivity latches at any point, rolls back the transaction, deletes the staged row inside
-     * [NonCancellable], and never enqueues export.
+     * Atomically records a fresh (successful) history entry, links its audio (staged in cache first),
+     * enforces retention caps, and validates [isStillAllowed] inside ONE Room transaction:
+     * - No unvalidated row is ever visible to concurrent readers ([BackupScreen], [DictateHistoryExporter],
+     *   or UI observers) before the transaction passes its final privacy check and commits.
+     * - If [isStillAllowed] flips false at any point before commit, [PrivacyAbortedException] rolls
+     *   back BOTH the new row and all retention evictions, unlinks only newly staged/copied audio,
+     *   and preserves every existing legitimate entry and its audio file intact.
+     * - Evicted older audio files are deleted from disk ONLY after the transaction commits.
      */
-    suspend fun publishValidatedEntry(
+    suspend fun recordFreshGuarded(
         context: Context,
-        id: Long,
-        isStillAllowed: () -> Boolean,
-    ): Boolean {
+        prefs: FlorisPreferenceModel,
+        text: String,
+        originalText: String = "",
+        providerId: String,
+        providerName: String,
+        model: String,
+        language: String,
+        durationSecs: Long,
+        source: String,
+        reworded: Boolean,
+        audioFile: File? = null,
+        forceAudio: Boolean = false,
+        isStillAllowed: () -> Boolean = { true },
+        nowMs: Long = System.currentTimeMillis(),
+    ): RecordResult? {
+        if (text.isBlank()) return null
+        val d = prefs.dictate
+        if (!d.historyEnabled.get()) return null
+        val shouldCopyAudio = (d.historyAudioRetention.get() || forceAudio) &&
+            audioFile != null && audioFile.exists() && audioFile.length() > 0L
+        val maxEntries = d.historyMaxEntries.get().coerceAtLeast(1)
+        val maxAgeMs = d.historyMaxAgeDays.get().toLong().coerceAtLeast(0L) * 86_400_000L
+        val budgetBytes = d.historyAudioBudgetMb.get().toLong().coerceAtLeast(0L) * 1_000_000L
+        val ageCutoff = if (maxAgeMs > 0L) nowMs - maxAgeMs else Long.MIN_VALUE
         val database = db(context)
         val dao = database.dao()
-        return executePublishValidatedEntry(
+        return executeAtomicFreshRecord(
             isStillAllowed = isStillAllowed,
+            stageAudio = if (shouldCopyAudio) {
+                {
+                    val ext = audioFile!!.extension.takeIf { it.isNotEmpty() && it.length <= 8 } ?: "wav"
+                    val stage = File(context.cacheDir, "dictate_hist_stage_${System.nanoTime()}.$ext")
+                    copyHistoryAudioSafely(audioFile, stage)
+                }
+            } else {
+                { null }
+            },
             runInTransaction = { block -> database.withTransaction { block() } },
-            markPublished = { dao.markPublished(id) },
-            deleteRow = { deleteById(context, id) },
-            enqueueExport = { DictateHistoryExporter.enqueue(context, id) },
+            insertRow = {
+                dao.insert(
+                    DictateHistoryEntry(
+                        text = text,
+                        originalText = originalText,
+                        createdAt = nowMs,
+                        providerId = providerId,
+                        providerName = providerName,
+                        model = model,
+                        language = language,
+                        durationSecs = durationSecs.coerceAtLeast(0L),
+                        audioPath = null,
+                        audioBytes = 0L,
+                        source = source,
+                        reworded = reworded,
+                        failed = false,
+                    )
+                )
+            },
+            publishAudio = { id, staged ->
+                val dest = File(audioDir(context).apply { mkdirs() }, audioFileName(id, staged))
+                if (staged.renameTo(dest)) {
+                    dest
+                } else {
+                    copyHistoryAudioSafely(staged, dest)
+                }
+            },
+            linkAudio = { id, dest -> dao.setAudio(id, dest.absolutePath, dest.length()) },
+            loadAll = { dao.getAllNewestFirst() },
+            maxEntries = maxEntries,
+            ageCutoff = ageCutoff,
+            budgetBytes = budgetBytes,
+            deleteRow = { rowId -> dao.delete(rowId) },
+            clearAudioRow = { rowId -> dao.clearAudio(rowId) },
+            getEntry = { rowId -> dao.getById(rowId) },
+            fileExistsNonEmpty = { path ->
+                val file = File(path)
+                file.exists() && file.length() > 0L
+            },
+            deleteFile = { path -> File(path).delete() },
+            enqueueExport = { id -> DictateHistoryExporter.enqueue(context, id) },
         )
     }
 
-    internal suspend fun executePublishValidatedEntry(
+    internal suspend fun executeAtomicFreshRecord(
         isStillAllowed: () -> Boolean,
-        runInTransaction: suspend (suspend () -> Boolean) -> Boolean,
-        markPublished: suspend () -> Unit,
-        deleteRow: suspend () -> Unit,
-        enqueueExport: () -> Unit,
-    ): Boolean {
+        stageAudio: () -> File?,
+        runInTransaction: suspend (suspend () -> RecordResult) -> RecordResult,
+        insertRow: suspend () -> Long,
+        publishAudio: (Long, File) -> File?,
+        linkAudio: suspend (Long, File) -> Unit,
+        loadAll: suspend () -> List<DictateHistoryEntry>,
+        maxEntries: Int,
+        ageCutoff: Long,
+        budgetBytes: Long,
+        deleteRow: suspend (Long) -> Unit,
+        clearAudioRow: suspend (Long) -> Unit,
+        getEntry: suspend (Long) -> DictateHistoryEntry?,
+        fileExistsNonEmpty: (String) -> Boolean,
+        deleteFile: (String) -> Unit,
+        enqueueExport: (Long) -> Unit,
+    ): RecordResult? {
+        if (!isStillAllowed()) return null
+        val stagedCacheFile = stageAudio()
         if (!isStillAllowed()) {
-            withContext(NonCancellable) { runCatching { deleteRow() } }
-            return false
+            stagedCacheFile?.let { runCatching { deleteFile(it.absolutePath) } }
+            return null
         }
+        var publishedAudioPath: String? = null
+        val filesToDeleteAfterCommit = mutableListOf<String>()
         val committed = try {
             runInTransaction {
                 if (!isStillAllowed()) throw PrivacyAbortedException()
-                markPublished()
+                val id = insertRow()
+                if (stagedCacheFile != null) {
+                    if (!isStillAllowed()) throw PrivacyAbortedException()
+                    val dest = publishAudio(id, stagedCacheFile)
+                    if (dest != null) {
+                        publishedAudioPath = dest.absolutePath
+                        linkAudio(id, dest)
+                    }
+                }
                 if (!isStillAllowed()) throw PrivacyAbortedException()
-                true
+                val all = loadAll()
+                if (!isStillAllowed()) throw PrivacyAbortedException()
+                val plan = computePrunePlan(all, maxEntries, ageCutoff, budgetBytes)
+                val stagedEvicted = mutableListOf<String>()
+                for (entry in plan.entriesToDelete) {
+                    if (!isStillAllowed()) throw PrivacyAbortedException()
+                    deleteRow(entry.id)
+                    entry.audioPath?.let { stagedEvicted.add(it) }
+                }
+                for (entry in plan.audioToClear) {
+                    if (!isStillAllowed()) throw PrivacyAbortedException()
+                    clearAudioRow(entry.id)
+                    entry.audioPath?.let { stagedEvicted.add(it) }
+                }
+                if (!isStillAllowed()) throw PrivacyAbortedException()
+                val audioKept = getEntry(id)?.audioPath?.let(fileExistsNonEmpty) == true
+                // Final privacy check immediately before transaction commit — zero I/O or Room
+                // mutations happen after this check, so rejected entries never commit or evict.
+                if (!isStillAllowed()) throw PrivacyAbortedException()
+                filesToDeleteAfterCommit.addAll(stagedEvicted)
+                RecordResult(id = id, audioKept = audioKept)
             }
         } catch (_: PrivacyAbortedException) {
-            false
+            filesToDeleteAfterCommit.clear()
+            stagedCacheFile?.let { runCatching { deleteFile(it.absolutePath) } }
+            publishedAudioPath?.let { runCatching { deleteFile(it) } }
+            return null
+        } catch (t: Throwable) {
+            filesToDeleteAfterCommit.clear()
+            stagedCacheFile?.let { runCatching { deleteFile(it.absolutePath) } }
+            publishedAudioPath?.let { runCatching { deleteFile(it) } }
+            throw t
         }
-        if (!committed || !isStillAllowed()) {
-            withContext(NonCancellable) { runCatching { deleteRow() } }
-            return false
+        stagedCacheFile?.let {
+            if (it.absolutePath != publishedAudioPath) runCatching { deleteFile(it.absolutePath) }
         }
-        enqueueExport()
-        return true
+        for (path in filesToDeleteAfterCommit) {
+            runCatching { deleteFile(path) }
+        }
+        if (isStillAllowed()) {
+            enqueueExport(committed.id)
+        }
+        return committed
     }
 
     /**
      * Overwrites an existing entry's transcript in place (used when re-transcribing its audio),
-     * guarded transactionally by [isStillAllowed]. If sensitivity latches before, during, or
-     * immediately after the transaction commit, the original row state is preserved/restored and
-     * export is never enqueued.
+     * guarded transactionally by [isStillAllowed] inside [NonCancellable] so cancellation during
+     * Room transaction commit can never bypass post-commit validation or compensating restoration.
      */
     suspend fun updateText(
         context: Context,
@@ -621,28 +743,31 @@ object DictateHistoryStore {
         enqueueExport: () -> Unit,
     ): Boolean {
         if (text.isBlank() || !isStillAllowed()) return false
-        var previousRow: DictateHistoryEntry? = null
-        val committed = try {
-            runInTransaction {
-                if (!isStillAllowed()) throw PrivacyAbortedException()
-                previousRow = loadRow()
-                updateRow()
-                if (!isStillAllowed()) throw PrivacyAbortedException()
-                true
+        val succeeded = withContext(NonCancellable) {
+            if (!isStillAllowed()) return@withContext false
+            var previousRow: DictateHistoryEntry? = null
+            val committed = try {
+                runInTransaction {
+                    if (!isStillAllowed()) throw PrivacyAbortedException()
+                    previousRow = loadRow()
+                    updateRow()
+                    if (!isStillAllowed()) throw PrivacyAbortedException()
+                    true
+                }
+            } catch (_: PrivacyAbortedException) {
+                false
             }
-        } catch (_: PrivacyAbortedException) {
-            false
-        }
-        if (!committed) return false
-        if (!isStillAllowed()) {
-            previousRow?.let { prev ->
-                withContext(NonCancellable) { runCatching { restoreRow(prev) } }
+            if (!committed) return@withContext false
+            if (!isStillAllowed()) {
+                previousRow?.let { prev -> runCatching { restoreRow(prev) } }
+                return@withContext false
             }
-            return false
+            // The file already in the export folder now says something this entry no longer does.
+            enqueueExport()
+            true
         }
-        // The file already in the export folder now says something this entry no longer does.
-        enqueueExport()
-        return true
+        currentCoroutineContext().ensureActive()
+        return succeeded
     }
 
     /**

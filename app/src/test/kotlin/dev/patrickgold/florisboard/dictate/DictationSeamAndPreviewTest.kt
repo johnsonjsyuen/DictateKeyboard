@@ -881,55 +881,139 @@ class DictationSeamAndPreviewTest {
     }
 
     @Test
-    fun `fresh history stays staged until publishValidatedEntry succeeds and rolls back on sensitivity latch`() = runBlocking {
-        // Staged row starts with failed=true, invisible to bulk export.
-        var stagedFailed = true
-        var deleted = false
-        var exported = false
+    fun `atomic fresh history record rolls back insert and eviction without exposing row or deleting legitimate audio on sensitivity latch`() = runBlocking {
+        val existingEntry = dev.patrickgold.florisboard.dictate.data.history.DictateHistoryEntry(
+            id = 1L,
+            text = "legitimate previous dictation",
+            originalText = "",
+            createdAt = 100L,
+            providerId = "openai",
+            providerName = "OpenAI",
+            model = "whisper-1",
+            language = "en",
+            durationSecs = 4L,
+            audioPath = "/history/1.wav",
+            audioBytes = 1024L,
+            source = "keyboard",
+            reworded = false,
+            pinned = false,
+            failed = false,
+        )
+        val committedDb = mutableListOf(existingEntry)
+        val deletedFiles = mutableListOf<String>()
+        val exportedIds = mutableListOf<Long>()
+        val stagedFile = java.io.File("/cache/staged.wav")
+        val publishedFile = java.io.File("/history/2.wav")
         val sensitivityLatched = java.util.concurrent.atomic.AtomicBoolean(false)
 
-        // Sensitivity latching during publish rolls back transaction, deletes staged row, and skips export.
-        val aborted = dev.patrickgold.florisboard.dictate.data.history.DictateHistoryStore.executePublishValidatedEntry(
+        // Case 1: maxEntries = 1, sensitivity latches during the single insert+prune transaction.
+        // Transaction rolls back BOTH the new row and the eviction of existingEntry; existing audio is
+        // never deleted, staged/published temp audio IS cleaned up, and committedDb never exposes row 2.
+        val rejected = dev.patrickgold.florisboard.dictate.data.history.DictateHistoryStore.executeAtomicFreshRecord(
             isStillAllowed = { !sensitivityLatched.get() },
+            stageAudio = { stagedFile },
             runInTransaction = { block ->
-                val snapshot = stagedFailed
+                val snapshot = committedDb.toList()
                 try {
                     block()
                 } catch (t: Throwable) {
-                    stagedFailed = snapshot
+                    committedDb.clear()
+                    committedDb.addAll(snapshot)
                     throw t
                 }
             },
-            markPublished = {
-                stagedFailed = false
-                sensitivityLatched.set(true)
+            insertRow = {
+                committedDb.add(
+                    existingEntry.copy(
+                        id = 2L,
+                        text = "secret password",
+                        createdAt = 200L,
+                        audioPath = null,
+                        audioBytes = 0L,
+                    ),
+                )
+                2L
             },
-            deleteRow = { deleted = true },
-            enqueueExport = { exported = true },
+            publishAudio = { _, _ -> publishedFile },
+            linkAudio = { id, dest ->
+                val idx = committedDb.indexOfFirst { it.id == id }
+                if (idx >= 0) committedDb[idx] = committedDb[idx].copy(audioPath = dest.absolutePath, audioBytes = 1024L)
+            },
+            loadAll = { committedDb.sortedByDescending { it.createdAt } },
+            maxEntries = 1,
+            ageCutoff = 0L,
+            budgetBytes = 10_000L,
+            deleteRow = { rowId ->
+                committedDb.removeAll { it.id == rowId }
+            },
+            clearAudioRow = { rowId ->
+                val idx = committedDb.indexOfFirst { it.id == rowId }
+                if (idx >= 0) committedDb[idx] = committedDb[idx].copy(audioPath = null, audioBytes = 0L)
+            },
+            getEntry = { rowId -> committedDb.firstOrNull { it.id == rowId } },
+            fileExistsNonEmpty = { path ->
+                // Latch sensitivity right at the final filesystem check before commit!
+                sensitivityLatched.set(true)
+                path == publishedFile.absolutePath
+            },
+            deleteFile = { path -> deletedFiles.add(path) },
+            enqueueExport = { id -> exportedIds.add(id) },
         )
-        assertFalse(aborted)
-        assertTrue(stagedFailed)
-        assertTrue(deleted)
-        assertFalse(exported)
 
-        // When sensitivity never latches, publish flips failed=false and enqueues export.
-        deleted = false
-        exported = false
-        val published = dev.patrickgold.florisboard.dictate.data.history.DictateHistoryStore.executePublishValidatedEntry(
-            isStillAllowed = { true },
+        assertNull(rejected)
+        assertEquals(listOf(existingEntry), committedDb)
+        assertFalse("/history/1.wav" in deletedFiles)
+        assertTrue(stagedFile.absolutePath in deletedFiles)
+        assertTrue(publishedFile.absolutePath in deletedFiles)
+        assertTrue(exportedIds.isEmpty())
+
+        // Case 2: sensitivity does NOT latch -> transaction commits row 2, evicts row 1 + deletes /history/1.wav, and exports row 2.
+        deletedFiles.clear()
+        exportedIds.clear()
+        sensitivityLatched.set(false)
+        val accepted = dev.patrickgold.florisboard.dictate.data.history.DictateHistoryStore.executeAtomicFreshRecord(
+            isStillAllowed = { !sensitivityLatched.get() },
+            stageAudio = { stagedFile },
             runInTransaction = { block -> block() },
-            markPublished = { stagedFailed = false },
-            deleteRow = { deleted = true },
-            enqueueExport = { exported = true },
+            insertRow = {
+                committedDb.add(
+                    existingEntry.copy(
+                        id = 2L,
+                        text = "ordinary dictation",
+                        createdAt = 200L,
+                        audioPath = null,
+                        audioBytes = 0L,
+                    ),
+                )
+                2L
+            },
+            publishAudio = { _, _ -> publishedFile },
+            linkAudio = { id, dest ->
+                val idx = committedDb.indexOfFirst { it.id == id }
+                if (idx >= 0) committedDb[idx] = committedDb[idx].copy(audioPath = dest.absolutePath, audioBytes = 1024L)
+            },
+            loadAll = { committedDb.sortedByDescending { it.createdAt } },
+            maxEntries = 1,
+            ageCutoff = 0L,
+            budgetBytes = 10_000L,
+            deleteRow = { rowId -> committedDb.removeAll { it.id == rowId } },
+            clearAudioRow = { },
+            getEntry = { rowId -> committedDb.firstOrNull { it.id == rowId } },
+            fileExistsNonEmpty = { path -> path == publishedFile.absolutePath },
+            deleteFile = { path -> deletedFiles.add(path) },
+            enqueueExport = { id -> exportedIds.add(id) },
         )
-        assertTrue(published)
-        assertFalse(stagedFailed)
-        assertFalse(deleted)
-        assertTrue(exported)
+
+        assertNotNull(accepted)
+        assertEquals(2L, accepted.id)
+        assertTrue(accepted.audioKept)
+        assertEquals(listOf(2L), committedDb.map { it.id })
+        assertTrue("/history/1.wav" in deletedFiles)
+        assertEquals(listOf(2L), exportedIds)
     }
 
     @Test
-    fun `replay updateText rolls back or restores original row and skips export on mid- and post-commit sensitivity latch`() = runBlocking {
+    fun `replay updateText restores original row even if cancelled during post-commit privacy latch`() = runBlocking {
         val originalEntry = dev.patrickgold.florisboard.dictate.data.history.DictateHistoryEntry(
             id = 42L,
             text = "original text",
@@ -950,71 +1034,45 @@ class DictationSeamAndPreviewTest {
         var storedText = originalEntry.text
         var storedOriginal = originalEntry.originalText
         var storedFailed = originalEntry.failed
-        val sensitivityLatched = java.util.concurrent.atomic.AtomicBoolean(false)
         var exported = false
+        val txStarted = CompletableDeferred<Unit>()
+        val allowTxCommit = CompletableDeferred<Unit>()
+        val postCommitSensitive = java.util.concurrent.atomic.AtomicBoolean(false)
 
-        // Case 1: sensitivity latches during the transaction -> transaction rollback preserves original row.
-        val midTxCommitted = dev.patrickgold.florisboard.dictate.data.history.DictateHistoryStore.executeGuardedUpdateText(
-            text = "sensitive replay",
-            isStillAllowed = { !sensitivityLatched.get() },
-            runInTransaction = { block ->
-                val snapText = storedText
-                val snapOrig = storedOriginal
-                val snapFailed = storedFailed
-                try {
-                    block()
-                } catch (t: Throwable) {
-                    storedText = snapText
-                    storedOriginal = snapOrig
-                    storedFailed = snapFailed
-                    throw t
-                }
-            },
-            loadRow = { originalEntry },
-            updateRow = {
-                storedText = "sensitive replay"
-                storedOriginal = ""
-                storedFailed = false
-                sensitivityLatched.set(true)
-            },
-            restoreRow = { prev ->
-                storedText = prev.text
-                storedOriginal = prev.originalText
-                storedFailed = prev.failed
-            },
-            enqueueExport = { exported = true },
-        )
-        assertFalse(midTxCommitted)
-        assertEquals("original text", storedText)
-        assertEquals("raw original", storedOriginal)
-        assertTrue(storedFailed)
-        assertFalse(exported)
+        // Cancel coroutine while Room transaction is committing AND latch sensitivity right after commit:
+        // NonCancellable MUST still run the post-commit check + restore original row before propagating cancellation!
+        val job = launch {
+            dev.patrickgold.florisboard.dictate.data.history.DictateHistoryStore.executeGuardedUpdateText(
+                text = "sensitive replay",
+                isStillAllowed = { !postCommitSensitive.get() },
+                runInTransaction = { block ->
+                    val result = block()
+                    txStarted.complete(Unit)
+                    allowTxCommit.await()
+                    // Sensitivity latches right as the committed transaction returns.
+                    postCommitSensitive.set(true)
+                    result
+                },
+                loadRow = { originalEntry },
+                updateRow = {
+                    storedText = "sensitive replay"
+                    storedOriginal = ""
+                    storedFailed = false
+                },
+                restoreRow = { prev ->
+                    storedText = prev.text
+                    storedOriginal = prev.originalText
+                    storedFailed = prev.failed
+                },
+                enqueueExport = { exported = true },
+            )
+        }
 
-        // Case 2: sensitivity latches right AFTER transaction commit, before export -> restores original row.
-        sensitivityLatched.set(false)
-        var postCommitCheckCount = 0
-        val postTxCommitted = dev.patrickgold.florisboard.dictate.data.history.DictateHistoryStore.executeGuardedUpdateText(
-            text = "sensitive replay 2",
-            isStillAllowed = {
-                postCommitCheckCount++
-                // Checks 1..3 (pre-tx, tx start, tx end) pass; check 4 (post-commit) sees sensitivity latched!
-                postCommitCheckCount <= 3
-            },
-            runInTransaction = { block -> block() },
-            loadRow = { originalEntry },
-            updateRow = {
-                storedText = "sensitive replay 2"
-                storedOriginal = ""
-                storedFailed = false
-            },
-            restoreRow = { prev ->
-                storedText = prev.text
-                storedOriginal = prev.originalText
-                storedFailed = prev.failed
-            },
-            enqueueExport = { exported = true },
-        )
-        assertFalse(postTxCommitted)
+        txStarted.await()
+        job.cancel()
+        allowTxCommit.complete(Unit)
+        job.join()
+
         assertEquals("original text", storedText)
         assertEquals("raw original", storedOriginal)
         assertTrue(storedFailed)
