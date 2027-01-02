@@ -44,6 +44,7 @@ import dev.patrickgold.florisboard.dictate.audio.AudioEncode
 import dev.patrickgold.florisboard.dictate.audio.AudioSpeedUp
 import dev.patrickgold.florisboard.dictate.audio.BluetoothMicRouter
 import dev.patrickgold.florisboard.dictate.audio.LiveSpeechSplitter
+import dev.patrickgold.florisboard.dictate.audio.LongformRecovery
 import dev.patrickgold.florisboard.dictate.audio.MicRoute
 import dev.patrickgold.florisboard.dictate.audio.SmartTurnModel
 import dev.patrickgold.florisboard.dictate.audio.Pcm16Resampler
@@ -366,7 +367,8 @@ object DictateController {
     private var segmentNextIndex = 0          // next index to assign to a cut segment (cut order)
     private var segmentCommitIndex = 0        // next index expected by the ordered commit drain
     private val segmentResults = HashMap<Int, String>()  // index -> raw text, buffered until in-order
-    private val segmentJobs = mutableSetOf<Job>()
+    private var segmentJobs = mutableSetOf<Job>()
+    private var segmentFinalizeJob: Job? = null
     private val segmentMutex = Mutex()        // orders index assignment + rotate + the commit drain
     private var segmentInFlightCount = 0      // segments cut but not yet committed
     private var segmentStopped = false        // stop requested; finish once the queue drains
@@ -1440,6 +1442,7 @@ object DictateController {
      */
     fun cancelTranscription() {
         if (_state.value !is UiState.Transcribing) return
+        if (segmentFinalizeJob?.isActive == true) return
         // A stopped long-form dictation has no transcribeJob to cancel; its work is the segment jobs.
         val segmentContext = realtimeContext
         if (segmentedActive && segmentContext != null) {
@@ -1478,6 +1481,7 @@ object DictateController {
      */
     fun stopTranscription(context: Context) {
         if (_state.value !is UiState.Transcribing) return
+        if (segmentFinalizeJob?.isActive == true) return
         if (segmentedActive && realtimeContext != null) {
             cancelTranscription()
             return
@@ -1560,6 +1564,8 @@ object DictateController {
             discardRetainedAudio()
             discardCarryOver()
         }
+        // Invalidate any older long-form finalizer so it can never overwrite this recording's UI state.
+        segmentGeneration++
         // A server that has to be woken (#189) gets the length of this dictation to do it in: the
         // transcription server whenever its own switch is on, the rewording server when a rewording
         // will follow.
@@ -2359,6 +2365,7 @@ object DictateController {
         // Where a dictation that landed ends instead of Idle: a long-form one with a gap says so. Set in the
         // same breath as the end, never after an Idle, which the floating button reads as a finished success.
         endNotice: UiState.Error? = null,
+        endNoticeAfterHistory: ((audioKeptInHistory: Boolean) -> UiState.Error?)? = null,
     ) {
         swallowedRewording = null // this dictation's own slate (issue #284)
         // The spoken command word (#139): a transcript that opens with the user's trigger is an
@@ -2519,11 +2526,14 @@ object DictateController {
         if (capture?.isReplay != true) {
             DictateStats.recordDictation(prefs, dictated, recordedSeconds)
         }
-        recordHistory(appContext, dictated, originalForHistory, recordedSeconds, capture, reworded = isLive)
+        val audioKeptInHistory = recordHistory(
+            appContext, dictated, originalForHistory, recordedSeconds, capture, reworded = isLive,
+        )
         discardRetainedAudio()
         if (reportSwallowedRewording(appContext)) return
-        if (endNotice != null) {
-            _state.value = endNotice
+        val resolvedNotice = endNoticeAfterHistory?.invoke(audioKeptInHistory) ?: endNotice
+        if (resolvedNotice != null) {
+            _state.value = resolvedNotice
             return
         }
         _state.value = UiState.Idle
@@ -2979,8 +2989,8 @@ object DictateController {
         _segmentedRecording.value = true
     }
 
-    private fun resetSegmentedState() {
-        segmentGeneration++
+    private fun resetSegmentedState(incrementGeneration: Boolean = true) {
+        if (incrementGeneration) segmentGeneration++
         segmentedActive = false
         segmentNextIndex = 0
         segmentCommitIndex = 0
@@ -3110,8 +3120,9 @@ object DictateController {
      * behind a gap that is never going to close.
      */
     private fun abandonPendingSegments(appContext: Context) {
-        scope.launch {
-            segmentMutex.withLock {
+        if (segmentFinalizeJob?.isActive == true) return
+        segmentFinalizeJob = scope.launch {
+            val finalizeGen = segmentMutex.withLock {
                 segmentGeneration++ // whatever is still in flight now belongs to no dictation
                 // What had not landed yet leaves a gap. Its audio used to be deleted here, so a stop during a
                 // hanging upload lost the very part it was waiting for; now it stays for the recording the end
@@ -3126,8 +3137,9 @@ object DictateController {
                 segmentInFlightCount = 0
                 _segmentsInFlight.value = 0
                 segmentStopped = true
+                segmentGeneration
             }
-            finalizeSegmentedEnd(appContext)
+            finalizeSegmentedEnd(appContext, finalizeGen)
         }
     }
 
@@ -3153,8 +3165,8 @@ object DictateController {
      */
     private suspend fun onSegmentResult(appContext: Context, idx: Int, text: String, generation: Int) {
         val tightening = appContext.transcriptTighteningSymbols()
-        val shouldFinish = segmentMutex.withLock {
-            if (generation != segmentGeneration) return@withLock false
+        val finalizeGen: Int? = segmentMutex.withLock {
+            if (generation != segmentGeneration) return@withLock null
             segmentResults[idx] = text
             while (segmentResults.containsKey(segmentCommitIndex)) {
                 val raw = segmentResults.remove(segmentCommitIndex)!!.trim()
@@ -3182,16 +3194,24 @@ object DictateController {
             }
             segmentInFlightCount--
             _segmentsInFlight.value = segmentInFlightCount.coerceAtLeast(0)
-            segmentStopped && segmentInFlightCount <= 0
+            if (segmentStopped && segmentInFlightCount <= 0) {
+                ++segmentGeneration
+            } else {
+                null
+            }
         }
-        if (shouldFinish) finalizeSegmentedEnd(appContext)
+        if (finalizeGen != null) {
+            segmentFinalizeJob = scope.launch {
+                finalizeSegmentedEnd(appContext, finalizeGen)
+            }
+        }
     }
 
     /**
      * All segments are in and committed as a raw preview; run the whole dictation through the normal
      * post-processing once and replace the preview with the finished (formatted/reworded) text.
      */
-    private suspend fun finalizeSegmentedEnd(appContext: Context) {
+    private suspend fun finalizeSegmentedEnd(appContext: Context, finalizeGen: Int) {
         val account = transcriptionAccount()
         val preset = presetFor(account)
         val model = transcriptionModelFor(appContext, account, preset)
@@ -3205,61 +3225,83 @@ object DictateController {
         val abandoned = segmentAbandoned
         val failureKind = segmentFailureKind ?: DictateApiException.Kind.UNKNOWN
         val audioFiles = segmentAudioFiles.toSortedMap().values.filter { it.exists() && it.length() > 0L }
-        resetSegmentedState()
+        resetSegmentedState(incrementGeneration = false)
         // A gap keeps the whole recording, retention or not: the text that came through is in the field, and
-        // the recording is the only way to the part that did not. A name of its own, because the resend chip
-        // may hold on to it while the next long-form dictation merges its own.
-        val mergedWav = if ((keepAudio || incomplete) && audioFiles.isNotEmpty()) {
-            val merged = File(appContext.cacheDir, "dictate_seg_merged_${SystemClock.elapsedRealtimeNanos()}.wav")
-            if (withContext(Dispatchers.IO) { AudioConcat.concat(audioFiles, merged) } && merged.exists() && merged.length() > 0L) {
-                merged
-            } else {
-                merged.delete()
-                null
-            }
-        } else null
-        withContext(Dispatchers.IO) { audioFiles.forEach { runCatching { it.delete() } } }
+        // the recording is the only way to the part that did not. Preserve originals until concat succeeds so
+        // low storage never destroys the only recovery audio.
+        val mergedTarget = File(appContext.cacheDir, "dictate_seg_merged_${SystemClock.elapsedRealtimeNanos()}.wav")
+        val mergeOutcome = withContext(Dispatchers.IO) {
+            LongformRecovery.mergeSegmentsForRecovery(
+                audioFiles = audioFiles,
+                needAudio = keepAudio || incomplete,
+                mergedDest = mergedTarget,
+            )
+        }
+        val recoveryWav = mergeOutcome.file
         val providerName = account.displayName.ifBlank { preset.displayName }
         val language = prefs.dictate.activeInputLanguage.get().takeIf { it != DictateLanguages.DETECT } ?: ""
         val source = if (outputTarget == OutputTarget.OVERLAY) DictateHistorySource.OVERLAY else DictateHistorySource.KEYBOARD
+        if (finalizeGen != segmentGeneration) {
+            recoveryWav?.let { runCatching { it.delete() } }
+            return
+        }
         if (assembled.isEmpty()) {
             runCatching { sink(appContext).clearDictationPreview(realtimeShown.toString()) }
             realtimeShown.setLength(0)
-            if (incomplete && mergedWav != null) {
-                keepUnansweredLongform(
-                    appContext, mergedWav, recordedSeconds,
-                    account.providerId, providerName, model, language, source, abandoned, failureKind,
+            when (
+                LongformRecovery.resolveEmptyEndOutcome(
+                    incomplete = incomplete,
+                    abandoned = abandoned,
+                    hasRecoveryAudio = recoveryWav != null,
+                    hasHandedOverText = handedOver.isNotEmpty(),
                 )
-                return
+            ) {
+                LongformRecovery.EmptyEndOutcome.KEEP_UNANSWERED_WITH_AUDIO -> {
+                    keepUnansweredLongform(
+                        appContext, recoveryWav!!, recordedSeconds,
+                        account.providerId, providerName, model, language, source, abandoned, failureKind,
+                        finalizeGen,
+                    )
+                    return
+                }
+                LongformRecovery.EmptyEndOutcome.REPORT_STOPPED_NO_AUDIO -> {
+                    recoveryWav?.let { runCatching { it.delete() } }
+                    if (finalizeGen == segmentGeneration) _state.value = UiState.Idle
+                    return
+                }
+                LongformRecovery.EmptyEndOutcome.REPORT_FAILURE_NO_AUDIO -> {
+                    recoveryWav?.let { runCatching { it.delete() } }
+                    if (finalizeGen == segmentGeneration) {
+                        _state.value = UiState.Error(
+                            message = appContext.getString(errorMessageRes(failureKind, Stage.TRANSCRIPTION)),
+                            kind = failureKind,
+                            action = ErrorAction.NONE,
+                        )
+                    }
+                    return
+                }
+                LongformRecovery.EmptyEndOutcome.NO_SPEECH_DETECTED -> {
+                    recoveryWav?.let { runCatching { it.delete() } }
+                    if (finalizeGen == segmentGeneration) {
+                        _state.value = UiState.Error(
+                            message = appContext.getString(R.string.dictate__no_speech_detected),
+                            action = ErrorAction.NONE,
+                            neutral = true,
+                        )
+                    }
+                    return
+                }
+                LongformRecovery.EmptyEndOutcome.IDLE -> {
+                    recoveryWav?.let { runCatching { it.delete() } }
+                    if (finalizeGen == segmentGeneration) _state.value = UiState.Idle
+                    return
+                }
             }
-            mergedWav?.delete()
-            // Every segment came back empty, which is not a success either (#448).
-            _state.value = if (handedOver.isEmpty()) {
-                UiState.Error(
-                    message = appContext.getString(R.string.dictate__no_speech_detected),
-                    action = ErrorAction.NONE,
-                    neutral = true,
-                )
-            } else {
-                UiState.Idle
-            }
-            return
         }
-        // Text with a gap in it ends on a notice instead of the plain end, and its entry keeps the recording so
-        // the ↻ in the History panel can transcribe the whole of it again. A sensitive field keeps nothing (#383).
-        val endNotice = if (incomplete) {
-            val inHistory = mergedWav != null && prefs.dictate.historyEnabled.get() &&
-                !isSensitiveDictationField(appContext)
-            UiState.Error(
-                message = appContext.getString(
-                    if (inHistory) R.string.dictate__longform_incomplete_in_history else R.string.dictate__longform_incomplete,
-                ),
-                // A stop is the user's own decision and reads like the single-shot stop; a failure does not.
-                neutral = abandoned,
-            )
-        } else null
+        val sensitive = isSensitiveDictationField(appContext)
+        var retainedForResend = false
         val capture = HistoryCapture(
-            audioFile = mergedWav, // the merged segment audio, or null when retention is off and nothing is missing
+            audioFile = recoveryWav, // the merged (or fallback) segment audio, or null when unneeded
             providerId = account.providerId,
             providerName = providerName,
             model = model,
@@ -3270,9 +3312,31 @@ object DictateController {
         finalizeAndCommit(
             appContext, assembled, recordedSeconds, live = false,
             alreadyFormatted = false, finalizeViaComposing = true, capture = capture, handedOver = handedOver,
-            endNotice = endNotice,
+            endNoticeAfterHistory = if (incomplete) { audioKeptInHistory ->
+                if (finalizeGen != segmentGeneration) return@finalizeAndCommit null
+                val canRetain = !audioKeptInHistory && recoveryWav != null && !sensitive &&
+                    prefs.dictate.resendButton.get()
+                when (LongformRecovery.resolveIncompleteNotice(audioKeptInHistory, canRetain)) {
+                    LongformRecovery.IncompleteNotice.IN_HISTORY -> UiState.Error(
+                        message = appContext.getString(R.string.dictate__longform_incomplete_in_history),
+                        neutral = abandoned,
+                    )
+                    LongformRecovery.IncompleteNotice.RESEND_CHIP -> {
+                        retainedForResend = retainFailedAudio(recoveryWav!!, wasLive = false, recordedSeconds, historyId = null)
+                        UiState.Error(
+                            message = appContext.getString(R.string.dictate__longform_incomplete),
+                            action = if (retainedForResend) ErrorAction.RESEND else ErrorAction.NONE,
+                            neutral = abandoned,
+                        )
+                    }
+                    LongformRecovery.IncompleteNotice.PLAIN_INCOMPLETE -> UiState.Error(
+                        message = appContext.getString(R.string.dictate__longform_incomplete),
+                        neutral = abandoned,
+                    )
+                }
+            } else null,
         )
-        mergedWav?.delete() // history already copied it during finalize
+        if (!retainedForResend) recoveryWav?.let { runCatching { it.delete() } }
     }
 
     /**
@@ -3291,14 +3355,17 @@ object DictateController {
         source: String,
         abandoned: Boolean,
         failureKind: DictateApiException.Kind,
+        finalizeGen: Int,
     ) {
         val sensitive = isSensitiveDictationField(appContext)
-        val historyId = recordFailedHistory(
+        val historyResult = recordFailedHistoryWithStatus(
             appContext, merged, providerId, providerName, model, language, recordedSeconds,
             source, sensitive,
         )
-        val kept = !sensitive && retainFailedAudio(merged, wasLive = false, recordedSeconds, historyId = historyId)
+        val historyAudioKept = historyResult?.audioKept == true
+        val kept = !sensitive && retainFailedAudio(merged, wasLive = false, recordedSeconds, historyId = historyResult?.id)
         if (!kept) merged.delete()
+        if (finalizeGen != segmentGeneration) return
         // Straight from Transcribing, never through Idle (see [stopTranscription]).
         _state.value = when {
             abandoned && kept -> UiState.Error(
@@ -3306,7 +3373,7 @@ object DictateController {
                 action = ErrorAction.RESEND,
                 neutral = true,
             )
-            abandoned && historyId != null -> UiState.Error(
+            abandoned && historyAudioKept -> UiState.Error(
                 message = appContext.getString(R.string.dictate__transcription_stopped_in_history),
                 neutral = true,
             )
@@ -3826,6 +3893,18 @@ object DictateController {
         }
         recorder = null
         _livePromptActive.value = false
+        // Capture any already-cut long-form segments (including carry-over segment 0) and cancel in-flight
+        // segment jobs before stashing so a second interruption preserves the full recording in order.
+        val priorSegments: List<File> = if (segmentedActive) {
+            segmentGeneration++
+            segmentJobs.forEach { it.cancel() }
+            segmentJobs.clear()
+            val files = segmentAudioFiles.toSortedMap().values.filter { it.exists() && it.length() > 0L }
+            resetSegmentedState(incrementGeneration = false)
+            files
+        } else {
+            emptyList()
+        }
         // Realtime (#128): drop the stream; the WAV is stashed below and recoverable via batch as usual.
         realtimeCancelled = true
         realtimeSession?.cancel()
@@ -3850,6 +3929,7 @@ object DictateController {
         // Discard the finalized audio instead of keeping it (the user is told about this trade-off when
         // enabling instant recording, and the whole feature only applies with instant recording off).
         if (prefs.dictate.instantRecording.get()) {
+            priorSegments.forEach { runCatching { it.delete() } }
             audioFile?.takeIf { it.exists() }?.delete()
             discardCarryOver()
             scope.launch { clearInterruptedAudioPref() }
@@ -3860,44 +3940,20 @@ object DictateController {
         carryOverAudio = null
         val dest = interruptedAudioFile(context)
         val newValid = audioFile != null && audioFile.exists() && audioFile.length() > 0L
-        // Resolve the audio to keep (and its length). dest == carry for a continuation, so when both
-        // segments are present they are merged into a cache temp first and then moved onto dest.
+        val orderedParts = buildList {
+            addAll(priorSegments)
+            carry?.takeIf { it.exists() && it.length() > 0L }?.let(::add)
+            if (newValid) add(audioFile!!)
+        }
+        val mergedTemp = File(context.applicationContext.cacheDir, "dictate_stash_${SystemClock.elapsedRealtimeNanos()}.wav")
+        val kept = LongformRecovery.stashOrderedParts(
+            parts = orderedParts,
+            mergedTemp = mergedTemp,
+            dest = dest,
+        )
         val keptSeconds: Long? = when {
-            carry != null && newValid -> {
-                val merged = File(context.applicationContext.cacheDir, MERGED_AUDIO_NAME)
-                val ok = AudioConcat.concat(listOf(carry, audioFile!!), merged)
-                if (ok && merged.exists() && merged.length() > 0L) {
-                    carry.delete()
-                    audioFile.delete()
-                    runCatching {
-                        dest.delete()
-                        if (!merged.renameTo(dest)) {
-                            merged.copyTo(dest, overwrite = true)
-                            merged.delete()
-                        }
-                    }
-                    if (dest.exists() && dest.length() > 0L) seconds else null
-                } else {
-                    // Merge failed (rare): keep the carry-over (already at dest), drop the new segment.
-                    merged.delete()
-                    audioFile.delete()
-                    if (carry.exists() && carry.length() > 0L) carryOverSeconds else null
-                }
-            }
-            // Continuation, but the new segment is unusable: keep the carried-over segment alone.
-            carry != null -> if (carry.exists() && carry.length() > 0L) carryOverSeconds else null
-            // Plain recording interrupted: move the finalized segment out of the cache into filesDir.
-            newValid -> {
-                runCatching {
-                    dest.parentFile?.mkdirs()
-                    dest.delete()
-                    if (!audioFile!!.renameTo(dest)) {
-                        audioFile.copyTo(dest, overwrite = true)
-                        audioFile.delete()
-                    }
-                }
-                if (dest.exists() && dest.length() > 0L) seconds else null
-            }
+            kept && (newValid || priorSegments.isNotEmpty()) -> seconds
+            kept && carry != null -> carryOverSeconds
             else -> null
         }
         carryOverSeconds = 0L
@@ -4028,8 +4084,8 @@ object DictateController {
         recordedSeconds: Long,
         capture: HistoryCapture?,
         reworded: Boolean,
-    ) {
-        if (capture == null) return
+    ): Boolean {
+        if (capture == null) return false
         // The placeholder row written when the audio was sent (#358) already carries the decision to log
         // this dictation: it passed the gates below at that moment. Finish it instead of asking again —
         // and drop it when the provider answered with nothing at all, since a recording that had no words
@@ -4046,16 +4102,16 @@ object DictateController {
                     keepAudio = prefs.dictate.historyAudioRetention.get(),
                 )
             }
-            return
+            return false
         }
-        if (text.isBlank()) return
-        if (!prefs.dictate.historyEnabled.get()) return
-        if (isSensitiveDictationField(appContext)) return
+        if (text.isBlank()) return false
+        if (!prefs.dictate.historyEnabled.get()) return false
+        if (isSensitiveDictationField(appContext)) return false
         capture.replayHistoryId?.let { id ->
             DictateHistoryStore.updateText(appContext, id, text, originalText)
-            return
+            return false
         }
-        DictateHistoryStore.record(
+        return DictateHistoryStore.recordWithStatus(
             context = appContext,
             prefs = prefs,
             text = text,
@@ -4069,6 +4125,37 @@ object DictateController {
             reworded = reworded,
             audioFile = capture.audioFile,
             forceAudio = capture.forceAudio,
+        )?.audioKept == true
+    }
+
+    private suspend fun recordFailedHistoryWithStatus(
+        appContext: Context,
+        audioFile: File,
+        providerId: String,
+        providerName: String,
+        model: String,
+        language: String,
+        recordedSeconds: Long,
+        source: String,
+        sensitive: Boolean,
+    ): DictateHistoryStore.RecordResult? {
+        if (!prefs.dictate.historyEnabled.get()) return null
+        if (sensitive) return null
+        if (!audioFile.exists() || audioFile.length() == 0L) return null
+        return DictateHistoryStore.recordWithStatus(
+            context = appContext,
+            prefs = prefs,
+            text = appContext.getString(R.string.dictate__history_failed),
+            providerId = providerId,
+            providerName = providerName,
+            model = model,
+            language = language,
+            durationSecs = recordedSeconds,
+            source = source,
+            reworded = false,
+            audioFile = audioFile,
+            failed = true,
+            forceAudio = true,
         )
     }
 

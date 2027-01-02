@@ -55,69 +55,10 @@ else
   exit 1
 fi
 
-FORCE="${1:-}"
-if [[ "$FORCE" != "--force" ]]; then
-  have_all=true
-  [[ -f "$JAR_DST" ]] || have_all=false
-  [[ -f "$ORT_JAR_DST" ]] || have_all=false
-  for abi in "${ABIS[@]}"; do
-    for so in "${SO_FILES[@]}"; do [[ -f "$JNI_ROOT/$abi/$so" ]] || have_all=false; done
-    [[ -f "$JNI_ROOT/$abi/libonnxruntime4j_jni.so" ]] || have_all=false
-  done
-  if $have_all; then
-    echo "✓ sherpa-onnx $VERSION already present (use --force to re-fetch)."
-    exit 0
-  fi
-fi
-
-TMP="$(mktemp -d)"
-trap 'rm -rf "$TMP"' EXIT
-
-echo "↓ Downloading sherpa-onnx $VERSION AAR …"
-curl -fSL --retry 3 -o "$TMP/sherpa.aar" "$URL"
-
-echo "· Verifying checksum …"
-echo "$AAR_SHA256  $TMP/sherpa.aar" | sha256sum -c -
-
-echo "↓ Downloading ONNX Runtime Android $ORT_VERSION AAR …"
-curl -fSL --retry 3 -o "$TMP/onnxruntime.aar" "$ORT_URL"
-echo "$ORT_AAR_SHA256  $TMP/onnxruntime.aar" | sha256sum -c -
-
-echo "· Extracting jar + native libs (${ABIS[*]}) …"
-mkdir -p "$REPO_ROOT/app/libs"
-for abi in "${ABIS[@]}"; do mkdir -p "$JNI_ROOT/$abi"; done
-"$PYTHON_BIN" - "$TMP/sherpa.aar" "$JAR_DST" "$JNI_ROOT" "${#ABIS[@]}" "${ABIS[@]}" "${SO_FILES[@]}" <<'PY'
-import sys, zipfile, shutil
-aar, jar_dst, jni_root, n_abis = sys.argv[1:5]
-n_abis = int(n_abis)
-abis = sys.argv[5:5 + n_abis]
-sos = sys.argv[5 + n_abis:]
-z = zipfile.ZipFile(aar)
-with z.open("classes.jar") as f, open(jar_dst, "wb") as o:
-    shutil.copyfileobj(f, o)
-for abi in abis:
-    for so in sos:
-        with z.open(f"jni/{abi}/{so}") as f, open(f"{jni_root}/{abi}/{so}", "wb") as o:
-            shutil.copyfileobj(f, o)
-print("  extracted: classes.jar +", ", ".join(f"{a}/{s}" for a in abis for s in sos))
-PY
-
-echo "· Extracting ONNX Runtime Java API + JNI bridge (${ABIS[*]}) …"
-"$PYTHON_BIN" - "$TMP/onnxruntime.aar" "$ORT_JAR_DST" "$JNI_ROOT" "${ABIS[@]}" <<'PY'
-import sys, zipfile, shutil
-aar, jar_dst, jni_root, *abis = sys.argv[1:]
-z = zipfile.ZipFile(aar)
-with z.open("classes.jar") as f, open(jar_dst, "wb") as o:
-    shutil.copyfileobj(f, o)
-for abi in abis:
-    so = "libonnxruntime4j_jni.so"
-    with z.open(f"jni/{abi}/{so}") as f, open(f"{jni_root}/{abi}/{so}", "wb") as o:
-        shutil.copyfileobj(f, o)
-print("  extracted: classes.jar +", ", ".join(f"{a}/libonnxruntime4j_jni.so" for a in abis))
-PY
-
-echo "· Checking that the runtime and the bridge are the same ONNX Runtime release …"
-"$PYTHON_BIN" - "$JNI_ROOT" "$VERSION" "$ORT_VERSION" "${ABIS[@]}" <<'PY'
+verify_ort_bridge() {
+  local target_jni_root="$1"
+  echo "· Checking that the runtime and the bridge are the same ONNX Runtime release …"
+  "$PYTHON_BIN" - "$target_jni_root" "$VERSION" "$ORT_VERSION" "${ABIS[@]}" <<'PY'
 import re, sys
 jni_root, sherpa_ver, ort_ver, *abis = sys.argv[1:]
 def versions(path):
@@ -148,6 +89,83 @@ if warned:
 else:
     print("  same release on every ABI")
 PY
+}
+
+FORCE="${1:-}"
+if [[ "$FORCE" != "--force" ]]; then
+  have_all=true
+  [[ -f "$JAR_DST" ]] || have_all=false
+  [[ -f "$ORT_JAR_DST" ]] || have_all=false
+  for abi in "${ABIS[@]}"; do
+    for so in "${SO_FILES[@]}"; do [[ -f "$JNI_ROOT/$abi/$so" ]] || have_all=false; done
+    [[ -f "$JNI_ROOT/$abi/libonnxruntime4j_jni.so" ]] || have_all=false
+  done
+  if $have_all; then
+    verify_ort_bridge "$JNI_ROOT"
+    echo "✓ sherpa-onnx $VERSION already present (use --force to re-fetch)."
+    exit 0
+  fi
+fi
+
+TMP="$(mktemp -d)"
+trap 'rm -rf "$TMP"' EXIT
+
+echo "↓ Downloading sherpa-onnx $VERSION AAR …"
+curl -fSL --retry 3 -o "$TMP/sherpa.aar" "$URL"
+
+echo "· Verifying checksum …"
+echo "$AAR_SHA256  $TMP/sherpa.aar" | sha256sum -c -
+
+echo "↓ Downloading ONNX Runtime Android $ORT_VERSION AAR …"
+curl -fSL --retry 3 -o "$TMP/onnxruntime.aar" "$ORT_URL"
+echo "$ORT_AAR_SHA256  $TMP/onnxruntime.aar" | sha256sum -c -
+
+STAGING_LIBS="$TMP/staging/libs"
+STAGING_JNI="$TMP/staging/jniLibs"
+mkdir -p "$STAGING_LIBS"
+for abi in "${ABIS[@]}"; do mkdir -p "$STAGING_JNI/$abi"; done
+
+echo "· Extracting jar + native libs (${ABIS[*]}) …"
+"$PYTHON_BIN" - "$TMP/sherpa.aar" "$STAGING_LIBS/$(basename "$JAR_DST")" "$STAGING_JNI" "${#ABIS[@]}" "${ABIS[@]}" "${SO_FILES[@]}" <<'PY'
+import sys, zipfile, shutil
+aar, jar_dst, jni_root, n_abis = sys.argv[1:5]
+n_abis = int(n_abis)
+abis = sys.argv[5:5 + n_abis]
+sos = sys.argv[5 + n_abis:]
+z = zipfile.ZipFile(aar)
+with z.open("classes.jar") as f, open(jar_dst, "wb") as o:
+    shutil.copyfileobj(f, o)
+for abi in abis:
+    for so in sos:
+        with z.open(f"jni/{abi}/{so}") as f, open(f"{jni_root}/{abi}/{so}", "wb") as o:
+            shutil.copyfileobj(f, o)
+print("  extracted: classes.jar +", ", ".join(f"{a}/{s}" for a in abis for s in sos))
+PY
+
+echo "· Extracting ONNX Runtime Java API + JNI bridge (${ABIS[*]}) …"
+"$PYTHON_BIN" - "$TMP/onnxruntime.aar" "$STAGING_LIBS/$(basename "$ORT_JAR_DST")" "$STAGING_JNI" "${ABIS[@]}" <<'PY'
+import sys, zipfile, shutil
+aar, jar_dst, jni_root, *abis = sys.argv[1:]
+z = zipfile.ZipFile(aar)
+with z.open("classes.jar") as f, open(jar_dst, "wb") as o:
+    shutil.copyfileobj(f, o)
+for abi in abis:
+    so = "libonnxruntime4j_jni.so"
+    with z.open(f"jni/{abi}/{so}") as f, open(f"{jni_root}/{abi}/{so}", "wb") as o:
+        shutil.copyfileobj(f, o)
+print("  extracted: classes.jar +", ", ".join(f"{a}/libonnxruntime4j_jni.so" for a in abis))
+PY
+
+verify_ort_bridge "$STAGING_JNI"
+
+mkdir -p "$REPO_ROOT/app/libs"
+cp -f "$STAGING_LIBS/$(basename "$JAR_DST")" "$JAR_DST"
+cp -f "$STAGING_LIBS/$(basename "$ORT_JAR_DST")" "$ORT_JAR_DST"
+for abi in "${ABIS[@]}"; do
+  mkdir -p "$JNI_ROOT/$abi"
+  for so in "${SO_FILES[@]}"; do cp -f "$STAGING_JNI/$abi/$so" "$JNI_ROOT/$abi/$so"; done
+  cp -f "$STAGING_JNI/$abi/libonnxruntime4j_jni.so" "$JNI_ROOT/$abi/libonnxruntime4j_jni.so"
+done
 
 echo "✓ sherpa-onnx $VERSION ready:"
 echo "    $JAR_DST"

@@ -217,6 +217,9 @@ object DictateHistoryStore {
      * then prunes to the configured caps. Blank text is ignored (nothing was produced). Returns the new
      * row id, or null when nothing was stored.
      */
+    /** Outcome of recording a history entry, including whether its audio survived copy and budget pruning. */
+    data class RecordResult(val id: Long, val audioKept: Boolean)
+
     suspend fun record(
         context: Context,
         prefs: FlorisPreferenceModel,
@@ -236,7 +239,41 @@ object DictateHistoryStore {
         // the only recovery path).
         forceAudio: Boolean = false,
         nowMs: Long = System.currentTimeMillis(),
-    ): Long? {
+    ): Long? = recordWithStatus(
+        context = context,
+        prefs = prefs,
+        text = text,
+        originalText = originalText,
+        providerId = providerId,
+        providerName = providerName,
+        model = model,
+        language = language,
+        durationSecs = durationSecs,
+        source = source,
+        reworded = reworded,
+        audioFile = audioFile,
+        failed = failed,
+        forceAudio = forceAudio,
+        nowMs = nowMs,
+    )?.id
+
+    suspend fun recordWithStatus(
+        context: Context,
+        prefs: FlorisPreferenceModel,
+        text: String,
+        originalText: String = "",
+        providerId: String,
+        providerName: String,
+        model: String,
+        language: String,
+        durationSecs: Long,
+        source: String,
+        reworded: Boolean,
+        audioFile: File?,
+        failed: Boolean = false,
+        forceAudio: Boolean = false,
+        nowMs: Long = System.currentTimeMillis(),
+    ): RecordResult? {
         if (text.isBlank()) return null
         val dao = db(context).dao()
         val id = dao.insert(
@@ -264,10 +301,14 @@ object DictateHistoryStore {
                 .onSuccess { dao.setAudio(id, dest.absolutePath, dest.length()) }
         }
         prune(context, prefs)
+        val audioKept = dao.getById(id)?.audioPath?.let { path ->
+            val file = File(path)
+            file.exists() && file.length() > 0L
+        } == true
         // A failed row is a placeholder — either the "sent, no transcript yet" one from #358 or a genuine
         // failure — and neither is something to hand a folder watcher (issue #379).
         if (!failed) DictateHistoryExporter.enqueue(context, id)
-        return id
+        return RecordResult(id = id, audioKept = audioKept)
     }
 
     /** Overwrites an existing entry's transcript in place (used when re-transcribing its audio). */
