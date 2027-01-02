@@ -64,26 +64,49 @@ object ClipboardFileStorage {
 
     internal const val RESTORE_TEMP_PREFIX = ".restore_"
     internal const val RESTORE_TEMP_SUFFIX = ".tmp"
+    internal const val RESTORE_JOURNAL_NAME = ".restore_pending.journal"
 
     /**
      * Atomically copies [file] into clipboard storage when no file with the same name exists yet,
-     * staging via an exclusively created temporary file and publishing via atomic no-replace hard
-     * linking ([java.nio.file.Files.createLink]) so partial writes never leave a corrupt destination
-     * and concurrent writers can never overwrite an existing file. Returns the newly published
-     * destination file for rollback on restore failure, or null when a pre-existing file was kept.
+     * staging via an exclusively created temporary file, recording ownership in the pending-restore
+     * journal prior to publication, and publishing via atomic no-replace hard linking
+     * ([java.nio.file.Files.createLink]). Partial writes never leave a corrupt destination, concurrent
+     * writers never overwrite an existing file, and a crash before DB commit is recovered on startup.
      */
     fun insertFileFromBackupIfNotExisting(context: Context, file: FsFile): FsFile? =
         copyBackupFileAtomically(file, context.clipboardFilesDir, file.name)
 
     /**
-     * Removes abandoned staging files (`.restore_*.tmp`) left behind if a previous process crashed
-     * mid-restore, leaving all valid clipboard media files intact. Callers must hold the clipboard
-     * restore lock so active staging files are never touched.
+     * Reconciles abandoned restore artifacts left behind by a prior crashed process:
+     * 1. Deletes any `.restore_*.tmp` staging files.
+     * 2. Deletes any restore-published numeric media files recorded in [RESTORE_JOURNAL_NAME] that
+     *    are NOT referenced by [committedFileNames], while preserving committed and pre-existing files.
+     * 3. Clears [RESTORE_JOURNAL_NAME].
+     *
+     * Callers must hold the clipboard restore lock so active restores are never touched.
      */
-    fun pruneAbandonedRestoreTempFiles(context: Context): Int =
-        pruneAbandonedRestoreTempFiles(context.clipboardFilesDir)
+    fun reconcileAbandonedRestoreFiles(context: Context, committedFileNames: Set<String>): Int =
+        reconcileAbandonedRestoreFiles(context.clipboardFilesDir, committedFileNames)
 
-    internal fun pruneAbandonedRestoreTempFiles(destDir: FsFile): Int {
+    fun clearPendingRestoreJournal(context: Context) {
+        clearPendingRestoreJournal(context.clipboardFilesDir)
+    }
+
+    internal fun clearPendingRestoreJournal(destDir: FsFile) {
+        runCatching { destDir.subFile(RESTORE_JOURNAL_NAME).delete() }
+    }
+
+    internal fun recordPendingRestoreFile(destDir: FsFile, fileName: String) {
+        destDir.mkdirs()
+        val journal = destDir.subFile(RESTORE_JOURNAL_NAME)
+        java.io.FileOutputStream(journal, true).use { fos ->
+            fos.write("$fileName\n".toByteArray(Charsets.UTF_8))
+            fos.flush()
+            runCatching { fos.fd.sync() }
+        }
+    }
+
+    internal fun reconcileAbandonedRestoreFiles(destDir: FsFile, committedFileNames: Set<String>): Int {
         val files = destDir.listFiles() ?: return 0
         var removed = 0
         for (file in files) {
@@ -95,6 +118,21 @@ object ClipboardFileStorage {
                     removed++
                 }
             }
+        }
+        val journal = destDir.subFile(RESTORE_JOURNAL_NAME)
+        if (journal.isFile) {
+            val recorded = runCatching {
+                journal.readLines(Charsets.UTF_8).map { it.trim() }.filter { it.isNotEmpty() }.toSet()
+            }.getOrDefault(emptySet())
+            for (name in recorded) {
+                if (name in committedFileNames) continue
+                if ('/' in name || '\\' in name || name == "." || name == "..") continue
+                val target = destDir.subFile(name)
+                if (target.isFile && runCatching { target.delete() }.getOrDefault(false)) {
+                    removed++
+                }
+            }
+            runCatching { journal.delete() }
         }
         return removed
     }
@@ -119,6 +157,9 @@ object ClipboardFileStorage {
                     output.flush()
                 }
             }
+            // Record restore ownership BEFORE linking so process death between link and Room commit
+            // is deterministically cleaned up on next startup unless a committed DB row references it.
+            recordPendingRestoreFile(destDir, fileName)
             return try {
                 publishTempFile(temp.toPath(), dest.toPath())
                 dest

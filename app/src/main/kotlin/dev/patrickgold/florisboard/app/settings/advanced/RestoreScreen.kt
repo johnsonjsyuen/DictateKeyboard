@@ -324,10 +324,9 @@ fun RestoreScreen() = FlorisScreen {
                 } else {
                     fileBasedStorage
                 }
-                FlorisPreferenceStore.import(strategy, reader).getOrThrow()
-                // If preferences imported a smaller clipboard history limit while some clipboard
-                // categories were left unticked, reconcile the limit immediately so subsequent DB
-                // activity cannot prune unticked existing entries.
+                // Serialize preference import together with clipboard limit reconciliation while
+                // suppressing automatic pruning so a smaller imported limit can never evict unticked
+                // existing clipboard entries between import and reconciliation (or across concurrent restores).
                 val clipboardFilesDir = workspace.outputDir.subDir("clipboard")
                 val expectedReplaceTypes = if (shouldReset) {
                     buildSet {
@@ -344,7 +343,9 @@ fun RestoreScreen() = FlorisScreen {
                 } else {
                     emptySet()
                 }
-                context.clipboardManager().value.preserveLimitForUnticked(expectedReplaceTypes)
+                context.clipboardManager().value.importPreferencesWithLimitReconciliation(expectedReplaceTypes) {
+                    FlorisPreferenceStore.import(strategy, reader).getOrThrow()
+                }
             }
             // The symbol pages are one setting (issue #342): restored whole, never merged key by key. An
             // archive without them had every key at its default, which only Erase takes literally.

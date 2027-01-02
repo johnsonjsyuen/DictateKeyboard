@@ -379,65 +379,183 @@ class ClipboardRestorePlanTest : FunSpec({
             (winnerPublished != null) shouldBe true
             loserResult shouldBe null
             java.io.File(destDir, "42").readText() shouldBe "WINNER-BYTES-AAA"
-            // Only the final numeric file remains; both staging temp files are unlinked.
-            destDir.listFiles().orEmpty().map { it.name } shouldContainExactly listOf("42")
+            // Only the final numeric file and restore journal remain; both staging temp files are unlinked.
+            destDir.listFiles().orEmpty()
+                .filterNot { it.name == dev.patrickgold.florisboard.ime.clipboard.provider.ClipboardFileStorage.RESTORE_JOURNAL_NAME }
+                .map { it.name } shouldContainExactly listOf("42")
         } finally {
             tempRoot.deleteRecursively()
         }
     }
 
-    test("abandoned restore staging files are pruned on startup while numeric media files survive") {
-        val tempRoot = java.nio.file.Files.createTempDirectory("clipboard-prune-temps").toFile()
+    test("startup reconciliation removes abandoned temps and uncommitted published files while preserving committed and pre-existing media") {
+        val tempRoot = java.nio.file.Files.createTempDirectory("clipboard-reconcile-crash").toFile()
         try {
             val destDir = java.io.File(tempRoot, "clipboard_files").apply { mkdirs() }
-            val abandoned1 = java.io.File(destDir, ".restore_11111.tmp").apply { writeText("partial-secret-1") }
-            val abandoned2 = java.io.File(destDir, ".restore_22222.tmp").apply { writeText("partial-secret-2") }
-            val valid42 = java.io.File(destDir, "42").apply { writeText("valid-image-42") }
-            val valid99 = java.io.File(destDir, "99").apply { writeText("valid-video-99") }
+            val srcUncommitted = java.io.File(tempRoot, "42").apply { writeText("uncommitted-secret-42") }
+            val srcCommitted = java.io.File(tempRoot, "77").apply { writeText("committed-image-77") }
 
-            val removed = dev.patrickgold.florisboard.ime.clipboard.provider.ClipboardFileStorage.pruneAbandonedRestoreTempFiles(destDir)
+            // Pre-existing file NOT published by a restore (not in journal).
+            val preExisting99 = java.io.File(destDir, "99").apply { writeText("preexisting-video-99") }
+            // Abandoned staging temp file from a crash mid-copy.
+            val abandonedTmp = java.io.File(destDir, ".restore_11111.tmp").apply { writeText("partial-secret") }
 
-            removed shouldBe 2
-            abandoned1.exists() shouldBe false
-            abandoned2.exists() shouldBe false
-            valid42.exists() shouldBe true
-            valid42.readText() shouldBe "valid-image-42"
-            valid99.exists() shouldBe true
-            valid99.readText() shouldBe "valid-video-99"
+            // Simulate process death after publishing both 42 and 77, where only 77 made it into Room.
+            dev.patrickgold.florisboard.ime.clipboard.provider.ClipboardFileStorage.copyBackupFileAtomically(
+                src = srcUncommitted,
+                destDir = destDir,
+                fileName = "42",
+            )
+            dev.patrickgold.florisboard.ime.clipboard.provider.ClipboardFileStorage.copyBackupFileAtomically(
+                src = srcCommitted,
+                destDir = destDir,
+                fileName = "77",
+            )
+
+            val removed = dev.patrickgold.florisboard.ime.clipboard.provider.ClipboardFileStorage
+                .reconcileAbandonedRestoreFiles(destDir, committedFileNames = setOf("77"))
+
+            removed shouldBe 2 // abandonedTmp + uncommitted 42
+            abandonedTmp.exists() shouldBe false
+            java.io.File(destDir, "42").exists() shouldBe false
+            java.io.File(destDir, "77").exists() shouldBe true
+            java.io.File(destDir, "77").readText() shouldBe "committed-image-77"
+            preExisting99.exists() shouldBe true
+            preExisting99.readText() shouldBe "preexisting-video-99"
+            java.io.File(destDir, dev.patrickgold.florisboard.ime.clipboard.provider.ClipboardFileStorage.RESTORE_JOURNAL_NAME).exists() shouldBe false
         } finally {
             tempRoot.deleteRecursively()
         }
     }
 
-    test("overlapping restores serialized by shared mutex never roll back another restore's committed media") {
+    test("unreferencedMediaToDelete preserves media still referenced by committed or restored rows") {
+        val oldRow = mediaItem(1L, ItemType.IMAGE, ts = 10L)
+        val restoredRowSameUri = mediaItem(2L, ItemType.IMAGE, ts = 20L)
+        val unrelatedRow = mediaItem(3L, ItemType.VIDEO, ts = 30L)
+        val uriKeyFor: (ClipboardItem) -> String? = { item ->
+            when (item.id) {
+                1L, 2L -> "content://clipboard/42"
+                else -> "content://clipboard/99"
+            }
+        }
+
+        // oldRow was deleted from DB, but restoredRowSameUri references the same URI -> must NOT unlink!
+        val toDelete = unreferencedMediaToDelete(
+            candidates = listOf(oldRow, unrelatedRow),
+            remainingRows = listOf(restoredRowSameUri),
+            uriKey = uriKeyFor,
+        )
+        toDelete.map { it.id } shouldContainExactly listOf(3L)
+    }
+
+    test("preference import and limit reconciliation stay serialized and suppress pruning across concurrent restores") {
+        val mutex = kotlinx.coroutines.sync.Mutex()
+        val events = mutableListOf<String>()
+        var restoringFlag = false
+        var configuredLimit = 20
+        val existingUnticked = (1..12).map { textItem(it.toLong(), "unticked-$it") }
+
+        val restoreAInside = kotlinx.coroutines.CompletableDeferred<Unit>()
+        val releaseRestoreA = kotlinx.coroutines.CompletableDeferred<Unit>()
+        val importBAttempting = kotlinx.coroutines.CompletableDeferred<Unit>()
+        val importBStarted = kotlinx.coroutines.CompletableDeferred<Unit>()
+
+        kotlinx.coroutines.runBlocking {
+            val jobA = launch(kotlinx.coroutines.Dispatchers.Default) {
+                runSerializedClipboardRestore(mutex) {
+                    events.add("A:enter")
+                    restoreAInside.complete(Unit)
+                    releaseRestoreA.await()
+                    events.add("A:commit")
+                }
+            }
+            restoreAInside.await()
+
+            val jobB = launch(kotlinx.coroutines.Dispatchers.Default) {
+                importBAttempting.complete(Unit)
+                runGuardedPreferenceImport(
+                    mutex = mutex,
+                    onSetRestoring = {
+                        restoringFlag = it
+                        events.add("B:restoring=$it")
+                    },
+                    importPreferences = {
+                        importBStarted.complete(Unit)
+                        // Importing a smaller limit happens ONLY after A releases the mutex AND while restoring=true.
+                        configuredLimit = 5
+                        events.add("B:importLimit=$configuredLimit:restoring=$restoringFlag")
+                    },
+                    reconcileLimit = {
+                        configuredLimit = reconcileHistoryLimitForUnticked(
+                            configuredLimit = configuredLimit,
+                            existing = existingUnticked,
+                            replaceTypes = setOf(ItemType.IMAGE),
+                        )
+                        events.add("B:reconciledLimit=$configuredLimit:restoring=$restoringFlag")
+                    },
+                )
+            }
+
+            importBAttempting.await()
+            kotlinx.coroutines.delay(25)
+            // B must NOT import the smaller limit while A holds the restore mutex.
+            importBStarted.isCompleted shouldBe false
+            configuredLimit shouldBe 20
+
+            releaseRestoreA.complete(Unit)
+            jobA.join()
+            jobB.join()
+        }
+
+        configuredLimit shouldBe 12
+        restoringFlag shouldBe false
+        events shouldContainExactly listOf(
+            "A:enter",
+            "A:commit",
+            "B:restoring=true",
+            "B:importLimit=5:restoring=true",
+            "B:reconciledLimit=12:restoring=true",
+            "B:restoring=false",
+        )
+    }
+
+    test("overlapping restores serialized by shared mutex deterministically block B until A completes rollback") {
         val tempRoot = java.nio.file.Files.createTempDirectory("clipboard-overlap-restore").toFile()
         try {
             val src = java.io.File(tempRoot, "42").apply { writeText("RESTORED-MEDIA-42") }
             val destDir = java.io.File(tempRoot, "clipboard_files").apply { mkdirs() }
             val mutex = kotlinx.coroutines.sync.Mutex()
-            val restoreAEntered = kotlinx.coroutines.CompletableDeferred<Unit>()
+            val events = java.util.Collections.synchronizedList(mutableListOf<String>())
+            val restoreAPublished = kotlinx.coroutines.CompletableDeferred<Unit>()
             val releaseRestoreA = kotlinx.coroutines.CompletableDeferred<Unit>()
+            val restoreBAttempting = kotlinx.coroutines.CompletableDeferred<Unit>()
+            val restoreBEnteredPrepare = kotlinx.coroutines.CompletableDeferred<Unit>()
             val committedRows = mutableListOf<ClipboardItem>()
             val item42 = mediaItem(42L, ItemType.IMAGE, ts = 100L)
 
             kotlinx.coroutines.runBlocking {
-                // Restore A starts first, publishes file 42, then detects a stale DB snapshot and rolls back.
+                // Restore A publishes file 42 first, then pauses BEFORE snapshot check & rollback.
                 val jobA = launch(kotlinx.coroutines.Dispatchers.Default) {
                     runCatching {
                         runSerializedClipboardRestore(mutex) {
                             val plan = planClipboardRestore(emptyList(), setOf(ItemType.IMAGE), listOf(item42))
-                            restoreAEntered.complete(Unit)
-                            releaseRestoreA.await()
                             executeClipboardRestore(
                                 plan = plan,
                                 prepareMedia = {
-                                    dev.patrickgold.florisboard.ime.clipboard.provider.ClipboardFileStorage.copyBackupFileAtomically(
+                                    val f = dev.patrickgold.florisboard.ime.clipboard.provider.ClipboardFileStorage.copyBackupFileAtomically(
                                         src = src,
                                         destDir = destDir,
                                         fileName = "42",
                                     )
+                                    events.add("A:published:${f?.name}")
+                                    restoreAPublished.complete(Unit)
+                                    kotlinx.coroutines.runBlocking { releaseRestoreA.await() }
+                                    f
                                 },
-                                rollbackMedia = { file -> file.delete() },
+                                rollbackMedia = { file ->
+                                    file.delete()
+                                    events.add("A:rollback:${file.name}")
+                                },
                                 onSetRestoring = {},
                                 runInTransaction = { block -> block() },
                                 isSnapshotStillCurrent = { false },
@@ -449,32 +567,45 @@ class ClipboardRestorePlanTest : FunSpec({
                     }
                 }
 
-                restoreAEntered.await()
+                // Wait until A has ACTUALLY published file 42 on disk and is still holding the lock.
+                restoreAPublished.await()
+                java.io.File(destDir, "42").exists() shouldBe true
 
-                // Restore B starts while A is still in flight; the shared mutex forces B to wait until
-                // A finishes rolling back before B prepares file 42 and commits its row.
+                // Launch B and confirm B has attempted entry but CANNOT enter prepareMedia yet.
                 val jobB = launch(kotlinx.coroutines.Dispatchers.Default) {
+                    restoreBAttempting.complete(Unit)
                     runSerializedClipboardRestore(mutex) {
                         val plan = planClipboardRestore(emptyList(), setOf(ItemType.IMAGE), listOf(item42))
                         executeClipboardRestore(
                             plan = plan,
                             prepareMedia = {
-                                dev.patrickgold.florisboard.ime.clipboard.provider.ClipboardFileStorage.copyBackupFileAtomically(
+                                restoreBEnteredPrepare.complete(Unit)
+                                val f = dev.patrickgold.florisboard.ime.clipboard.provider.ClipboardFileStorage.copyBackupFileAtomically(
                                     src = src,
                                     destDir = destDir,
                                     fileName = "42",
                                 )
+                                events.add("B:published:${f?.name}")
+                                f
                             },
                             rollbackMedia = { file -> file.delete() },
                             onSetRestoring = {},
                             runInTransaction = { block -> block() },
                             isSnapshotStillCurrent = { true },
                             deleteType = {},
-                            insertItem = { committedRows.add(it) },
+                            insertItem = {
+                                committedRows.add(it)
+                                events.add("B:committed")
+                            },
                             closeObsoleteItem = {},
                         )
                     }
                 }
+
+                restoreBAttempting.await()
+                kotlinx.coroutines.delay(25)
+                // Deterministic serialization check: B must NOT have entered prepareMedia while A is active.
+                restoreBEnteredPrepare.isCompleted shouldBe false
 
                 releaseRestoreA.complete(Unit)
                 jobA.join()
@@ -482,6 +613,7 @@ class ClipboardRestorePlanTest : FunSpec({
             }
 
             committedRows.size shouldBe 1
+            events shouldContainExactly listOf("A:published:42", "A:rollback:42", "B:published:42", "B:committed")
             val finalMedia = java.io.File(destDir, "42")
             finalMedia.exists() shouldBe true
             finalMedia.readText() shouldBe "RESTORED-MEDIA-42"
