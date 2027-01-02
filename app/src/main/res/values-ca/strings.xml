@@ -576,6 +576,13 @@
     <string name="backup_and_restore__back_up__files_jetpref_datastore">Preferències</string>
     <string name="backup_and_restore__back_up__files_provider_credentials">Claus API i contrasenyes</string>
     <string name="backup_and_restore__back_up__personal_content_note">Aquest arxiu no conté claus API ni contrasenyes, però sí tot el que estigui marcat a sota: l’historial de transcripcions amb els enregistraments conservats, el porta-retalls, els teus prompts i les paraules que el teclat ha après de tu.</string>
+    <string name="backup_and_restore__back_up__encrypted_note">Aquest arxiu està xifrat amb la teva contrasenya, i tot el que estigui marcat a sota només es pot restaurar amb ella. Si oblides la contrasenya, ningú no podrà restaurar aquesta còpia de seguretat, ni tan sols tu.</string>
+    <string name="backup_and_restore__back_up__password">Protecció amb contrasenya</string>
+    <string name="backup_and_restore__back_up__password_enabled">Xifra amb una contrasenya</string>
+    <string name="backup_and_restore__back_up__password_too_short">Com a mínim {count} caràcters</string>
+    <string name="backup_and_restore__back_up__password_mismatch">Les contrasenyes no coincideixen</string>
+    <string name="backup_and_restore__password">Contrasenya</string>
+    <string name="backup_and_restore__password_repeat">Repeteix la contrasenya</string>
     <string name="backup_and_restore__back_up__files_ime_keyboard">Extensions del teclat</string>
     <string name="backup_and_restore__back_up__files_ime_spelling">Extensions de correcció ortogràfica / diccionaris</string>
     <string name="backup_and_restore__back_up__files_ime_theme">Extensions del tema</string>
@@ -591,6 +598,10 @@
     <string name="backup_and_restore__restore__metadata">Fitxer de còpia de seguretat seleccionat</string>
     <string name="backup_and_restore__restore__metadata_warn_different_version">Aquest fitxer de còpia de seguretat ha estat generat per una versió diferent a l\'actual que, en general, hauria de ser compatible. Tingues present que hi pot haver algunes petites incidències o que algunes preferències poden no ser transferides correctament a conseqüència de diferències en les característiques.</string>
     <string name="backup_and_restore__restore__metadata_warn_different_vendor">Aquest fitxer de còpia de seguretat ha estat generat per una aplicació de tercers que, en general, no és compatible. Hi pot haver una pèrdua de dades, si ho restaures serà sota la teva responsabilitat!</string>
+    <string name="backup_and_restore__restore__encrypted">Aquest arxiu de còpia de seguretat està protegit amb una contrasenya. Introdueix-la per veure què conté.</string>
+    <string name="backup_and_restore__restore__unlock">Desbloqueja</string>
+    <string name="backup_and_restore__restore__wrong_password">Contrasenya incorrecta</string>
+    <string name="backup_and_restore__restore__encrypted_unreadable">Aquest arxiu no es pot obrir. Està malmès o s’ha creat amb una versió més nova de Dictate.</string>
     <string name="backup_and_restore__restore__metadata_error_invalid_metadata">Aquest fitxer de còpia de seguretat conté metadades no vàlides. O està corromput o ha estat mal modificat. No es pot fer una restauració des d\'aquest fitxer, tria\'n un altre.</string>
     <string name="backup_and_restore__restore__metadata_error_nothing_to_restore">Aquest fitxer de còpia de seguretat no conté res per restaurar, tria\'n un altre.</string>
     <string name="backup_and_restore__restore__mode">Mode de restauració</string>
@@ -2130,6 +2141,7 @@
     <string name="gif__error">No s\'han pogut carregar els GIFs. Comprova la connexió i la clau d\'API.</string>
     <string name="gif__setup_needed">Afegeix una clau gratuïta de l\'API de KLIPY a Configuració per cercar GIFs</string>
     <string name="gif__setup_needed_action">Configura la cerca de GIFs</string>
+    <string name="gif__search_off">La cerca de GIFs està desactivada</string>
     <string name="gif__copied_to_clipboard">GIF copiat al porta-retalls — mantén premut per enganxar</string>
     <string name="gif__insert_failed">No s\'ha pogut inserir el GIF</string>
     <string name="quick_action__ime_ui_mode_gif">GIF</string>

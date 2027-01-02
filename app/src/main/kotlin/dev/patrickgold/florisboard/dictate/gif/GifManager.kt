@@ -37,6 +37,7 @@ object GifManager {
     val provider: GifProvider = KlipyGifProvider(
         apiKeyProvider = { prefs.gif.klipyApiKey.get() },
         contentFilterProvider = { prefs.gif.contentFilter.get() },
+        enabledProvider = { prefs.gif.enabled.get() },
     )
 
     private val downloadClient: OkHttpClient by lazy {

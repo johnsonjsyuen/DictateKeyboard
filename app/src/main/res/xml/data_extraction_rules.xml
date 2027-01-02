@@ -3,12 +3,16 @@
   Android 12+ reads these rules and ignores backup_rules.xml (#383). Until now it was pointed at
   backup_rules.xml itself, whose <full-backup-content> root is the wrong format here.
 
-  Google cloud backup takes the keyboard's own files and the user dictionary, but no settings:
-  jetpref_datastore keeps every preference in one file, the provider keyring with its API keys, the
-  proxy password and the KLIPY key among them, and a backup rule can only take or leave a whole file.
+  Google cloud backup takes the saved prompts, the keyboard's own files and the user dictionary, but
+  no settings: jetpref_datastore keeps every preference in one file, the provider keyring with its API
+  keys, the proxy password and the KLIPY key among them, and a backup rule can only take or leave a
+  whole file.
 
   A device-to-device transfer never leaves the user's hands, so it still carries the settings (API keys
-  included), the keyboard's own files and the user dictionary.
+  included), the saved prompts, the keyboard's own files and the user dictionary.
+
+  The prompt store keeps a rollback journal, not a write-ahead log, so prompts.db alone is complete
+  after every save.
 
   Never the dictation history, its audio or the clipboard, which are left out of both by not being
   listed.
@@ -17,10 +21,12 @@
     <cloud-backup disableIfNoEncryptionCapabilities="true">
         <include domain="file" path="ime" />
         <include domain="database" path="floris_user_dictionary" />
+        <include domain="database" path="prompts.db" />
     </cloud-backup>
     <device-transfer>
         <include domain="root" path="jetpref_datastore" />
         <include domain="file" path="ime" />
         <include domain="database" path="floris_user_dictionary" />
+        <include domain="database" path="prompts.db" />
     </device-transfer>
 </data-extraction-rules>

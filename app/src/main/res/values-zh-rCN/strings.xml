@@ -683,6 +683,13 @@
     <string name="backup_and_restore__back_up__files_jetpref_datastore">选项</string>
     <string name="backup_and_restore__back_up__files_provider_credentials">API 密钥和密码</string>
     <string name="backup_and_restore__back_up__personal_content_note">该归档不含 API 密钥和密码，但包含下面勾选的一切：听写历史及保留的录音、剪贴板、你的提示词，以及键盘从你这里学到的词。</string>
+    <string name="backup_and_restore__back_up__encrypted_note">该归档已用你的密码加密，下面勾选的一切都只能凭此密码恢复。如果忘记密码，任何人都无法恢复这份备份，包括你自己。</string>
+    <string name="backup_and_restore__back_up__password">密码保护</string>
+    <string name="backup_and_restore__back_up__password_enabled">使用密码加密</string>
+    <string name="backup_and_restore__back_up__password_too_short">至少 {count} 个字符</string>
+    <string name="backup_and_restore__back_up__password_mismatch">两次输入的密码不一致</string>
+    <string name="backup_and_restore__password">密码</string>
+    <string name="backup_and_restore__password_repeat">再次输入密码</string>
     <string name="backup_and_restore__back_up__files_ime_keyboard">键盘扩展</string>
     <string name="backup_and_restore__back_up__files_ime_spelling">拼写扩展 / 词典</string>
     <string name="backup_and_restore__back_up__files_ime_theme">主题扩展</string>
@@ -698,6 +705,10 @@
     <string name="backup_and_restore__restore__metadata">选定的备份档案</string>
     <string name="backup_and_restore__restore__metadata_warn_different_version">这个备份档案是在其他版本中生成的，本应用一般支持这一操作。但请注意，这样可能会出现一些小问题，或者可能由于功能差异某些偏好设置无法正确导入。</string>
     <string name="backup_and_restore__restore__metadata_warn_different_vendor">这个备份档案是在第三方应用中生成的，本应用一般不支持这一操作。可能会发生数据丢失，进行还原需要您自担风险！</string>
+    <string name="backup_and_restore__restore__encrypted">该备份归档受密码保护。输入密码即可查看其中的内容。</string>
+    <string name="backup_and_restore__restore__unlock">解锁</string>
+    <string name="backup_and_restore__restore__wrong_password">密码错误</string>
+    <string name="backup_and_restore__restore__encrypted_unreadable">无法打开该归档。它已损坏，或是由更新版本的 Dictate 创建的。</string>
     <string name="backup_and_restore__restore__metadata_error_invalid_metadata">这个备份档案包含无效的元数据。可能它已损坏，或者修改不当。无法从这个档案还原，请选择其他档案。</string>
     <string name="backup_and_restore__restore__metadata_error_nothing_to_restore">这个备份档案不包含任何可以还原的文件，请选择其他档案。</string>
     <string name="backup_and_restore__restore__mode">还原模式</string>
@@ -2253,6 +2264,7 @@
     <string name="gif__error">无法加载 GIF。请检查你的网络连接和 API 密钥。</string>
     <string name="gif__setup_needed">在设置中添加免费的 KLIPY API 密钥以搜索 GIF</string>
     <string name="gif__setup_needed_action">设置 GIF 搜索</string>
+    <string name="gif__search_off">GIF 搜索已关闭</string>
     <string name="gif__copied_to_clipboard">GIF 已复制到剪贴板 — 长按即可粘贴</string>
     <string name="gif__insert_failed">无法插入 GIF</string>
     <string name="quick_action__ime_ui_mode_gif">GIF</string>
