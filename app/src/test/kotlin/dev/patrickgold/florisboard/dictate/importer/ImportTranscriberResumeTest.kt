@@ -279,7 +279,7 @@ class ImportTranscriberResumeTest {
             targetB.parentFile!!.deleteRecursively()
             assertFalse(targetB.exists())
 
-            // Verify reverse closing order (closing B first keeps A's file and resume progress intact)
+            // Verify reverse closing order (closing D first keeps C's file and resume progress intact)
             // and verify converted target paths are strictly unique for identical basenames.
             val targetC = allocateShareCopyTarget(cacheDir, "same.ogg").apply { writeText("audio-C") }
             val targetD = allocateShareCopyTarget(cacheDir, "same.ogg").apply { writeText("audio-D") }
@@ -287,11 +287,35 @@ class ImportTranscriberResumeTest {
             val convD = dev.patrickgold.florisboard.dictate.audio.AudioConvert.allocateTargetFile(cacheDir, targetD, "m4a")
             assertTrue(convC.absolutePath != convD.absolutePath)
 
+            val jobC = listOf(targetC.path, targetC.length(), targetC.lastModified(), 2, "openai", "", "whisper-1", "en", 100)
+            val jobD = listOf(targetD.path, targetD.length(), targetD.lastModified(), 2, "openai", "", "whisper-1", "en", 100)
+            assertFailsWith<IOException> {
+                ImportTranscriber.transcribePieces(targetC, listOf(targetC, targetC), jobC) { i, _ ->
+                    if (i == 0) "C0" else throw IOException("fail C")
+                }
+            }
+            assertFailsWith<IOException> {
+                ImportTranscriber.transcribePieces(targetD, listOf(targetD, targetD), jobD) { i, _ ->
+                    if (i == 0) "D0" else throw IOException("fail D")
+                }
+            }
+
+            // Closing task D first must leave C's file and saved piece-0 progress untouched.
             ImportTranscriber.clearUnfinishedFor(targetD)
             targetD.parentFile!!.deleteRecursively()
             assertFalse(targetD.exists())
             assertTrue(targetC.exists())
             assertEquals("audio-C", targetC.readText())
+
+            // Retrying C submits only piece 1 and retains piece 0's original transcript.
+            val sentC = mutableListOf<Int>()
+            val textsC = ImportTranscriber.transcribePieces(targetC, listOf(targetC, targetC), jobC) { i, _ ->
+                sentC.add(i)
+                "C1"
+            }
+            assertEquals(listOf(1), sentC)
+            assertEquals(listOf("C0", "C1"), textsC)
+
             ImportTranscriber.clearUnfinishedFor(targetC)
             targetC.parentFile!!.deleteRecursively()
             assertFalse(targetC.exists())
