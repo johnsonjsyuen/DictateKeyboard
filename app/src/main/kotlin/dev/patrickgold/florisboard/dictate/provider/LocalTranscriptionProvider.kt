@@ -102,6 +102,15 @@ class LocalTranscriptionProvider(
         LocalModelCatalog.byId(modelDir.name)?.maxSegmentSeconds ?: DEFAULT_MAX_SEGMENT_SECONDS
     }
 
+    /**
+     * Whether this model gets quiet audio raised before it hears it — see [LocalModelSpec.raisesQuietAudio]
+     * and [RecognizerInput.raiseQuiet]. Applied to the whole recording before the VAD sees it, and again to
+     * every piece handed to the recognizer.
+     */
+    private val raisesQuietAudio: Boolean by lazy {
+        LocalModelCatalog.byId(modelDir.name)?.raisesQuietAudio == true
+    }
+
     /** Audio below this goes through in one piece, with no VAD and no seams. */
     private val singlePassSamples: Int get() = maxSegmentSeconds * AudioDecode.TARGET_SAMPLE_RATE
 
@@ -154,7 +163,7 @@ class LocalTranscriptionProvider(
         // offline fallback. Otherwise picking one would silently break every non-live path.
         val streaming = LocalModelCatalog.isStreaming(modelDir.name)
 
-        val samples = try {
+        val decoded = try {
             AudioDecode.decodeToMono16k(request.audioFile)
         } catch (t: Throwable) {
             throw DictateApiException(
@@ -163,6 +172,9 @@ class LocalTranscriptionProvider(
                 t,
             )
         }
+        // Before the VAD sees it, for the models that need it: in a whisper-quiet recording the VAD
+        // finds too little speech to cut it properly. See [LocalModelSpec.raisesQuietAudio].
+        val samples = if (raisesQuietAudio) RecognizerInput.raiseQuiet(decoded) else decoded
 
         // Honor the user's chosen input language like the cloud providers do; null/blank → Whisper
         // auto-detect. Whisper expects the base ISO code (e.g. "de"), so drop any region suffix.
@@ -248,7 +260,10 @@ class LocalTranscriptionProvider(
                 }
                 // Same tail padding as the live session: without it the encoder never releases the last
                 // word, so every batch transcription would lose its ending.
-                stream.acceptWaveform(FloatArray(TAIL_PAD_SAMPLES), AudioDecode.TARGET_SAMPLE_RATE)
+                stream.acceptWaveform(
+                    FloatArray(OnlineRecognizerCache.TAIL_PAD_SAMPLES),
+                    AudioDecode.TARGET_SAMPLE_RATE,
+                )
                 stream.inputFinished()
                 while (recognizer.isReady(stream)) recognizer.decode(stream)
                 collect()
@@ -264,7 +279,9 @@ class LocalTranscriptionProvider(
     /** One bounded native pass; cancellation/timeout is observed at native call boundaries. */
     private fun decodeOnce(recognizer: LocalBatchRecognizer, samples: FloatArray): String {
         checkDeadline()
-        val text = recognizer.decode(samples)
+        // A quiet piece of a recording that is loud overall is raised on its own. No-op for most models.
+        val input = if (raisesQuietAudio) RecognizerInput.raiseQuiet(samples) else samples
+        val text = recognizer.decode(input)
         checkDeadline()
         return text
     }
@@ -393,10 +410,6 @@ class LocalTranscriptionProvider(
 
         /** Feed size for the streaming batch path (~100 ms), matching what the live session sees. */
         private const val STREAM_CHUNK = AudioDecode.TARGET_SAMPLE_RATE / 10
-
-        /** ~0.4 s of silence flushed at the end so the encoder emits the final word. */
-        private const val TAIL_PAD_SAMPLES = (0.4 * AudioDecode.TARGET_SAMPLE_RATE).toInt()
-
 
         const val MODELS_SUBDIR = "dictate-models"
         const val ENCODER = "encoder.onnx"
