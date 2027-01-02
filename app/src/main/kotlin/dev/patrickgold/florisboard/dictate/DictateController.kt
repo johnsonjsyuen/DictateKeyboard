@@ -1948,6 +1948,11 @@ object DictateController {
         livePromptArmed = false
         val unwinding = unwindingTranscribeJob
         unwindingTranscribeJob = null
+        val recognitionSessionId = if (outputTarget == OutputTarget.RECOGNITION_SERVICE) {
+            dev.patrickgold.florisboard.dictate.recognition.RecognitionBridge.currentSessionId()
+        } else {
+            0L
+        }
         val coroutineScheduledNanos = SystemClock.elapsedRealtimeNanos()
         transcribeJob = launchAsyncWithImmediateCleanup(scope) launch@{ awaitFirstDispatch ->
             var keepAudio = false
@@ -2303,10 +2308,13 @@ object DictateController {
                     it !== audioFile && it !== uploadFile && it !== localFallbackFile && it !== packedFrom
                 }?.let { runCatching { it.delete() } }
                 // System voice input (#67): hand the terminal outcome back to the RecognitionService so it
-                // delivers results / an error to the calling app. One hook covers every path (success,
-                // no-speech, prompt-echo, API/unexpected error) since `outcome` is set before each return.
-                if (outputTarget == OutputTarget.RECOGNITION_SERVICE) {
-                    dev.patrickgold.florisboard.dictate.recognition.RecognitionBridge.completeOutcome(outcome)
+                // delivers results / an error to the calling app. Guarded by [recognitionSessionId] so a
+                // cancelled job unwinding late can never terminate a replacement session.
+                if (recognitionSessionId != 0L) {
+                    dev.patrickgold.florisboard.dictate.recognition.RecognitionBridge.completeOutcome(
+                        outcome,
+                        expectedSessionId = recognitionSessionId,
+                    )
                 }
                 logLatency(latencyTrace, "terminal:$outcome")
             }

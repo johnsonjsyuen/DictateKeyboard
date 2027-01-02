@@ -556,6 +556,71 @@ class LocalModelPreloadAndResidentTest {
     }
 
     @Test
+    fun `cancelled job unwinding after recognition session replacement does not terminate newer session`() = runBlocking {
+        val pending = ArrayDeque<Runnable>()
+        val manualDispatcher = object : kotlinx.coroutines.CoroutineDispatcher() {
+            override fun dispatch(context: kotlin.coroutines.CoroutineContext, block: Runnable) {
+                pending.addLast(block)
+            }
+        }
+        val testScope = kotlinx.coroutines.CoroutineScope(kotlinx.coroutines.SupervisorJob() + manualDispatcher)
+        val firstOutcomes = mutableListOf<String>()
+        val secondOutcomes = mutableListOf<String>()
+        val firstSession = object : dev.patrickgold.florisboard.dictate.recognition.RecognitionBridge.OutcomeReceiver {
+            override fun onResultText(text: String) {}
+            override fun onPartialText(text: String) {}
+            override fun onOutcome(outcome: String) { firstOutcomes.add(outcome) }
+        }
+        val secondSession = object : dev.patrickgold.florisboard.dictate.recognition.RecognitionBridge.OutcomeReceiver {
+            override fun onResultText(text: String) {}
+            override fun onPartialText(text: String) {}
+            override fun onOutcome(outcome: String) { secondOutcomes.add(outcome) }
+        }
+        try {
+            val firstId = dev.patrickgold.florisboard.dictate.recognition.RecognitionBridge.registerReceiver(firstSession)
+            val job = DictateController.launchAsyncWithImmediateCleanup(testScope) { awaitFirstDispatch ->
+                var outcome = "failed"
+                try {
+                    awaitFirstDispatch()
+                    outcome = "success"
+                } catch (c: kotlinx.coroutines.CancellationException) {
+                    outcome = "cancelled"
+                    throw c
+                } finally {
+                    dev.patrickgold.florisboard.dictate.recognition.RecognitionBridge.completeOutcome(
+                        outcome,
+                        expectedSessionId = firstId,
+                    )
+                }
+            }
+            // Cancel before first dispatch, then immediately replace the recognition session.
+            job.cancel()
+            val secondId = dev.patrickgold.florisboard.dictate.recognition.RecognitionBridge.registerReceiver(secondSession)
+            assertTrue(secondId > firstId)
+            while (pending.isNotEmpty()) {
+                pending.removeFirst().run()
+            }
+            job.join()
+
+            // The old job's finally must not terminate the replacement session.
+            assertTrue(firstOutcomes.isEmpty())
+            assertTrue(secondOutcomes.isEmpty())
+            assertTrue(dev.patrickgold.florisboard.dictate.recognition.RecognitionBridge.isActive())
+            assertEquals(secondId, dev.patrickgold.florisboard.dictate.recognition.RecognitionBridge.currentSessionId())
+
+            // The replacement session still receives its own outcome normally.
+            dev.patrickgold.florisboard.dictate.recognition.RecognitionBridge.completeOutcome(
+                "success",
+                expectedSessionId = secondId,
+            )
+            assertEquals(listOf("success"), secondOutcomes)
+        } finally {
+            dev.patrickgold.florisboard.dictate.recognition.RecognitionBridge.unregisterReceiver(firstSession)
+            dev.patrickgold.florisboard.dictate.recognition.RecognitionBridge.unregisterReceiver(secondSession)
+        }
+    }
+
+    @Test
     fun `UiState Transcribing derives onDevice from localModel`() {
         val cloud = DictateController.UiState.Transcribing(startedAtMs = 100L)
         assertEquals(null, cloud.localModel)
