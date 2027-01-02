@@ -93,6 +93,7 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.delay
@@ -2990,7 +2991,7 @@ object DictateController {
                     return@withLock null
                 }
                 val w = withContext(Dispatchers.IO) { recorder?.rotate() }
-                if (generation != segmentGeneration || !segmentedActive || _state.value !is UiState.Recording) {
+                if (generation != segmentGeneration || !segmentedActive) {
                     w?.let { withContext(NonCancellable + Dispatchers.IO) { runCatching { it.delete() } } }
                     return@withLock null
                 }
@@ -3100,15 +3101,15 @@ object DictateController {
     }
 
     private fun launchSegmentTranscription(appContext: Context, idx: Int, wav: File, generation: Int) {
-        val job = scope.launch {
+        val job = scope.launch(start = CoroutineStart.UNDISPATCHED) {
             val keepForHistory = segmentKeepAudio
             val text = try {
                 // Best-effort cross-segment continuity: bias the recognizer with what's been said so far.
                 val continuity = realtimeTranscript.toString()
                 // One retry before giving up; a still-failed segment leaves a gap (no placeholder), but its
                 // audio is preserved in the merged history WAV so nothing is truly lost.
-                transcribeSegmentRaw(appContext, wav, continuity)
-                    ?: transcribeSegmentRaw(appContext, wav, continuity)
+                transcribeSegmentRaw(appContext, wav, continuity, generation)
+                    ?: transcribeSegmentRaw(appContext, wav, continuity, generation)
             } finally {
                 // Keep the WAV only when this generation is still alive and merging into history; on
                 // cancellation/teardown or when retention is off, always delete the cache file.
@@ -3208,7 +3209,12 @@ object DictateController {
      * the dedicated STT endpoint (never the multimodal chat path, which would format), with the offline
      * on-device fallback. Returns null on failure (the segment is dropped, keeping the sequence contiguous).
      */
-    private suspend fun transcribeSegmentRaw(appContext: Context, wav: File, continuity: String): String? {
+    private suspend fun transcribeSegmentRaw(
+        appContext: Context,
+        wav: File,
+        continuity: String,
+        generation: Int,
+    ): String? {
         // Silence gate (issue #93): skip a segment that is just silence — e.g. the trailing pause before a
         // cut/stop — so the model can't hallucinate ghost text ("Vielen Dank" / "Thanks for watching")
         // from it. Fails open (transcribes) if the check can't run, so real speech is never dropped.
@@ -3273,10 +3279,14 @@ object DictateController {
                         ).transcribe(cloudRequest)
                     },
                 ) { fallback, deadlineExpired ->
-                    segmentedFallbackActiveCount++
-                    segmentedFallbackModel = fallback.modelId
-                    if (_state.value is UiState.Transcribing) {
-                        setTranscribing(localModel = fallback.modelId)
+                    var counted = false
+                    if (generation == segmentGeneration) {
+                        segmentedFallbackActiveCount++
+                        segmentedFallbackModel = fallback.modelId
+                        counted = true
+                        if (_state.value is UiState.Transcribing) {
+                            setTranscribing(localModel = fallback.modelId)
+                        }
                     }
                     try {
                         // On-device never gets the sped-up copy (#272).
@@ -3284,11 +3294,13 @@ object DictateController {
                             if (deadlineExpired || spedUp != null) request.copy(audioFile = wav) else request,
                         )
                     } finally {
-                        segmentedFallbackActiveCount = (segmentedFallbackActiveCount - 1).coerceAtLeast(0)
-                        if (segmentedFallbackActiveCount == 0) {
-                            segmentedFallbackModel = null
-                            if (_state.value is UiState.Transcribing) {
-                                setTranscribing(localModel = segmentedLocalModel)
+                        if (counted && generation == segmentGeneration) {
+                            segmentedFallbackActiveCount = (segmentedFallbackActiveCount - 1).coerceAtLeast(0)
+                            if (segmentedFallbackActiveCount == 0) {
+                                segmentedFallbackModel = null
+                                if (_state.value is UiState.Transcribing) {
+                                    setTranscribing(localModel = segmentedLocalModel)
+                                }
                             }
                         }
                     }
