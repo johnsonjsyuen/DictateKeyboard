@@ -41,6 +41,7 @@ import dev.patrickgold.florisboard.R
 import dev.patrickgold.florisboard.app.FlorisPreferenceStore
 import dev.patrickgold.florisboard.app.LocalNavController
 import dev.patrickgold.florisboard.app.settings.search.settingsSearchAnchor
+import dev.patrickgold.florisboard.dictate.provider.LocalModelActivation
 import dev.patrickgold.florisboard.dictate.provider.LocalModelManager
 import dev.patrickgold.florisboard.dictate.provider.ProviderAccount
 import dev.patrickgold.florisboard.dictate.provider.ProviderListing
@@ -163,7 +164,12 @@ fun DictateAddProviderScreen() = FlorisScreen {
                 onDismiss = { editingId = null },
                 onSave = { updated, _ ->
                     val next = accounts.put(updated)
-                    scope.launch { prefs.dictate.providerAccounts.set(next) }
+                    scope.launch {
+                        LocalModelActivation.withPreferenceLock {
+                            val currentAccounts = prefs.dictate.providerAccounts.get()
+                            prefs.dictate.providerAccounts.set(currentAccounts.put(updated))
+                        }
+                    }
                     editingId = null
                     // A server of one's own is listed as soon as it exists; a preset once it can be used.
                     if (preset == null || ProviderListing.isSetUp(preset, next, isInstalled)) {

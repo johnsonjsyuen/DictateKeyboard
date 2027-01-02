@@ -238,7 +238,7 @@ fun TranscribeShareScreen(uris: List<Uri>, onClose: () -> Unit) {
                             text = result,
                             providerId = account.providerId,
                             providerName = account.displayName.ifBlank { preset.displayName },
-                            model = account.transcriptionModel.ifBlank { preset.defaultTranscriptionModel ?: "" },
+                            model = ImportTranscriber.modelFor(context, account),
                             language = prefs.dictate.activeInputLanguage.get()
                                 .takeIf { it != DictateLanguages.DETECT } ?: "",
                             durationSecs = info?.durationSecs ?: 0L,

@@ -25,8 +25,15 @@ import kotlinx.coroutines.flow.asStateFlow
  */
 object RecognitionBridge {
 
-    @Volatile
-    private var receiver: RecognitionSession? = null
+    internal interface OutcomeReceiver {
+        fun onResultText(text: String)
+        fun onPartialText(text: String)
+        fun onOutcome(outcome: String)
+    }
+
+    private val lock = Any()
+    private var receiver: OutcomeReceiver? = null
+    private var sessionGeneration: Long = 0L
 
     private val _active = MutableStateFlow(false)
 
@@ -35,32 +42,59 @@ object RecognitionBridge {
     val active: StateFlow<Boolean> = _active.asStateFlow()
 
     fun register(session: RecognitionSession) {
-        receiver = session
-        _active.value = true
+        registerReceiver(session)
     }
 
     fun unregister(session: RecognitionSession) {
-        if (receiver === session) {
-            receiver = null
-            _active.value = false
+        unregisterReceiver(session)
+    }
+
+    internal fun registerReceiver(session: OutcomeReceiver): Long = synchronized(lock) {
+        receiver = session
+        sessionGeneration++
+        _active.value = true
+        sessionGeneration
+    }
+
+    internal fun unregisterReceiver(session: OutcomeReceiver) {
+        synchronized(lock) {
+            if (receiver === session) {
+                receiver = null
+                _active.value = false
+            }
         }
     }
 
+    /** Generation id of the currently registered recognition session, or 0 if none is active. */
+    fun currentSessionId(): Long = synchronized(lock) {
+        if (receiver != null) sessionGeneration else 0L
+    }
+
     /** True while a recognition is in progress (either voice-input surface). */
-    fun isActive(): Boolean = receiver != null
+    fun isActive(): Boolean = synchronized(lock) { receiver != null }
 
     /** The transcript, as [RecognitionSink] commits it. */
     fun appendResult(text: String) {
-        receiver?.onResultText(text)
+        synchronized(lock) { receiver }?.onResultText(text)
     }
 
     /** Interim/streaming text (unused by the current batch flow, wired for a future streaming path). */
     fun deliverPartial(text: String) {
-        receiver?.onPartialText(text)
+        synchronized(lock) { receiver }?.onPartialText(text)
     }
 
-    /** The terminal outcome of the transcription (`success` / `noSpeech` / `promptEcho` / error kinds). */
-    fun completeOutcome(outcome: String) {
-        receiver?.onOutcome(outcome)
+    /**
+     * The terminal outcome of the transcription (`success` / `noSpeech` / `promptEcho` / error kinds).
+     * When [expectedSessionId] is provided, the outcome is delivered only if that exact session is still
+     * the registered receiver so a cancelled job unwinding late can never terminate a replacement session.
+     */
+    fun completeOutcome(outcome: String, expectedSessionId: Long? = null) {
+        val target = synchronized(lock) {
+            if (expectedSessionId != null && (expectedSessionId == 0L || sessionGeneration != expectedSessionId)) {
+                return
+            }
+            receiver
+        }
+        target?.onOutcome(outcome)
     }
 }

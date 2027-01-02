@@ -42,7 +42,7 @@ class RecognitionSession(
     private val host: Host,
     /** The caller's field is a password or incognito field: keep the dictation out of the history (#383). */
     private val sensitiveField: Boolean = false,
-) {
+) : RecognitionBridge.OutcomeReceiver {
     /** Receives lifecycle + result callbacks; the service maps these to its `RecognitionService.Callback`,
      *  the activity updates its UI and returns an activity result. Only [onResults]/[onError] are required. */
     interface Host {
@@ -143,17 +143,17 @@ class RecognitionSession(
 
     // --- RecognitionBridge callbacks -------------------------------------------------------------
 
-    internal fun onResultText(text: String) {
+    override fun onResultText(text: String) {
         buffer.append(text)
     }
 
-    internal fun onPartialText(text: String) {
+    override fun onPartialText(text: String) {
         if (completed) return
         markBeginning()
         host.onPartial(text)
     }
 
-    internal fun onOutcome(outcome: String) {
+    override fun onOutcome(outcome: String) {
         if (completed) return
         completed = true
         watchdog?.cancel()

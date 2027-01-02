@@ -56,6 +56,8 @@ jobs:
 
       - name: Debug unit tests
         run: |
+          bash .github/ci/gradle.sh :lib:dictate-core:testDebugUnitTest --no-daemon --no-configuration-cache --max-workers=2 \
+            -Dorg.gradle.jvmargs=-Xmx2048m -Pkotlin.compiler.execution.strategy=in-process
           bash .github/ci/gradle.sh :app:testDebugUnitTest --no-daemon --no-configuration-cache --max-workers=2 \
             -Dorg.gradle.jvmargs=-Xmx2048m -Pkotlin.compiler.execution.strategy=in-process
 
