@@ -35,6 +35,8 @@ internal object LocalBatchExecution {
     private val mutex = Mutex()
     @Volatile
     internal var onBeforeLock: (() -> Unit)? = null
+    @Volatile
+    internal var onAfterLock: (suspend () -> Unit)? = null
 
     suspend fun <T> run(block: suspend () -> T): T {
         onBeforeLock?.invoke()
@@ -55,22 +57,19 @@ internal object LocalBatchExecution {
         if (timeoutMillis <= 0L) return mutex.withLock { block() }
         var locked = false
         try {
-            withTimeout(timeoutMillis) {
-                mutex.lock()
-                locked = true
+            try {
+                withTimeout(timeoutMillis) {
+                    mutex.lock()
+                    locked = true
+                    onAfterLock?.invoke()
+                }
+            } catch (_: TimeoutCancellationException) {
+                // If the parent coroutine itself was cancelled (including by an outer timeout), rethrow that
+                // cancellation rather than translating it into a local timeout exception.
+                currentCoroutineContext().ensureActive()
+                onTimeout()
             }
-        } catch (_: TimeoutCancellationException) {
-            if (locked) {
-                mutex.unlock()
-                locked = false
-            }
-            // If the parent coroutine itself was cancelled (including by an outer timeout), rethrow that
-            // cancellation rather than translating it into a local timeout exception.
-            currentCoroutineContext().ensureActive()
-            onTimeout()
-        }
-        return try {
-            block()
+            return block()
         } finally {
             if (locked) mutex.unlock()
         }

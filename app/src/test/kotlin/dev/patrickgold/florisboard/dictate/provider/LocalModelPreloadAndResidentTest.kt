@@ -78,6 +78,7 @@ class LocalModelPreloadAndResidentTest {
 
     private fun resetResidentState() {
         LocalBatchExecution.onBeforeLock = null
+        LocalBatchExecution.onAfterLock = null
         LocalTranscriptionProvider.setIdleUnloadMillis(0L)
         LocalTranscriptionProvider.unloadCachedModel()
         for (id in LocalTranscriptionProvider.residentModels.value.toList()) {
@@ -390,6 +391,26 @@ class LocalModelPreloadAndResidentTest {
 
         release.complete(Unit)
         holder.join()
+
+        // 3. Cancellation immediately after mutex.lock() succeeds inside withTimeout must still unlock.
+        val acquiredInsideTimeout = CompletableDeferred<Unit>()
+        val allowResumeAfterCancel = CompletableDeferred<Unit>()
+        LocalBatchExecution.onAfterLock = {
+            acquiredInsideTimeout.complete(Unit)
+            allowResumeAfterCancel.await()
+        }
+        val postLockWaiter = launch(Dispatchers.Default) {
+            LocalBatchExecution.runWithAcquireTimeout(
+                timeoutMillis = 60_000L,
+                onTimeout = { fail("unexpected timeout") },
+            ) {
+                fail("should have been cancelled before entering block")
+            }
+        }
+        withTimeout(5_000L) { acquiredInsideTimeout.await() }
+        LocalBatchExecution.onAfterLock = null
+        postLockWaiter.cancelAndJoin()
+        // Mutex MUST be unlocked after post-acquisition cancellation.
         assertEquals("ok", LocalBatchExecution.run { "ok" })
     }
 

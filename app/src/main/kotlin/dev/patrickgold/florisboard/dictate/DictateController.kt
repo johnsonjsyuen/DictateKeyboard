@@ -3255,6 +3255,10 @@ object DictateController {
                         ).transcribe(cloudRequest)
                     },
                 ) { fallback, deadlineExpired ->
+                    segmentedLocalModel = fallback.modelId
+                    if (_state.value is UiState.Transcribing) {
+                        setTranscribing(localModel = fallback.modelId)
+                    }
                     // On-device never gets the sped-up copy (#272).
                     fallback.transcribe(
                         if (deadlineExpired || spedUp != null) request.copy(audioFile = wav) else request,
@@ -3662,6 +3666,12 @@ object DictateController {
         }
         recorder = null
         _livePromptActive.value = false
+        if (segmentedActive) {
+            segmentJobs.forEach { it.cancel() }
+            segmentJobs.clear()
+            segmentAudioFiles.values.forEach { runCatching { it.delete() } }
+            resetSegmentedState()
+        }
         // Realtime (#128): drop the stream; the WAV is stashed below and recoverable via batch as usual.
         realtimeCancelled = true
         realtimeSession?.cancel()
