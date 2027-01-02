@@ -169,6 +169,24 @@ private class SecretPreservingReader(
     override suspend fun read() = BackupRedaction.restoreSecrets(delegate.read(), local)
 }
 
+/**
+ * Clamps `clipboard__history_size_limit` in memory BEFORE JetPref persists imported preferences to
+ * disk, capturing the raw imported limit for atomic post-commit reconciliation while ensuring process
+ * death mid-restore can never leave a smaller limit persisted on disk that would prune existing rows.
+ */
+private class HistoryLimitClampingReader(
+    private val delegate: DataStoreReader,
+    private val minLimit: Int,
+    private val insertIfMissing: Boolean,
+    private val onRawImportedLimit: (Int?) -> Unit,
+) : DataStoreReader {
+    override suspend fun read(): String {
+        val doc = delegate.read()
+        onRawImportedLimit(BackupRedaction.clipboardHistorySizeLimitFrom(doc))
+        return BackupRedaction.clampClipboardHistorySizeLimit(doc, minLimit, insertIfMissing = insertIfMissing)
+    }
+}
+
 @Composable
 fun RestoreScreen() = FlorisScreen {
     title = stringRes(R.string.backup_and_restore__restore__title)
@@ -306,175 +324,187 @@ fun RestoreScreen() = FlorisScreen {
     ) {
         val shouldReset = strategy == ImportStrategy.Erase
         check(workspace.outputDir.exists()) { "Restore workspace is no longer available" }
-        if (snapshot.glideLearning) {
-            val file = workspace.outputDir.subFile(Backup.GLIDE_FILE)
-            if (file.isFile) file.inputStream().use { GlideLearningStore.restore(context, it, replace = shouldReset) }
-        }
-        var importedClipboardLimit: Int? = null
-        if (snapshot.jetprefDatastore) {
-            val file = workspace.outputDir
-                .subDir(AndroidAppDataStorage.JETPREF_DIR_NAME)
-                .subFile("${FlorisPreferenceModel.NAME}.${AndroidAppDataStorage.JETPREF_FILE_EXT}")
-            if (file.exists()) {
-                val fileBasedStorage = FileBasedStorage(file.path)
-                // Serialize preference import under ClipboardManager's restore mutex so SecretPreservingReader
-                // reads the latest local credentials (never a stale snapshot from before a concurrent restore)
-                // and capacity for all existing clipboard rows is preserved until clipboard replacement commits.
-                importedClipboardLimit = context.clipboardManager().value.importPreferencesWithLimitReconciliation {
+        // Serialize the entire restore lifecycle under ClipboardManager's restore session so overlapping
+        // restores can never interleave preference limits and automatic size-limit / expiry pruning stays
+        // suppressed across preference import, prompts, history, dictionaries, extensions, and clipboard.
+        context.clipboardManager().value.runFullRestoreSession { restoreSession ->
+            if (snapshot.glideLearning) {
+                val file = workspace.outputDir.subFile(Backup.GLIDE_FILE)
+                if (file.isFile) file.inputStream().use { GlideLearningStore.restore(context, it, replace = shouldReset) }
+            }
+            var importedClipboardLimit: Int? = null
+            if (snapshot.jetprefDatastore) {
+                val file = workspace.outputDir
+                    .subDir(AndroidAppDataStorage.JETPREF_DIR_NAME)
+                    .subFile("${FlorisPreferenceModel.NAME}.${AndroidAppDataStorage.JETPREF_FILE_EXT}")
+                if (file.exists()) {
+                    val fileBasedStorage = FileBasedStorage(file.path)
                     // The keyring is a single preference, so merging an archive whose keys were left out would
                     // replace real keys with nothing (issue #367). Fill its gaps from what is already here on
                     // the way in. Erase is left alone: wiping is what that mode was chosen for.
-                    val reader = if (strategy == ImportStrategy.Merge) {
+                    val baseReader: DataStoreReader = if (strategy == ImportStrategy.Merge) {
                         SecretPreservingReader(fileBasedStorage, prefs.dictate.providerAccounts.get())
                     } else {
                         fileBasedStorage
                     }
+                    // Clamp the imported history limit BEFORE JetPref persists it so process death between
+                    // preference import and clipboard replacement can never leave a smaller limit on disk.
+                    val existingNonPinned = restoreSession.existingNonPinnedCount()
+                    val defaultLimit = prefs.clipboard.historySizeLimit.default
+                    val reader = HistoryLimitClampingReader(
+                        delegate = baseReader,
+                        minLimit = existingNonPinned,
+                        insertIfMissing = (shouldReset && existingNonPinned > defaultLimit) ||
+                            prefs.clipboard.historySizeLimit.get() < existingNonPinned,
+                        onRawImportedLimit = { raw ->
+                            importedClipboardLimit = raw ?: if (shouldReset) defaultLimit else null
+                        },
+                    )
                     FlorisPreferenceStore.import(strategy, reader).getOrThrow()
                 }
-            }
-            // The symbol pages are one setting (issue #342): restored whole, never merged key by key. An
-            // archive without them had every key at its default, which only Erase takes literally.
-            val symbolsFile = workspace.outputDir.subDir("dictate").subFile(Backup.CUSTOM_SYMBOLS_JSON_NAME)
-            val restoredSymbols = symbolsFile.takeIf { it.exists() }?.readText()?.let(CustomSymbolsJson::decode)
-            when {
-                restoredSymbols != null -> CustomSymbolsStore.set(context, restoredSymbols)
-                shouldReset -> CustomSymbolsStore.set(context, CustomSymbols())
-            }
-        }
-        if (snapshot.dictatePrompts) {
-            val promptsFile = workspace.outputDir.subDir("dictate").subFile(Backup.DICTATE_PROMPTS_JSON_NAME)
-            if (promptsFile.exists()) {
-                val prompts = promptsFile.readJson<List<PromptModel>>()
-                val db = PromptsDatabaseHelper.getInstance(context)
-                if (shouldReset) {
-                    // Erase mode: replace the whole prompt list with the backed-up one.
-                    db.replaceAll(prompts)
-                } else {
-                    // Merge mode: append the backed-up prompts that are not already here.
-                    db.addAll(promptsMissingFrom(db.getAll(), prompts))
+                // The symbol pages are one setting (issue #342): restored whole, never merged key by key. An
+                // archive without them had every key at its default, which only Erase takes literally.
+                val symbolsFile = workspace.outputDir.subDir("dictate").subFile(Backup.CUSTOM_SYMBOLS_JSON_NAME)
+                val restoredSymbols = symbolsFile.takeIf { it.exists() }?.readText()?.let(CustomSymbolsJson::decode)
+                when {
+                    restoredSymbols != null -> CustomSymbolsStore.set(context, restoredSymbols)
+                    shouldReset -> CustomSymbolsStore.set(context, CustomSymbols())
                 }
             }
-        }
-        if (snapshot.dictateHistory) {
-            // Older backups (before the history feature) simply have no such file → skipped, staying
-            // compatible. Erase replaces the store, Merge appends.
-            val dictateDir = workspace.outputDir.subDir("dictate")
-            val historyFile = dictateDir.subFile(Backup.DICTATE_HISTORY_JSON_NAME)
-            if (historyFile.exists()) {
-                val entries = historyFile.readJson<List<DictateHistoryEntry>>()
-                val audioDir = dictateDir.subDir(Backup.DICTATE_HISTORY_AUDIO_DIR)
-                DictateHistoryStore.importEntries(
-                    context, entries, audioDir.takeIf { it.exists() }, replace = shouldReset,
-                )
-            }
-        }
-        if (snapshot.personalDictionary) {
-            // Older backups have no such directory → skipped, same as every other component here.
-            val dictionaryDir = workspace.outputDir.subDir(Backup.DICTIONARY_DIR)
-            val personalFile = dictionaryDir.subFile(Backup.PERSONAL_DICTIONARY_JSON_NAME)
-            if (personalFile.exists()) {
-                val dm = DictionaryManager.default().also { it.loadUserDictionariesIfNecessary() }
-                val dao = dm.florisUserDictionaryDao()
-                if (dao != null) {
-                    if (shouldReset) dao.deleteAll()
-                    for (entry in personalFile.readJson<List<UserDictionaryEntry>>()) {
-                        val locale = entry.locale?.let { runCatching { FlorisLocale.fromTag(it) }.getOrNull() }
-                        // Merge mode must not create a second row for a word that is already there;
-                        // a restore is usually adding one device's vocabulary to another's, not
-                        // replacing it.
-                        if (dao.queryExact(entry.word, locale).isEmpty()) {
-                            dao.insert(entry.copy(id = 0))
-                        }
+            if (snapshot.dictatePrompts) {
+                val promptsFile = workspace.outputDir.subDir("dictate").subFile(Backup.DICTATE_PROMPTS_JSON_NAME)
+                if (promptsFile.exists()) {
+                    val prompts = promptsFile.readJson<List<PromptModel>>()
+                    val db = PromptsDatabaseHelper.getInstance(context)
+                    if (shouldReset) {
+                        // Erase mode: replace the whole prompt list with the backed-up one.
+                        db.replaceAll(prompts)
+                    } else {
+                        // Merge mode: append the backed-up prompts that are not already here.
+                        db.addAll(promptsMissingFrom(db.getAll(), prompts))
                     }
                 }
             }
-            val learnedFile = dictionaryDir.subFile(Backup.LEARNED_WORDS_JSON_NAME)
-            val pairsFile = dictionaryDir.subFile(Backup.LEARNED_BIGRAMS_JSON_NAME)
-            if (learnedFile.exists() || pairsFile.exists()) {
-                // [wipeAll], not [forgetAll]: a reset restore replaces the vocabulary wholesale, and
-                // sparing promoted rows here would leave two vocabularies merged into one (issue #375).
-                if (shouldReset) LearnedWordsStore.wipeAll(context)
-                LearnedWordsStore.importAll(
-                    context = context,
-                    words = if (learnedFile.exists()) learnedFile.readJson<List<LearnedWordEntry>>() else emptyList(),
-                    bigrams = if (pairsFile.exists()) pairsFile.readJson<List<LearnedBigramEntry>>() else emptyList(),
-                )
-            }
-        }
-        val workspaceFilesDir = workspace.outputDir.subDir("files")
-        if (snapshot.imeKeyboard) {
-            val srcDir = workspaceFilesDir.subDir(ExtensionManager.IME_KEYBOARD_PATH)
-            val dstDir = context.filesDir.subDir(ExtensionManager.IME_KEYBOARD_PATH)
-            if (srcDir.exists()) {
-                if (shouldReset) dstDir.deleteContentsRecursively()
-                srcDir.copyRecursively(dstDir, overwrite = true)
-            }
-        }
-        if (snapshot.imeTheme) {
-            val srcDir = workspaceFilesDir.subDir(ExtensionManager.IME_THEME_PATH)
-            val dstDir = context.filesDir.subDir(ExtensionManager.IME_THEME_PATH)
-            if (srcDir.exists()) {
-                if (shouldReset) dstDir.deleteContentsRecursively()
-                srcDir.copyRecursively(dstDir, overwrite = true)
-            }
-        }
-        if (snapshot.provideClipboardItems()) {
-            val clipboardManager = context.clipboardManager().value
-            val clipboardFilesDir = workspace.outputDir.subDir("clipboard")
-            val replaceTypes = mutableSetOf<ItemType>()
-            val itemsToRestore = mutableListOf<ClipboardItem>()
-
-            if (snapshot.clipboardTextItems) {
-                val clipboardItems = clipboardFilesDir.subFile(Backup.CLIPBOARD_TEXT_ITEMS_JSON_NAME)
-                if (clipboardItems.exists()) {
-                    if (shouldReset) replaceTypes.add(ItemType.TEXT)
-                    itemsToRestore.addAll(
-                        clipboardItems.readJson<List<ClipboardItem>>().filter { it.type == ItemType.TEXT }
+            if (snapshot.dictateHistory) {
+                // Older backups (before the history feature) simply have no such file → skipped, staying
+                // compatible. Erase replaces the store, Merge appends.
+                val dictateDir = workspace.outputDir.subDir("dictate")
+                val historyFile = dictateDir.subFile(Backup.DICTATE_HISTORY_JSON_NAME)
+                if (historyFile.exists()) {
+                    val entries = historyFile.readJson<List<DictateHistoryEntry>>()
+                    val audioDir = dictateDir.subDir(Backup.DICTATE_HISTORY_AUDIO_DIR)
+                    DictateHistoryStore.importEntries(
+                        context, entries, audioDir.takeIf { it.exists() }, replace = shouldReset,
                     )
                 }
             }
-            if (snapshot.clipboardImageItems) {
-                val clipboardItems = clipboardFilesDir.subFile(Backup.CLIPBOARD_IMAGES_JSON_NAME)
-                if (clipboardItems.exists()) {
-                    if (shouldReset) replaceTypes.add(ItemType.IMAGE)
-                    itemsToRestore.addAll(
-                        clipboardItems.readJson<List<ClipboardItem>>().filter { it.type == ItemType.IMAGE }
-                    )
-                }
-            }
-            if (snapshot.clipboardVideoItems) {
-                val clipboardItems = clipboardFilesDir.subFile(Backup.CLIPBOARD_VIDEO_JSON_NAME)
-                if (clipboardItems.exists()) {
-                    if (shouldReset) replaceTypes.add(ItemType.VIDEO)
-                    itemsToRestore.addAll(
-                        clipboardItems.readJson<List<ClipboardItem>>().filter { it.type == ItemType.VIDEO }
-                    )
-                }
-            }
-            // Replace ONLY the ticked categories whose backup data is present, copying media files
-            // solely for items accepted by the final history-limited restore plan so discarded media
-            // is never orphaned in persistent storage.
-            if (replaceTypes.isNotEmpty() || itemsToRestore.isNotEmpty()) {
-                clipboardManager.restoreTypesSequential(
-                    replaceTypes = replaceTypes,
-                    items = itemsToRestore,
-                    intendedHistoryLimit = importedClipboardLimit,
-                    prepareMediaForAcceptedItem = { item ->
-                        if (item.type == ItemType.IMAGE || item.type == ItemType.VIDEO) {
-                            ClipboardFileStorage.insertFileFromBackupIfNotExisting(
-                                context,
-                                clipboardFilesDir.subFile(
-                                    relPath = "${ClipboardFileStorage.CLIPBOARD_FILES_PATH}/${
-                                        item.uri!!.path!!.split('/').last()
-                                    }"
-                                )
-                            )
-                        } else {
-                            null
+            if (snapshot.personalDictionary) {
+                // Older backups have no such directory → skipped, same as every other component here.
+                val dictionaryDir = workspace.outputDir.subDir(Backup.DICTIONARY_DIR)
+                val personalFile = dictionaryDir.subFile(Backup.PERSONAL_DICTIONARY_JSON_NAME)
+                if (personalFile.exists()) {
+                    val dm = DictionaryManager.default().also { it.loadUserDictionariesIfNecessary() }
+                    val dao = dm.florisUserDictionaryDao()
+                    if (dao != null) {
+                        if (shouldReset) dao.deleteAll()
+                        for (entry in personalFile.readJson<List<UserDictionaryEntry>>()) {
+                            val locale = entry.locale?.let { runCatching { FlorisLocale.fromTag(it) }.getOrNull() }
+                            // Merge mode must not create a second row for a word that is already there;
+                            // a restore is usually adding one device's vocabulary to another's, not
+                            // replacing it.
+                            if (dao.queryExact(entry.word, locale).isEmpty()) {
+                                dao.insert(entry.copy(id = 0))
+                            }
                         }
-                    },
-                    rollbackCreatedMedia = { createdFile -> !createdFile.exists() || createdFile.delete() },
-                )
+                    }
+                }
+                val learnedFile = dictionaryDir.subFile(Backup.LEARNED_WORDS_JSON_NAME)
+                val pairsFile = dictionaryDir.subFile(Backup.LEARNED_BIGRAMS_JSON_NAME)
+                if (learnedFile.exists() || pairsFile.exists()) {
+                    // [wipeAll], not [forgetAll]: a reset restore replaces the vocabulary wholesale, and
+                    // sparing promoted rows here would leave two vocabularies merged into one (issue #375).
+                    if (shouldReset) LearnedWordsStore.wipeAll(context)
+                    LearnedWordsStore.importAll(
+                        context = context,
+                        words = if (learnedFile.exists()) learnedFile.readJson<List<LearnedWordEntry>>() else emptyList(),
+                        bigrams = if (pairsFile.exists()) pairsFile.readJson<List<LearnedBigramEntry>>() else emptyList(),
+                    )
+                }
+            }
+            val workspaceFilesDir = workspace.outputDir.subDir("files")
+            if (snapshot.imeKeyboard) {
+                val srcDir = workspaceFilesDir.subDir(ExtensionManager.IME_KEYBOARD_PATH)
+                val dstDir = context.filesDir.subDir(ExtensionManager.IME_KEYBOARD_PATH)
+                if (srcDir.exists()) {
+                    if (shouldReset) dstDir.deleteContentsRecursively()
+                    srcDir.copyRecursively(dstDir, overwrite = true)
+                }
+            }
+            if (snapshot.imeTheme) {
+                val srcDir = workspaceFilesDir.subDir(ExtensionManager.IME_THEME_PATH)
+                val dstDir = context.filesDir.subDir(ExtensionManager.IME_THEME_PATH)
+                if (srcDir.exists()) {
+                    if (shouldReset) dstDir.deleteContentsRecursively()
+                    srcDir.copyRecursively(dstDir, overwrite = true)
+                }
+            }
+            if (snapshot.provideClipboardItems()) {
+                val clipboardFilesDir = workspace.outputDir.subDir("clipboard")
+                val replaceTypes = mutableSetOf<ItemType>()
+                val itemsToRestore = mutableListOf<ClipboardItem>()
+
+                if (snapshot.clipboardTextItems) {
+                    val clipboardItems = clipboardFilesDir.subFile(Backup.CLIPBOARD_TEXT_ITEMS_JSON_NAME)
+                    if (clipboardItems.exists()) {
+                        if (shouldReset) replaceTypes.add(ItemType.TEXT)
+                        itemsToRestore.addAll(
+                            clipboardItems.readJson<List<ClipboardItem>>().filter { it.type == ItemType.TEXT }
+                        )
+                    }
+                }
+                if (snapshot.clipboardImageItems) {
+                    val clipboardItems = clipboardFilesDir.subFile(Backup.CLIPBOARD_IMAGES_JSON_NAME)
+                    if (clipboardItems.exists()) {
+                        if (shouldReset) replaceTypes.add(ItemType.IMAGE)
+                        itemsToRestore.addAll(
+                            clipboardItems.readJson<List<ClipboardItem>>().filter { it.type == ItemType.IMAGE }
+                        )
+                    }
+                }
+                if (snapshot.clipboardVideoItems) {
+                    val clipboardItems = clipboardFilesDir.subFile(Backup.CLIPBOARD_VIDEO_JSON_NAME)
+                    if (clipboardItems.exists()) {
+                        if (shouldReset) replaceTypes.add(ItemType.VIDEO)
+                        itemsToRestore.addAll(
+                            clipboardItems.readJson<List<ClipboardItem>>().filter { it.type == ItemType.VIDEO }
+                        )
+                    }
+                }
+                // Replace ONLY the ticked categories whose backup data is present, copying media files
+                // solely for items accepted by the final history-limited restore plan so discarded media
+                // is never orphaned in persistent storage.
+                if (replaceTypes.isNotEmpty() || itemsToRestore.isNotEmpty()) {
+                    restoreSession.restoreClipboardTypes(
+                        replaceTypes = replaceTypes,
+                        items = itemsToRestore,
+                        intendedHistoryLimit = importedClipboardLimit,
+                        prepareMediaForAcceptedItem = { item ->
+                            if (item.type == ItemType.IMAGE || item.type == ItemType.VIDEO) {
+                                ClipboardFileStorage.insertFileFromBackupIfNotExisting(
+                                    context,
+                                    clipboardFilesDir.subFile(
+                                        relPath = "${ClipboardFileStorage.CLIPBOARD_FILES_PATH}/${
+                                            item.uri!!.path!!.split('/').last()
+                                        }"
+                                    )
+                                )
+                            } else {
+                                null
+                            }
+                        },
+                        rollbackCreatedMedia = { createdFile -> !createdFile.exists() || createdFile.delete() },
+                    )
+                }
             }
         }
     }

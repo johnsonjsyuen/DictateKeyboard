@@ -254,6 +254,7 @@ class ClipboardRestorePlanTest : FunSpec({
                 events.add("insert:${item.type}:${item.text}")
             },
             closeObsoleteItem = { item -> events.add("close:${item.id}") },
+            readRemainingRows = { existingVideos + incomingPinnedText },
         )
 
         pruningObservedDuringTx shouldBe false
@@ -453,8 +454,8 @@ class ClipboardRestorePlanTest : FunSpec({
             journal.exists() shouldBe true
             journal.readLines() shouldContainExactly listOf("42")
 
-            // Also verify executeClipboardRestore does NOT clear journal when rollback returns false.
-            var journalCleared = false
+            // Also verify executeClipboardRestore does NOT reconcile/clear journal when rollback returns false.
+            var journalReconciled = false
             val plan = planClipboardRestore(emptyList(), setOf(ItemType.IMAGE), listOf(mediaItem(1L, ItemType.IMAGE, ts = 10L)))
             runCatching {
                 executeClipboardRestore(
@@ -466,13 +467,185 @@ class ClipboardRestorePlanTest : FunSpec({
                     deleteType = {},
                     insertItem = {},
                     closeObsoleteItem = {},
-                    onClearJournal = { journalCleared = true },
+                    readRemainingRows = { emptyList() },
+                    onReconcileJournal = { journalReconciled = true },
                 )
             }
-            journalCleared shouldBe false
+            journalReconciled shouldBe false
         } finally {
             tempRoot.deleteRecursively()
         }
+    }
+
+    test("post-commit onAfterCommit failure never rolls back newly committed media files") {
+        val incoming = mediaItem(1L, ItemType.IMAGE, ts = 20L)
+        val plan = planClipboardRestore(emptyList(), setOf(ItemType.IMAGE), listOf(incoming))
+        val rolledBack = mutableListOf<String>()
+        var committed = false
+
+        val err = runCatching {
+            executeClipboardRestore(
+                plan = plan,
+                prepareMedia = { "copied-42" },
+                rollbackMedia = { rolledBack.add(it); true },
+                onSetRestoring = {},
+                runInTransaction = { block -> block(); committed = true },
+                deleteType = {},
+                insertItem = {},
+                closeObsoleteItem = {},
+                onAfterCommit = { error("JetPref persistence failed after Room commit") },
+                readRemainingRows = { listOf(incoming) },
+            )
+        }.exceptionOrNull()
+
+        (err != null) shouldBe true
+        committed shouldBe true
+        rolledBack.shouldBeEmpty()
+    }
+
+    test("subsequent text-only restore reconciles rather than discarding unresolved journal entries from earlier failed restore") {
+        val tempRoot = java.nio.file.Files.createTempDirectory("clipboard-consecutive-journal").toFile()
+        try {
+            val destDir = java.io.File(tempRoot, "clipboard_files").apply { mkdirs() }
+            val src42 = java.io.File(tempRoot, "042").apply { writeText("ORPHAN-42") }
+            val published42 = dev.patrickgold.florisboard.ime.clipboard.provider.ClipboardFileStorage.copyBackupFileAtomically(
+                src = src42,
+                destDir = destDir,
+                fileName = "042",
+            )
+            // Canonicalized from "042" to "42" identically to ClipboardMediaProvider.
+            published42?.name shouldBe "42"
+            java.io.File(destDir, "42").exists() shouldBe true
+
+            // Restore A fails before commit AND its rollback cannot delete file 42 -> journal stays on disk.
+            val planA = planClipboardRestore(emptyList(), setOf(ItemType.IMAGE), listOf(mediaItem(42L, ItemType.IMAGE, ts = 10L)))
+            runCatching {
+                executeClipboardRestore(
+                    plan = planA,
+                    prepareMedia = { published42 },
+                    rollbackMedia = { false },
+                    onSetRestoring = {},
+                    runInTransaction = { throw IllegalStateException("A tx fail") },
+                    deleteType = {},
+                    insertItem = {},
+                    closeObsoleteItem = {},
+                    readRemainingRows = { emptyList() },
+                    onReconcileJournal = { rows ->
+                        dev.patrickgold.florisboard.ime.clipboard.provider.ClipboardFileStorage.reconcileAbandonedRestoreFiles(
+                            destDir = destDir,
+                            committedFileNames = rows.mapNotNull(::clipboardMediaStorageKey).toSet(),
+                        )
+                    },
+                )
+            }
+            val journal = java.io.File(destDir, dev.patrickgold.florisboard.ime.clipboard.provider.ClipboardFileStorage.RESTORE_JOURNAL_NAME)
+            journal.exists() shouldBe true
+
+            // Restore B is a successful text-only restore while deletion of 42 still fails:
+            // journal must STILL retain "42" instead of being blindly cleared by Restore B.
+            val textRow = textItem(100L, "hello", ts = 50L)
+            val planB = planClipboardRestore(emptyList(), setOf(ItemType.TEXT), listOf(textRow))
+            executeClipboardRestore(
+                plan = planB,
+                prepareMedia = { null },
+                rollbackMedia = { true },
+                onSetRestoring = {},
+                runInTransaction = { block -> block() },
+                deleteType = {},
+                insertItem = {},
+                closeObsoleteItem = {},
+                readRemainingRows = { listOf(textRow) },
+                onReconcileJournal = { rows ->
+                    dev.patrickgold.florisboard.ime.clipboard.provider.ClipboardFileStorage.reconcileAbandonedRestoreFiles(
+                        destDir = destDir,
+                        committedFileNames = rows.mapNotNull(::clipboardMediaStorageKey).toSet(),
+                        deleteFile = { false },
+                    )
+                },
+            )
+            journal.exists() shouldBe true
+            journal.readLines() shouldContainExactly listOf("42")
+
+            // Once deletion succeeds on a subsequent reconciliation, file 42 is removed and journal clears.
+            val removed = dev.patrickgold.florisboard.ime.clipboard.provider.ClipboardFileStorage.reconcileAbandonedRestoreFiles(
+                destDir = destDir,
+                committedFileNames = emptySet(),
+            )
+            removed shouldBe 1
+            java.io.File(destDir, "42").exists() shouldBe false
+            journal.exists() shouldBe false
+        } finally {
+            tempRoot.deleteRecursively()
+        }
+    }
+
+    test("canonicalMediaFileName normalizes leading zeros identically to ClipboardMediaProvider") {
+        dev.patrickgold.florisboard.ime.clipboard.provider.ClipboardFileStorage.canonicalMediaFileName("042") shouldBe "42"
+        dev.patrickgold.florisboard.ime.clipboard.provider.ClipboardFileStorage.canonicalMediaFileName("000042") shouldBe "42"
+        dev.patrickgold.florisboard.ime.clipboard.provider.ClipboardFileStorage.canonicalMediaFileName("42") shouldBe "42"
+        dev.patrickgold.florisboard.ime.clipboard.provider.ClipboardFileStorage.canonicalMediaFileName("non-numeric") shouldBe "non-numeric"
+        dev.patrickgold.florisboard.ime.clipboard.provider.ClipboardFileStorage.canonicalMediaFileName("   ") shouldBe null
+
+        // Reconciliation matches "042" journal entry against committed "42" without deleting the committed file.
+        val tempRoot = java.nio.file.Files.createTempDirectory("clipboard-canonical-key").toFile()
+        try {
+            val destDir = java.io.File(tempRoot, "clipboard_files").apply { mkdirs() }
+            val file42 = java.io.File(destDir, "42").apply { writeText("COMMITTED") }
+            dev.patrickgold.florisboard.ime.clipboard.provider.ClipboardFileStorage.recordPendingRestoreFile(destDir, "042")
+            val removed = dev.patrickgold.florisboard.ime.clipboard.provider.ClipboardFileStorage.reconcileAbandonedRestoreFiles(
+                destDir = destDir,
+                committedFileNames = setOf("0042"),
+            )
+            removed shouldBe 0
+            file42.exists() shouldBe true
+        } finally {
+            tempRoot.deleteRecursively()
+        }
+    }
+
+    test("post-commit reference verification fails closed when readRemainingRows fails and defers cleanup") {
+        val existingImage = mediaItem(1L, ItemType.IMAGE, ts = 10L)
+        val plan = planClipboardRestore(listOf(existingImage), setOf(ItemType.IMAGE), emptyList())
+        val closed = mutableListOf<ClipboardItem>()
+        val deferred = mutableListOf<ClipboardItem>()
+
+        executeClipboardRestore(
+            plan = plan,
+            prepareMedia = { null },
+            rollbackMedia = { true },
+            onSetRestoring = {},
+            runInTransaction = { block -> block() },
+            deleteType = {},
+            insertItem = {},
+            closeObsoleteItem = { closed.add(it) },
+            readRemainingRows = { error("SQLite busy") },
+            onDeferUnverifiedCleanup = { deferred.addAll(it) },
+        )
+
+        closed.shouldBeEmpty()
+        deferred.map { it.id } shouldContainExactly listOf(1L)
+    }
+
+    test("BackupRedaction clamps imported clipboard__history_size_limit before JetPref persists") {
+        val doc = "b;clipboard__history_size_limit_enabled;true\ni;clipboard__history_size_limit;10\n"
+        dev.patrickgold.florisboard.app.settings.advanced.BackupRedaction.clipboardHistorySizeLimitFrom(doc) shouldBe 10
+
+        val clamped = dev.patrickgold.florisboard.app.settings.advanced.BackupRedaction.clampClipboardHistorySizeLimit(
+            document = doc,
+            minLimit = 25,
+            insertIfMissing = true,
+        )
+        dev.patrickgold.florisboard.app.settings.advanced.BackupRedaction.clipboardHistorySizeLimitFrom(clamped) shouldBe 25
+
+        // Erase backup missing clipboard__history_size_limit still emits safe floor when existing > default.
+        val missingDoc = "b;clipboard__history_size_limit_enabled;true\n"
+        dev.patrickgold.florisboard.app.settings.advanced.BackupRedaction.clipboardHistorySizeLimitFrom(missingDoc) shouldBe null
+        val inserted = dev.patrickgold.florisboard.app.settings.advanced.BackupRedaction.clampClipboardHistorySizeLimit(
+            document = missingDoc,
+            minLimit = 35,
+            insertIfMissing = true,
+        )
+        dev.patrickgold.florisboard.app.settings.advanced.BackupRedaction.clipboardHistorySizeLimitFrom(inserted) shouldBe 35
     }
 
     test("canonical numeric storage ID protects shared media file across image and video categories") {

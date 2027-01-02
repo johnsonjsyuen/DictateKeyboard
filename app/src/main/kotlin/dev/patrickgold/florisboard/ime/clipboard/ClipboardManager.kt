@@ -112,13 +112,14 @@ internal data class ClipboardRestorePlan(
  *   so discarded over-capacity incoming items cannot suppress cleanup of replaced media.
  */
 /**
- * Canonical storage identity for a clipboard media item: the numeric filename segment under
- * `ClipboardMediaProvider` (shared across `/clips/images/<id>` and `/clips/videos/<id>`),
- * falling back to full URI string when no path segment is available.
+ * Canonical storage identity for a clipboard media item: normalizes numeric IDs identically to
+ * `ClipboardMediaProvider` (`toLong().toString()`), so `/clips/images/042` and `/clips/videos/42`
+ * both produce `"42"`, falling back to full URI string when no path segment is available.
  */
 internal fun clipboardMediaStorageKey(item: ClipboardItem): String? {
     val uri = item.uri ?: return null
-    return uri.lastPathSegment?.takeIf { it.isNotBlank() } ?: uri.toString()
+    return dev.patrickgold.florisboard.ime.clipboard.provider.ClipboardFileStorage
+        .canonicalMediaFileName(uri.lastPathSegment) ?: uri.toString()
 }
 
 internal fun planClipboardRestore(
@@ -236,15 +237,18 @@ internal fun unreferencedMediaToDelete(
 /**
  * Executes a planned clipboard restore safely:
  * 1. Prepares accepted media files BEFORE any destructive DB or media deletion, tracking created
- *    handles via [prepareMedia] so a copy failure, concurrent modification, or transaction failure
- *    rolls back ONLY newly created files and leaves existing history completely intact.
+ *    handles via [prepareMedia] so a copy failure, concurrent modification, or pre-commit transaction
+ *    failure rolls back ONLY newly created files and leaves existing history completely intact.
  * 2. Runs [isSnapshotStillCurrent] plus all category deletions and insertions inside a single atomic
  *    [runInTransaction] block while [onSetRestoring] suppresses intermediate history-limit pruning.
- * 3. Invokes [onAfterCommit] (e.g. applying the final reconciled limit) and [onClearJournal] ONLY
- *    after commit succeeds, or clears the journal on rollback ONLY when every [rollbackMedia] call
- *    verified deletion (retaining the journal on rollback failure for next-startup recovery).
- * 4. Closes obsolete media ([ClipboardRestorePlan.itemsToClose]) ONLY after commit and after
- *    re-verifying against [readRemainingRows] that no committed row references those storage keys.
+ * 3. Runs [onAfterCommit] ONLY after Room commits and NEVER rolls back committed media if
+ *    [onAfterCommit] throws.
+ * 4. Reconciles the pending-restore journal against live committed rows ([onReconcileJournal])
+ *    instead of blindly deleting the journal so unresolved rollback records from an earlier failed
+ *    restore are never lost.
+ * 5. Closes obsolete media ONLY when [readRemainingRows] succeeds and confirms no committed row
+ *    references those canonical storage keys; if verification fails, fails closed and defers cleanup
+ *    via [onDeferUnverifiedCleanup].
  */
 internal suspend fun <M> executeClipboardRestore(
     plan: ClipboardRestorePlan,
@@ -259,9 +263,11 @@ internal suspend fun <M> executeClipboardRestore(
     onAfterCommit: suspend () -> Unit = {},
     readRemainingRows: () -> List<ClipboardItem>? = { null },
     uriKey: (ClipboardItem) -> String? = ::clipboardMediaStorageKey,
-    onClearJournal: () -> Unit = {},
+    onReconcileJournal: (List<ClipboardItem>) -> Unit = {},
+    onDeferUnverifiedCleanup: (List<ClipboardItem>) -> Unit = {},
 ) {
     val createdMedia = mutableListOf<M>()
+    var committed = false
     try {
         for (item in plan.itemsToInsert) {
             prepareMedia(item)?.let(createdMedia::add)
@@ -279,30 +285,34 @@ internal suspend fun <M> executeClipboardRestore(
                     insertItem(item)
                 }
             }
+            committed = true
             onAfterCommit()
         } finally {
             onSetRestoring(false)
         }
     } catch (t: Throwable) {
-        var allRolledBack = true
-        for (created in createdMedia.asReversed()) {
-            val deleted = runCatching { rollbackMedia(created) }.getOrDefault(false)
-            if (!deleted) allRolledBack = false
-        }
-        if (allRolledBack) {
-            runCatching { onClearJournal() }
+        if (!committed) {
+            var allRolledBack = true
+            for (created in createdMedia.asReversed()) {
+                val deleted = runCatching { rollbackMedia(created) }.getOrDefault(false)
+                if (!deleted) allRolledBack = false
+            }
+            if (allRolledBack) {
+                runCatching { readRemainingRows()?.let(onReconcileJournal) }
+            }
+        } else {
+            runCatching { readRemainingRows()?.let(onReconcileJournal) }
         }
         throw t
     }
-    runCatching { onClearJournal() }
     val remaining = runCatching { readRemainingRows() }.getOrNull()
-    val toClose = if (remaining != null) {
-        unreferencedMediaToDelete(plan.itemsToClose, remaining, uriKey)
-    } else {
-        plan.itemsToClose
-    }
-    for (item in toClose) {
-        closeObsoleteItem(item)
+    if (remaining != null) {
+        runCatching { onReconcileJournal(remaining) }
+        for (item in unreferencedMediaToDelete(plan.itemsToClose, remaining, uriKey)) {
+            closeObsoleteItem(item)
+        }
+    } else if (plan.itemsToClose.isNotEmpty()) {
+        runCatching { onDeferUnverifiedCleanup(plan.itemsToClose) }
     }
 }
 
@@ -393,7 +403,6 @@ class ClipboardManager(
     private var clipHistoryDb: ClipboardHistoryDatabase? = null
     private val clipHistoryDao: ClipboardHistoryDao? get() = clipHistoryDb?.clipboardItemDao()
     private val restoreMutex = Mutex(locked = false)
-    private var abandonedRestoreTempsPruned = false
     @Volatile
     private var restoringClipboard: Boolean = false
 
@@ -441,13 +450,10 @@ class ClipboardManager(
     }
 
     private fun ensureAbandonedRestoreFilesReconciled(context: Context, committedRows: List<ClipboardItem>) {
-        if (!abandonedRestoreTempsPruned) {
-            abandonedRestoreTempsPruned = true
-            val committedNames = committedRows.mapNotNull { it.uri?.lastPathSegment }.toSet()
-            runCatching {
-                dev.patrickgold.florisboard.ime.clipboard.provider.ClipboardFileStorage
-                    .reconcileAbandonedRestoreFiles(context, committedNames)
-            }
+        val committedKeys = committedRows.mapNotNull(::clipboardMediaStorageKey).toSet()
+        runCatching {
+            dev.patrickgold.florisboard.ime.clipboard.provider.ClipboardFileStorage
+                .reconcileAbandonedRestoreFiles(context, committedKeys)
         }
     }
 
@@ -751,15 +757,19 @@ class ClipboardManager(
 
     private fun moveToTheBeginning(oldItem: ClipboardItem, newItem: ClipboardItem) {
         ioScope.launch {
-            clipHistoryDao?.delete(oldItem.id)
-            clipHistoryDao?.insert(newItem)
+            restoreMutex.withLock {
+                clipHistoryDao?.delete(oldItem.id)
+                clipHistoryDao?.insert(newItem)
+            }
         }
     }
 
     fun insertClip(item: ClipboardItem) {
         ioScope.launch {
-            val id = clipHistoryDao?.insert(item)
-            item.id = id ?: 0
+            restoreMutex.withLock {
+                val id = clipHistoryDao?.insert(item)
+                item.id = id ?: 0
+            }
         }
     }
 
@@ -807,11 +817,55 @@ class ClipboardManager(
 
 
     /**
+     * Scoped handle for a serialized end-to-end backup restore executed under [restoreMutex] with
+     * automatic clipboard size-limit and expiry pruning suppressed for the entire restore lifecycle.
+     */
+    inner class ClipboardRestoreSession internal constructor() {
+        fun existingNonPinnedCount(): Int {
+            val existingAll = clipHistoryDao?.getAll() ?: currentHistory.all
+            return existingAll.count { !it.isPinned }
+        }
+
+        suspend fun <M> restoreClipboardTypes(
+            replaceTypes: Set<ItemType>,
+            items: List<ClipboardItem>,
+            intendedHistoryLimit: Int? = null,
+            prepareMediaForAcceptedItem: suspend (ClipboardItem) -> M? = { null },
+            rollbackCreatedMedia: (M) -> Boolean = { true },
+        ) {
+            restoreTypesLocked(
+                replaceTypes = replaceTypes,
+                items = items,
+                intendedHistoryLimit = intendedHistoryLimit,
+                prepareMediaForAcceptedItem = prepareMediaForAcceptedItem,
+                rollbackCreatedMedia = rollbackCreatedMedia,
+                manageRestoringFlag = false,
+            )
+        }
+    }
+
+    /**
+     * Serializes an entire backup restore (preferences, prompts, history, dictionaries, extensions,
+     * and clipboard replacement) under [restoreMutex] while keeping [restoringClipboard] active
+     * throughout so overlapping restores can never interleave limits or trigger automatic expiry/
+     * size-limit pruning against unticked clipboard rows.
+     */
+    suspend fun <T> runFullRestoreSession(
+        block: suspend (ClipboardRestoreSession) -> T,
+    ): T = withContext(ioScope.coroutineContext) {
+        restoreMutex.withLock {
+            restoringClipboard = true
+            try {
+                block(ClipboardRestoreSession())
+            } finally {
+                restoringClipboard = false
+            }
+        }
+    }
+
+    /**
      * Imports preferences under [restoreMutex] with automatic pruning suppressed throughout, temporarily
-     * preserving history-limit capacity for ALL existing non-pinned rows (so neither an intervening
-     * Room emission nor an error/restart before clipboard replacement can prune existing rows).
-     * Returns the raw imported history size limit (if limit enforcement is enabled) so a subsequent
-     * [restoreTypesSequential] call can apply the final reconciled limit atomically upon commit.
+     * preserving history-limit capacity for ALL existing non-pinned rows.
      */
     suspend fun importPreferencesWithLimitReconciliation(
         importPreferences: suspend () -> Unit,
@@ -828,7 +882,7 @@ class ClipboardManager(
                     importedLimit = currentLimit
                     val safeLimit = reconcileHistoryLimitForUnticked(currentLimit, existingAll, replaceTypes = emptySet())
                     if (safeLimit > currentLimit) {
-                        prefs.clipboard.historySizeLimit.set(safeLimit)
+                        prefs.clipboard.historySizeLimit.set(safeLimit).getOrThrow()
                     }
                 }
             },
@@ -847,7 +901,7 @@ class ClipboardManager(
             val currentLimit = prefs.clipboard.historySizeLimit.get()
             val effectiveLimit = reconcileHistoryLimitForUnticked(currentLimit, existingAll, replaceTypes)
             if (effectiveLimit > currentLimit) {
-                prefs.clipboard.historySizeLimit.set(effectiveLimit)
+                prefs.clipboard.historySizeLimit.set(effectiveLimit).getOrThrow()
             }
         }
     }
@@ -857,7 +911,8 @@ class ClipboardManager(
      * media files intact): serializes overlapping restores under [restoreMutex], prepares accepted
      * media first with rollback on error, performs all DB deletes and inserts in a single Room
      * transaction with pruning suppressed, applies the final reconciled [intendedHistoryLimit] upon
-     * commit, and closes only unreferenced obsolete media after the transaction commits.
+     * commit, reconciles the pending-restore journal against live committed rows, and closes only
+     * verified unreferenced obsolete media after the transaction commits.
      */
     suspend fun <M> restoreTypesSequential(
         replaceTypes: Set<ItemType>,
@@ -869,39 +924,59 @@ class ClipboardManager(
         runSerializedClipboardRestore(
             mutex = restoreMutex,
         ) {
-            val db = clipHistoryDb ?: return@runSerializedClipboardRestore
-            val dao = db.clipboardItemDao()
-            val existingAll = dao.getAll()
-            ensureAbandonedRestoreFilesReconciled(appContext, existingAll)
-            val effectiveMaxNonPinned = if (prefs.clipboard.historySizeLimitEnabled.get()) {
-                val targetLimit = intendedHistoryLimit ?: prefs.clipboard.historySizeLimit.get()
-                reconcileHistoryLimitForUnticked(targetLimit, existingAll, replaceTypes)
-            } else {
-                null
-            }
-            val plan = planClipboardRestore(existingAll, replaceTypes, items, maxNonPinnedSize = effectiveMaxNonPinned)
-            executeClipboardRestore(
-                plan = plan,
-                prepareMedia = prepareMediaForAcceptedItem,
-                rollbackMedia = rollbackCreatedMedia,
-                onSetRestoring = { restoringClipboard = it },
-                runInTransaction = { block -> db.runInTransaction(block) },
-                isSnapshotStillCurrent = { dao.getAll() == existingAll },
-                deleteType = { type -> dao.deleteAllFromType(type) },
-                insertItem = { item -> dao.insert(item) },
-                closeObsoleteItem = { item -> item.close(appContext) },
-                onAfterCommit = {
-                    if (effectiveMaxNonPinned != null && prefs.clipboard.historySizeLimitEnabled.get()) {
-                        prefs.clipboard.historySizeLimit.set(effectiveMaxNonPinned)
-                    }
-                },
-                readRemainingRows = { dao.getAll() },
-                onClearJournal = {
-                    dev.patrickgold.florisboard.ime.clipboard.provider.ClipboardFileStorage
-                        .clearPendingRestoreJournal(appContext)
-                },
+            restoreTypesLocked(
+                replaceTypes = replaceTypes,
+                items = items,
+                intendedHistoryLimit = intendedHistoryLimit,
+                prepareMediaForAcceptedItem = prepareMediaForAcceptedItem,
+                rollbackCreatedMedia = rollbackCreatedMedia,
+                manageRestoringFlag = true,
             )
         }
+    }
+
+    private suspend fun <M> restoreTypesLocked(
+        replaceTypes: Set<ItemType>,
+        items: List<ClipboardItem>,
+        intendedHistoryLimit: Int?,
+        prepareMediaForAcceptedItem: suspend (ClipboardItem) -> M?,
+        rollbackCreatedMedia: (M) -> Boolean,
+        manageRestoringFlag: Boolean,
+    ) {
+        val db = clipHistoryDb ?: return
+        val dao = db.clipboardItemDao()
+        val existingAll = dao.getAll()
+        ensureAbandonedRestoreFilesReconciled(appContext, existingAll)
+        val effectiveMaxNonPinned = if (prefs.clipboard.historySizeLimitEnabled.get()) {
+            val targetLimit = intendedHistoryLimit ?: prefs.clipboard.historySizeLimit.get()
+            reconcileHistoryLimitForUnticked(targetLimit, existingAll, replaceTypes)
+        } else {
+            null
+        }
+        val plan = planClipboardRestore(existingAll, replaceTypes, items, maxNonPinnedSize = effectiveMaxNonPinned)
+        executeClipboardRestore(
+            plan = plan,
+            prepareMedia = prepareMediaForAcceptedItem,
+            rollbackMedia = rollbackCreatedMedia,
+            onSetRestoring = { if (manageRestoringFlag) restoringClipboard = it },
+            runInTransaction = { block -> db.runInTransaction(block) },
+            isSnapshotStillCurrent = { dao.getAll() == existingAll },
+            deleteType = { type -> dao.deleteAllFromType(type) },
+            insertItem = { item -> dao.insert(item) },
+            closeObsoleteItem = { item -> item.close(appContext) },
+            onAfterCommit = {
+                if (effectiveMaxNonPinned != null && prefs.clipboard.historySizeLimitEnabled.get()) {
+                    prefs.clipboard.historySizeLimit.set(effectiveMaxNonPinned).getOrThrow()
+                }
+            },
+            readRemainingRows = { dao.getAll() },
+            onReconcileJournal = { remaining -> ensureAbandonedRestoreFilesReconciled(appContext, remaining) },
+            onDeferUnverifiedCleanup = { obsolete ->
+                val keys = obsolete.mapNotNull(::clipboardMediaStorageKey)
+                dev.patrickgold.florisboard.ime.clipboard.provider.ClipboardFileStorage
+                    .recordPendingRestoreFiles(appContext, keys)
+            },
+        )
     }
 
     /**

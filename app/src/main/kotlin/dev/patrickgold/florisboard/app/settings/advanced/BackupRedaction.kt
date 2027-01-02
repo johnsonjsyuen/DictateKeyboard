@@ -44,6 +44,7 @@ object BackupRedaction {
      * secret, so its line is rewritten rather than dropped.
      */
     const val ACCOUNTS_KEY = "dictate__provider_accounts"
+    const val CLIPBOARD_HISTORY_SIZE_LIMIT_KEY = "clipboard__history_size_limit"
 
     /**
      * Preferences whose entire value is a credential, so the whole line goes.
@@ -101,6 +102,50 @@ object BackupRedaction {
             }
         }
         return null
+    }
+
+    /**
+     * Parses the imported `clipboard__history_size_limit` integer from [document], or null when absent/unreadable.
+     */
+    fun clipboardHistorySizeLimitFrom(document: String): Int? {
+        for (line in document.lineSequence()) {
+            val (type, key, value) = split(line) ?: continue
+            if (key == CLIPBOARD_HISTORY_SIZE_LIMIT_KEY && type == "i") {
+                return value.trim().toIntOrNull()
+            }
+        }
+        return null
+    }
+
+    /**
+     * Raises `clipboard__history_size_limit` in [document] to at least [minLimit] BEFORE JetPref
+     * persists the imported preferences to disk, so process death between preference import and
+     * clipboard replacement can never leave a smaller limit persisted on disk that would prune
+     * existing rows on restart.
+     */
+    fun clampClipboardHistorySizeLimit(
+        document: String,
+        minLimit: Int,
+        insertIfMissing: Boolean = false,
+    ): String {
+        if (minLimit <= 0) return document
+        var found = false
+        val rewritten = rewrite(document) { line, type, key, value ->
+            if (key == CLIPBOARD_HISTORY_SIZE_LIMIT_KEY && type == "i") {
+                found = true
+                val parsed = value.trim().toIntOrNull()
+                if (parsed != null && parsed < minLimit) {
+                    "$type$DELIMITER$key$DELIMITER$minLimit"
+                } else {
+                    line
+                }
+            } else {
+                line
+            }
+        }
+        if (found || !insertIfMissing) return rewritten
+        val prefix = if (rewritten.isEmpty() || rewritten.endsWith("\n")) rewritten else "$rewritten\n"
+        return "${prefix}i$DELIMITER$CLIPBOARD_HISTORY_SIZE_LIMIT_KEY$DELIMITER$minLimit\n"
     }
 
     /**

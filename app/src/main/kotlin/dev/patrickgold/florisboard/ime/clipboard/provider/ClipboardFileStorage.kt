@@ -67,14 +67,36 @@ object ClipboardFileStorage {
     internal const val RESTORE_JOURNAL_NAME = ".restore_pending.journal"
 
     /**
-     * Atomically copies [file] into clipboard storage when no file with the same name exists yet,
-     * staging via an exclusively created temporary file, recording ownership in the pending-restore
+     * Canonicalizes a clipboard media filename/path segment the same way [ClipboardMediaProvider]
+     * resolves IDs (`toLong()`), so `"042"` and `"42"` always map to the same storage key `"42"`.
+     */
+    internal fun canonicalMediaFileName(rawName: String?): String? {
+        val trimmed = rawName?.trim()?.takeIf { it.isNotEmpty() } ?: return null
+        return trimmed.toLongOrNull()?.toString() ?: trimmed
+    }
+
+    /**
+     * Atomically copies [file] into clipboard storage when no file with the same canonical ID exists
+     * yet, staging via an exclusively created temporary file, recording ownership in the pending-restore
      * journal prior to publication, and publishing via atomic no-replace hard linking
      * ([java.nio.file.Files.createLink]). Partial writes never leave a corrupt destination, concurrent
      * writers never overwrite an existing file, and a crash before DB commit is recovered on startup.
      */
-    fun insertFileFromBackupIfNotExisting(context: Context, file: FsFile): FsFile? =
-        copyBackupFileAtomically(file, context.clipboardFilesDir, file.name)
+    fun insertFileFromBackupIfNotExisting(context: Context, file: FsFile): FsFile? {
+        val targetName = canonicalMediaFileName(file.name) ?: file.name
+        return copyBackupFileAtomically(file, context.clipboardFilesDir, targetName)
+    }
+
+    fun recordPendingRestoreFiles(context: Context, fileNames: Collection<String>) {
+        recordPendingRestoreFiles(context.clipboardFilesDir, fileNames)
+    }
+
+    internal fun recordPendingRestoreFiles(destDir: FsFile, fileNames: Collection<String>) {
+        for (raw in fileNames) {
+            val canonical = canonicalMediaFileName(raw) ?: continue
+            recordPendingRestoreFile(destDir, canonical)
+        }
+    }
 
     /**
      * Reconciles abandoned restore artifacts left behind by a prior crashed process:
@@ -130,9 +152,11 @@ object ClipboardFileStorage {
             val recorded = runCatching {
                 journal.readLines(Charsets.UTF_8).map { it.trim() }.filter { it.isNotEmpty() }.toSet()
             }.getOrNull() ?: return removed
+            val canonicalCommitted = committedFileNames.mapNotNull(::canonicalMediaFileName).toSet()
             val unresolved = linkedSetOf<String>()
-            for (name in recorded) {
-                if (name in committedFileNames) continue
+            for (rawName in recorded) {
+                val name = canonicalMediaFileName(rawName) ?: continue
+                if (name in canonicalCommitted) continue
                 if ('/' in name || '\\' in name || name == "." || name == "..") continue
                 val target = destDir.subFile(name)
                 if (target.isFile) {
@@ -183,7 +207,8 @@ object ClipboardFileStorage {
         },
     ): FsFile? {
         destDir.mkdirs()
-        val dest = destDir.subFile(fileName)
+        val canonicalName = canonicalMediaFileName(fileName) ?: fileName
+        val dest = destDir.subFile(canonicalName)
         if (dest.isFile) return null
         val temp = java.io.File.createTempFile(RESTORE_TEMP_PREFIX, RESTORE_TEMP_SUFFIX, destDir)
         try {
@@ -195,7 +220,7 @@ object ClipboardFileStorage {
             }
             // Record restore ownership BEFORE linking so process death between link and Room commit
             // is deterministically cleaned up on next startup unless a committed DB row references it.
-            recordPendingRestoreFile(destDir, fileName)
+            recordPendingRestoreFile(destDir, canonicalName)
             return try {
                 publishTempFile(temp.toPath(), dest.toPath())
                 dest
@@ -203,7 +228,7 @@ object ClipboardFileStorage {
                 null
             } catch (e: UnsupportedOperationException) {
                 throw java.io.IOException(
-                    "Atomic no-replace publish unsupported for restored clipboard file: $fileName",
+                    "Atomic no-replace publish unsupported for restored clipboard file: $canonicalName",
                     e,
                 )
             }
