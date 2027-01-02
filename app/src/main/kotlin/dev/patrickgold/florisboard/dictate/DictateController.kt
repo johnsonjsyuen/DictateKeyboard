@@ -173,10 +173,11 @@ object DictateController {
         ) : UiState
         /**
          * [attempt] is 1 for the first try, 2/3/… while retrying after a transient failure.
-         * [onDevice] means the on-device engine is doing the work — because it is the chosen provider,
-         * because the offline fallback took over (#104), or because the user held the button to send this
-         * one dictation locally (#228/#270). The bar says so: which engine is running is the difference
-         * between waiting on a network and waiting on this phone.
+         * [localModel] is the on-device model doing the work, null while a provider does it — on-device
+         * because it is the chosen provider, because the offline fallback took over (#104), or because the
+         * user held the button to send this one dictation locally (#228/#270). The bar says so: which
+         * engine is running is the difference between waiting on a network and waiting on this phone. The
+         * model itself is named so the bar can also say whether it is still being loaded into memory.
          *
          * [startedAtMs] is an [SystemClock.elapsedRealtime] stamp driving the elapsed-seconds readout
          * (#355) — the moment the *wait* began, not the moment this particular state object was made, so
@@ -186,9 +187,11 @@ object DictateController {
          */
         data class Transcribing(
             val attempt: Int = 1,
-            val onDevice: Boolean = false,
+            val localModel: String? = null,
             val startedAtMs: Long,
-        ) : UiState
+        ) : UiState {
+            val onDevice: Boolean get() = localModel != null
+        }
         /** A rewording/GPT request is in flight (manual prompt, auto-apply, auto-format or live). */
         data class Rewording(val label: String) : UiState
         /**
@@ -1088,10 +1091,10 @@ object DictateController {
      * is the number worth showing. So the stamp is inherited whenever we are already transcribing, and
      * only a transition from another state (Recording, Idle) starts a new one.
      */
-    private fun setTranscribing(attempt: Int = 1, onDevice: Boolean = false) {
+    private fun setTranscribing(attempt: Int = 1, localModel: String? = null) {
         val startedAtMs = (_state.value as? UiState.Transcribing)?.startedAtMs
             ?: SystemClock.elapsedRealtime()
-        _state.value = UiState.Transcribing(attempt, onDevice, startedAtMs)
+        _state.value = UiState.Transcribing(attempt, localModel, startedAtMs)
     }
 
     /** Localized one-line headline for an API error [kind] (roadmap 1.12 specific error messages). */
@@ -1535,6 +1538,8 @@ object DictateController {
         // will follow.
         warmUp(transcriptionAccount())
         if (rewordingWillFollow()) warmUpRewordingServer()
+        // The same head start for the on-device engine (#449): its model loads while the user speaks.
+        preloadLocalModel(appContext)
         startJob = scope.launch {
             try {
                 // Correct any stale active language (e.g. leftover "detect" after auto-detect was
@@ -1919,7 +1924,7 @@ object DictateController {
 
         ensureHapticObserver(appContext)
         val localEngine = preset.transcriptionApi == TranscriptionApi.LOCAL_ONDEVICE
-        setTranscribing(onDevice = localEngine)
+        setTranscribing(localModel = model.takeIf { localEngine })
         // What a held button can still rescue (#270): the recording this request is carrying, for as long
         // as it is in flight. Cleared in the finally below, so the offer disappears with the request.
         inFlightAudio = if (localEngine) null else audioFile
@@ -2150,7 +2155,7 @@ object DictateController {
                         LocalTranscriptionProvider.setIdleUnloadMillis(
                             prefs.dictate.localModelUnloadMinutes.get() * 60_000L,
                         )
-                        setTranscribing(onDevice = true)
+                        setTranscribing(localModel = fallback.modelId)
                         // Attribute any subsequent failure to the local engine (#354).
                         ranOnDevice = true
                         fallback.transcribe(
@@ -4423,6 +4428,31 @@ object DictateController {
     private fun warmUpRewordingServer() {
         val account = rewordingAccount()
         warmUp(account, apiKey = rewordingKeyFor(account, transcriptionAccount()))
+    }
+
+    /**
+     * Loads the on-device model while a recording runs (#449), so the stop finds it in memory instead of
+     * starting the load. The model is freed after the idle window ("Unload idle model after", 5 min by
+     * default), and reloading a large local model after the stop is what made the first dictation after a
+     * pause slow. Same model and language as [transcribe] will use, so it fills the very cache entry the
+     * transcription reads. Only for the batch path: a live on-device session loads its streaming model
+     * when it opens, and a cloud account has nothing to load. Fire-and-forget like [warmUp] — a model that
+     * fails to load here is loaded, and reported, by the transcription itself.
+     */
+    private fun preloadLocalModel(appContext: Context) {
+        val account = transcriptionAccount()
+        val preset = presetFor(account)
+        if (preset.transcriptionApi != TranscriptionApi.LOCAL_ONDEVICE) return
+        if (localStreamingModelDir(appContext) != null) return
+        val model = transcriptionModelFor(appContext, account, preset)
+        if (!LocalModelManager.isInstalled(appContext, model)) return
+        val language = prefs.dictate.activeInputLanguage.get().takeIf { it != DictateLanguages.DETECT }
+        LocalTranscriptionProvider.setIdleUnloadMillis(prefs.dictate.localModelUnloadMinutes.get() * 60_000L)
+        scope.launch {
+            val startedAt = SystemClock.elapsedRealtime()
+            LocalTranscriptionProvider(LocalTranscriptionProvider.modelDir(appContext, model)).preload(language)
+            Log.i(LATENCY_LOG_TAG, "phase=localPreload model=$model ms=${SystemClock.elapsedRealtime() - startedAt}")
+        }
     }
 
     private fun warmUp(account: ProviderAccount, apiKey: String = account.apiKey) {

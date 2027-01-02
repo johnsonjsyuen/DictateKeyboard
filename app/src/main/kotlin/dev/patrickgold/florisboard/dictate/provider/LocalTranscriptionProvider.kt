@@ -32,6 +32,10 @@ import kotlinx.coroutines.ensureActive
 import kotlin.coroutines.CoroutineContext
 import kotlin.coroutines.EmptyCoroutineContext
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.withContext
 import java.io.File
 import java.util.concurrent.Executors
@@ -83,6 +87,9 @@ class LocalTranscriptionProvider(
      */
     private val tighteningSymbols: String = TranscriptJoin.DEFAULT_TIGHTENING_SYMBOLS,
 ) : TranscriptionProvider {
+
+    /** The catalog id of the model this provider transcribes with. */
+    val modelId: String get() = modelDir.name
 
     /** When the current decode started, as a [System.nanoTime] stamp. Set once per [transcribe] call. */
     private var startedNanos: Long = 0L
@@ -164,9 +171,7 @@ class LocalTranscriptionProvider(
             )
         }
 
-        // Honor the user's chosen input language like the cloud providers do; null/blank → Whisper
-        // auto-detect. Whisper expects the base ISO code (e.g. "de"), so drop any region suffix.
-        val language = request.language?.substringBefore('-')?.takeIf { it.isNotBlank() }.orEmpty()
+        val language = recognizerLanguage(request.language)
 
         if (streaming) {
             return TranscriptionResult(tightened(transcribeStreaming(samples)))
@@ -204,6 +209,40 @@ class LocalTranscriptionProvider(
         }
 
         return TranscriptionResult(tightened(text))
+    }
+
+    /**
+     * Loads this model into the recognizer cache and hands it straight back, so the next [transcribe] finds
+     * it in memory (#449). Meant for the moment a recording starts: the idle unload frees the model after a
+     * few minutes, and the first dictation after a pause used to pay the whole load after the stop —
+     * seconds for a 670 MB Parakeet or 1.5 GB Cohere model, spent watching a spinner. [language] must be
+     * what the transcription will be asked for, since it is part of the cache key for the models that take
+     * one; a [transcribe] that arrives while this is still loading waits on [LocalBatchExecution] for the
+     * rest of it instead of loading a second copy. Never throws (except cooperative cancellation): a model
+     * that cannot be loaded here is loaded, and reported, by the transcription as before.
+     */
+    suspend fun preload(language: String?) = withContext(Dispatchers.Default) {
+        if (requiredFiles(modelDir.name).any { !File(modelDir, it).exists() }) return@withContext
+        LocalBatchExecution.run {
+            try {
+                if (LocalModelCatalog.isStreaming(modelDir.name)) {
+                    OnlineRecognizerCache.acquire(modelDir, numThreads)
+                    OnlineRecognizerCache.endUse()
+                } else {
+                    RecognizerCache.acquire(
+                        modelDir,
+                        numThreads,
+                        recognizerLanguage(language),
+                        updateLanguage = false,
+                    )
+                    RecognizerCache.endUse()
+                }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (_: Throwable) {
+                // Intentionally ignored: transcribe() will retry and surface any load failure.
+            }
+        }
     }
 
     /**
@@ -455,6 +494,14 @@ class LocalTranscriptionProvider(
         }
 
         /**
+         * Honours the user's chosen input language like the cloud providers do; null/blank means Whisper's
+         * auto-detect. Whisper expects the base ISO code (e.g. "de"), so any region suffix is dropped.
+         * Shared by [transcribe], [preload], and [RecognizerCache] so they ask the cache for the same entry.
+         */
+        internal fun recognizerLanguage(language: String?): String =
+            language?.substringBefore('-')?.takeIf { it.isNotBlank() }.orEmpty()
+
+        /**
          * Frees the cached on-device recognizer from RAM now (model weights range from ~100 MB to ~1.5 GB, so
          * keeping one loaded while the user isn't dictating is wasteful). Called on Android memory-pressure
          * signals (`onTrimMemory`). Safe anytime: if a transcription is in flight it frees right after it
@@ -463,6 +510,19 @@ class LocalTranscriptionProvider(
         fun unloadCachedModel() {
             RecognizerCache.unload()
             OnlineRecognizerCache.unload() // the live streaming model (#233) is just as big
+        }
+
+        private val resident = MutableStateFlow<Set<String>>(emptySet())
+
+        /**
+         * The models whose recognizer is in RAM and ready to decode, by id: at most one batch model and one
+         * live one. A model is not in here while it is being loaded, only once the load is done, so the
+         * Smartbar's phone icon can tell "loading the model" from "decoding" during *Transcribing…*.
+         */
+        val residentModels: StateFlow<Set<String>> = resident.asStateFlow()
+
+        internal fun markResident(modelId: String, loaded: Boolean) {
+            resident.update { if (loaded) it + modelId else it - modelId }
         }
 
         /**
@@ -481,9 +541,11 @@ class LocalTranscriptionProvider(
  * into native memory (~1s+ for Whisper tiny), so we keep it alive between transcriptions and only rebuild
  * when the model directory changes. Access is serialized; the app transcribes one clip at a time.
  */
-private object RecognizerCache {
+internal object RecognizerCache {
     private var key: String? = null
     private var recognizer: LocalBatchRecognizer? = null
+    /** The id of the model [recognizer] was built from, as reported in [LocalTranscriptionProvider.residentModels]. */
+    private var modelId: String? = null
 
     // A borrowed recognizer must never be freed mid-decode: [acquire]/[endUse] track active users, and an
     // [unload] request while in use is deferred until the last user returns.
@@ -498,8 +560,79 @@ private object RecognizerCache {
     }
     private var idleFuture: ScheduledFuture<*>? = null
 
+    internal fun cacheKey(
+        modelDir: File,
+        numThreads: Int,
+        language: String?,
+        preferOpenClHybrid: Boolean = LocalTranscriptionProvider.shouldUseOpenClHybrid(
+            modelDir.name,
+            Build.MANUFACTURER,
+            Build.MODEL,
+        ),
+        openClCacheDir: File? = if (preferOpenClHybrid) {
+            LocalTranscriptionProvider.resolveOpenClCacheDir(modelDir)
+        } else {
+            null
+        },
+    ): String {
+        val kind = LocalModelCatalog.kindOf(modelDir.name)
+        // Language is baked into the Whisper, Canary, and SenseVoice configs at build time, so it is part
+        // of the cache key (switching the input language rebuilds the recognizer; ~1s). A transducer
+        // decodes the audio as-is and ignores the language, Dolphin's config has no language field at all,
+        // and the GGUF runtime takes the language on every decode, so it stays out of the key for those —
+        // otherwise switching languages would throw a model of up to 1.5 GB away for nothing. Thread count,
+        // OpenCL hybrid mode, and shader cache dir are part of the key so preload() and transcribe() always
+        // resolve the exact same entry.
+        val languageless = kind == LocalModelKind.NEMO_TRANSDUCER || kind == LocalModelKind.DOLPHIN ||
+            kind.crispAsrBackend != null
+        val langPart = if (languageless) "" else LocalTranscriptionProvider.recognizerLanguage(language)
+        val cacheDirPart = if (preferOpenClHybrid) openClCacheDir?.absolutePath.orEmpty() else ""
+        return "${modelDir.absolutePath}|$langPart|$numThreads|$preferOpenClHybrid|$cacheDirPart"
+    }
+
     @Synchronized
-    fun acquire(modelDir: File, numThreads: Int, language: String): LocalBatchRecognizer {
+    fun acquire(
+        modelDir: File,
+        numThreads: Int,
+        language: String,
+        updateLanguage: Boolean = true,
+    ): LocalBatchRecognizer = acquireWith(
+        modelDir = modelDir,
+        numThreads = numThreads,
+        language = language,
+        updateLanguage = updateLanguage,
+        builder = ::buildRecognizer,
+    )
+
+    @Synchronized
+    internal fun acquireWith(
+        modelDir: File,
+        numThreads: Int,
+        language: String,
+        updateLanguage: Boolean = true,
+        preferOpenClHybrid: Boolean = LocalTranscriptionProvider.shouldUseOpenClHybrid(
+            modelDir.name,
+            Build.MANUFACTURER,
+            Build.MODEL,
+        ),
+        openClCacheDir: File? = if (preferOpenClHybrid) {
+            LocalTranscriptionProvider.resolveOpenClCacheDir(modelDir)
+        } else {
+            null
+        },
+        builder: (
+            encoder: File,
+            decoder: File,
+            tokens: File,
+            joiner: File,
+            model: File,
+            kind: LocalModelKind,
+            numThreads: Int,
+            language: String,
+            preferOpenClHybrid: Boolean,
+            openClCacheDir: File?,
+        ) -> LocalBatchRecognizer,
+    ): LocalBatchRecognizer {
         // In use again → cancel any pending idle unload.
         idleFuture?.cancel(false)
         idleFuture = null
@@ -512,34 +645,17 @@ private object RecognizerCache {
         // The model says which recognizer it needs (#255). A joiner used to be the tell, but Canary has
         // Whisper's file shape and neither config; the directory name is the model id.
         val kind = LocalModelCatalog.kindOf(modelDir.name)
-
-        // Language is baked into the Whisper and Canary configs at build time, so it is part of the cache
-        // key (switching the input language rebuilds the recognizer; ~1s). A transducer decodes the audio
-        // as-is and ignores the language, Dolphin's config has no language field at all, and the GGUF
-        // runtime takes the language on every decode (below), so it stays out of the key for those —
-        // otherwise switching languages would throw a model of up to 1.5 GB away for nothing. Thread count
-        // is part of the key for the native GGUF runtime.
-        val languageless = kind == LocalModelKind.NEMO_TRANSDUCER || kind == LocalModelKind.DOLPHIN ||
-            kind.crispAsrBackend != null
-        val preferOpenClHybrid = LocalTranscriptionProvider.shouldUseOpenClHybrid(
-            modelDir.name,
-            Build.MANUFACTURER,
-            Build.MODEL,
-        )
-        val openClCacheDir = if (preferOpenClHybrid) {
-            LocalTranscriptionProvider.resolveOpenClCacheDir(modelDir)
-        } else {
-            null
-        }
-        val cacheKey = modelDir.absolutePath + "|" + (if (languageless) "" else language) + "|" + numThreads + "|" + preferOpenClHybrid
+        val normalizedLanguage = LocalTranscriptionProvider.recognizerLanguage(language)
+        val cacheKey = cacheKey(modelDir, numThreads, normalizedLanguage, preferOpenClHybrid, openClCacheDir)
         val existing = recognizer
         val rec = if (existing != null && cacheKey == key) {
             existing
         } else {
-            existing?.release()
-            recognizer = null
-            key = null
-            buildRecognizer(
+            check(activeUsers == 0) {
+                "Cannot replace active local recognizer '$modelId' while $activeUsers user(s) are decoding"
+            }
+            freeNow()
+            builder(
                 encoder,
                 decoder,
                 tokens,
@@ -547,15 +663,19 @@ private object RecognizerCache {
                 model,
                 kind,
                 numThreads,
-                language,
+                normalizedLanguage,
                 preferOpenClHybrid,
                 openClCacheDir,
             ).also {
                 recognizer = it
                 key = cacheKey
+                modelId = modelDir.name
+                LocalTranscriptionProvider.markResident(modelDir.name, loaded = true)
             }
         }
-        (rec as? CrispAsrGgufRecognizer)?.language = language
+        if (updateLanguage) {
+            (rec as? CrispAsrGgufRecognizer)?.language = normalizedLanguage
+        }
         // A fresh use cancels any pending unload for the now-current model and marks it in use.
         releasePending = false
         activeUsers++
@@ -588,6 +708,8 @@ private object RecognizerCache {
         recognizer?.release()
         recognizer = null
         key = null
+        modelId?.let { LocalTranscriptionProvider.markResident(it, loaded = false) }
+        modelId = null
         releasePending = false
     }
 
