@@ -142,18 +142,62 @@ class LongformRecoveryTest {
     }
 
     @Test
-    fun `incomplete notice only promises History when audio actually survived pruning`() {
+    fun `failed merge prefers failed segment over larger already-transcribed segment`() = withTempDir { dir ->
+        val transcribed = File(dir, "seg0.wav").apply { writeBytes(ByteArray(340) { 1 }) }
+        val failed = File(dir, "seg1.wav").apply { writeBytes(ByteArray(120) { 2 }) }
+        val merged = File(dir, "merged.wav")
+
+        val outcome = LongformRecovery.mergeSegmentsForRecovery(
+            audioFiles = listOf(transcribed, failed),
+            needAudio = true,
+            mergedDest = merged,
+            failedFiles = setOf(failed),
+            concat = { _, out ->
+                out.writeBytes(ByteArray(16))
+                false
+            },
+        )
+        assertFalse(outcome.merged)
+        assertEquals(failed, outcome.file)
+        assertTrue(failed.exists())
+        assertFalse(transcribed.exists())
+        assertFalse(merged.exists())
+    }
+
+    @Test
+    fun `incomplete notice only promises History when complete merged audio survived pruning`() {
         assertEquals(
             LongformRecovery.IncompleteNotice.IN_HISTORY,
-            LongformRecovery.resolveIncompleteNotice(audioKeptInHistory = true, canRetainForResend = true),
+            LongformRecovery.resolveIncompleteNotice(
+                audioKeptInHistory = true,
+                audioIsComplete = true,
+                canRetainForResend = true,
+            ),
+        )
+        // Partial fallback after merge failure must NOT claim the full recording is in History.
+        assertEquals(
+            LongformRecovery.IncompleteNotice.RESEND_CHIP,
+            LongformRecovery.resolveIncompleteNotice(
+                audioKeptInHistory = true,
+                audioIsComplete = false,
+                canRetainForResend = true,
+            ),
         )
         assertEquals(
             LongformRecovery.IncompleteNotice.RESEND_CHIP,
-            LongformRecovery.resolveIncompleteNotice(audioKeptInHistory = false, canRetainForResend = true),
+            LongformRecovery.resolveIncompleteNotice(
+                audioKeptInHistory = false,
+                audioIsComplete = true,
+                canRetainForResend = true,
+            ),
         )
         assertEquals(
             LongformRecovery.IncompleteNotice.PLAIN_INCOMPLETE,
-            LongformRecovery.resolveIncompleteNotice(audioKeptInHistory = false, canRetainForResend = false),
+            LongformRecovery.resolveIncompleteNotice(
+                audioKeptInHistory = false,
+                audioIsComplete = false,
+                canRetainForResend = false,
+            ),
         )
     }
 }

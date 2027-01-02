@@ -46,6 +46,7 @@ internal object LongformRecovery {
         audioFiles: List<File>,
         needAudio: Boolean,
         mergedDest: File,
+        failedFiles: Set<File> = emptySet(),
         concat: (List<File>, File) -> Boolean = { inputs, out -> AudioConcat.concat(inputs, out) },
     ): MergeOutcome {
         val valid = audioFiles.filter { it.exists() && it.length() > 0L }
@@ -64,8 +65,9 @@ internal object LongformRecovery {
             return MergeOutcome(file = mergedDest, merged = true)
         }
         runCatching { mergedDest.delete() }
-        // Preserve the largest surviving segment as the recovery fallback; drop the rest.
-        val fallback = valid.maxByOrNull { it.length() }
+        // Prefer preserving the largest failed (missing-text) segment over an already-transcribed one.
+        val validFailed = valid.filter { it in failedFiles }
+        val fallback = (if (validFailed.isNotEmpty()) validFailed else valid).maxByOrNull { it.length() }
         valid.forEach { if (it != fallback) runCatching { it.delete() } }
         return MergeOutcome(file = fallback, merged = false)
     }
@@ -138,9 +140,11 @@ internal object LongformRecovery {
 
     fun resolveIncompleteNotice(
         audioKeptInHistory: Boolean,
+        audioIsComplete: Boolean,
         canRetainForResend: Boolean,
     ): IncompleteNotice = when {
-        audioKeptInHistory -> IncompleteNotice.IN_HISTORY
+        // Never advertise a partial fallback fragment as "recording in History" when concat failed.
+        audioKeptInHistory && audioIsComplete -> IncompleteNotice.IN_HISTORY
         canRetainForResend -> IncompleteNotice.RESEND_CHIP
         else -> IncompleteNotice.PLAIN_INCOMPLETE
     }
