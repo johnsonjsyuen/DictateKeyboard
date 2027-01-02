@@ -1863,8 +1863,9 @@ abstract class FlorisPreferenceModel : PreferenceModel() {
     override fun migrate(entry: PreferenceMigrationEntry): PreferenceMigrationEntry {
         return when (entry.key) {
 
-            // The GIF switch that never switched anything; see Gif.enabled.
-            "gif__enabled" -> entry.reset()
+            // Preserve explicit legacy GIF opt-in/opt-out choices when migrating to gif__search_enabled.
+            // Absent legacy keys stay absent and inherit the new default (true).
+            "gif__enabled" -> entry.transform(key = "gif__search_enabled")
 
             // Migrate media prefs to emoji prefs
             // Keep migration rule until: 0.6 dev cycle

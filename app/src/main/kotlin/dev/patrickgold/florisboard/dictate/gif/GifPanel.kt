@@ -127,6 +127,9 @@ fun GifPanel(
     var loadingMore by remember { mutableStateOf(false) }
     // The long-pressed GIF, if any. Its own state rather than an id, because the sheet shows it.
     var menuItem by remember { mutableStateOf<GifItem?>(null) }
+    LaunchedEffect(hasKey) {
+        if (!hasKey) menuItem = null
+    }
     val gridState = rememberLazyStaggeredGridState()
     // The recents row scrolls independently of the grid, and its GIFs animate independently too.
     val recentsState = rememberLazyListState()
@@ -366,7 +369,7 @@ fun GifPanel(
                 }
             }
             val sheetItem = menuItem
-            if (sheetItem != null) {
+            if (hasKey && sheetItem != null) {
                 MediaActionOverlay(
                     onDismiss = { menuItem = null },
                     preview = {

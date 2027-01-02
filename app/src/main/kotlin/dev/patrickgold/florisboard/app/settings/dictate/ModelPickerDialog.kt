@@ -93,15 +93,19 @@ fun ModelPickerDialog(
         loading = true
         error = null
         try {
-            val models = OpenAiCompatibleClient
-                .from(
-                    preset, apiKey,
-                    baseUrlOverride = preset.baseUrl,
-                    trustUserCerts = trustUserCerts,
-                    proxy = prefs.dictate.dictateProxyConfig(),
-                    timeoutSeconds = prefs.dictate.requestTimeout.get().toLong(),
-                )
-                .listModels()
+            val proxyConfig = prefs.dictate.dictateProxyConfig()
+            val timeoutSeconds = prefs.dictate.requestTimeout.get().toLong()
+            val models = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+                OpenAiCompatibleClient
+                    .from(
+                        preset, apiKey,
+                        baseUrlOverride = preset.baseUrl,
+                        trustUserCerts = trustUserCerts,
+                        proxy = proxyConfig,
+                        timeoutSeconds = timeoutSeconds,
+                    )
+                    .listModels()
+            }
             val ids = models.map { it.id }
             val audioIds = models.filter { it.acceptsAudioInput }.map { it.id }
             val sttIds = models.filter { it.isTranscriptionModel }.map { it.id }

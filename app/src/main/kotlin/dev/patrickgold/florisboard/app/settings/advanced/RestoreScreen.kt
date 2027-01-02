@@ -181,9 +181,7 @@ fun RestoreScreen() = FlorisScreen {
 
     val restoreFilesSelector = remember { Backup.FilesSelector() }
     var importStrategy by remember { mutableStateOf(ImportStrategy.Merge) }
-    // TODO: rememberCoroutineScope() is unusable because it provides the scope in a cancelled state, which does
-    //  not make sense at all. I suspect that this is a bug and once it is resolved we can use it here again.
-    val restoreScope = remember { CoroutineScope(Dispatchers.Main) }
+    val restoreScope = remember { CoroutineScope(Dispatchers.Main + kotlinx.coroutines.SupervisorJob()) }
     var restoreWorkspace by remember {
         mutableStateOf<CacheManager.BackupAndRestoreWorkspace?>(null)
     }
@@ -195,20 +193,36 @@ fun RestoreScreen() = FlorisScreen {
     var unlockReveal by remember { mutableStateOf(false) }
     var unlockErrorId by remember { mutableStateOf<Int?>(null) }
     var unlocking by remember { mutableStateOf(false) }
+    var restoring by remember { mutableStateOf(false) }
+    // Coordinates disposal against active unlock/restore jobs so a workspace is never deleted
+    // underneath an active operation, while still guaranteeing cleanup once any running worker ends.
+    var activeOpJob by remember { mutableStateOf<kotlinx.coroutines.Job?>(null) }
+    var disposed by remember { mutableStateOf(false) }
 
     DisposableEffect(Unit) {
         onDispose {
-            runCatching { restoreWorkspace?.close() }
+            disposed = true
+            val runningJob = activeOpJob
+            val ownedWorkspace = restoreWorkspace
+            restoreWorkspace = null
+            if (runningJob != null && runningJob.isActive) {
+                runningJob.cancel()
+                runningJob.invokeOnCompletion {
+                    runCatching { ownedWorkspace?.close() }
+                }
+            } else {
+                runCatching { ownedWorkspace?.close() }
+            }
         }
     }
 
     val restoreDataFromFileSystemLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.GetContent(),
         onResult = { uri ->
-            if (uri == null) return@rememberLauncherForActivityResult
+            if (uri == null || unlocking || restoring || disposed) return@rememberLauncherForActivityResult
             var pendingWorkspace: CacheManager.BackupAndRestoreWorkspace? = null
             runCatching {
-                restoreWorkspace?.close()
+                runCatching { restoreWorkspace?.close() }
                 restoreWorkspace = null
                 archiveLocked = false
                 unlockPassword = ""
@@ -237,54 +251,63 @@ fun RestoreScreen() = FlorisScreen {
     // Off the main thread: the key alone takes about a second to derive, and the payload can run to
     // hundreds of megabytes. A wrong password leaves the archive locked and the password in the field.
     fun unlock(workspace: CacheManager.BackupAndRestoreWorkspace) {
-        if (unlocking || unlockPassword.isEmpty()) return
+        if (unlocking || restoring || disposed || unlockPassword.isEmpty()) return
         unlocking = true
         unlockErrorId = null
         val password = unlockPassword
-        restoreScope.launch {
-            val result = withContext(Dispatchers.IO) {
-                runCatching {
-                    val plainArchive = workspace.inputDir.subFile(Restore.DECRYPTED_ARCHIVE_FILE_NAME)
-                    try {
-                        BackupEncryption.decrypt(workspace.zipFile, password, plainArchive)
-                        workspace.readArchive(plainArchive)
-                    } catch (t: Throwable) {
-                        workspace.outputDir.deleteContentsRecursively()
-                        throw t
-                    } finally {
-                        plainArchive.delete()
+        activeOpJob = restoreScope.launch {
+            try {
+                val result = withContext(Dispatchers.IO) {
+                    runCatching {
+                        val plainArchive = workspace.inputDir.subFile(Restore.DECRYPTED_ARCHIVE_FILE_NAME)
+                        try {
+                            BackupEncryption.decrypt(workspace.zipFile, password, plainArchive)
+                            workspace.readArchive(plainArchive)
+                        } catch (t: Throwable) {
+                            workspace.outputDir.deleteContentsRecursively()
+                            throw t
+                        } finally {
+                            plainArchive.delete()
+                        }
                     }
                 }
-            }
-            unlocking = false
-            result.onSuccess {
-                unlockPassword = ""
-                archiveLocked = false
-            }.onFailure { error ->
-                when (error) {
-                    is BackupEncryption.WrongPasswordException -> {
-                        unlockErrorId = R.string.backup_and_restore__restore__wrong_password
+                if (disposed || restoreWorkspace !== workspace) return@launch
+                result.onSuccess {
+                    unlockPassword = ""
+                    archiveLocked = false
+                }.onFailure { error ->
+                    when (error) {
+                        is BackupEncryption.WrongPasswordException -> {
+                            unlockErrorId = R.string.backup_and_restore__restore__wrong_password
+                        }
+                        is BackupEncryption.UnreadableArchiveException -> {
+                            unlockErrorId = R.string.backup_and_restore__restore__encrypted_unreadable
+                        }
+                        else -> context.showLongToast(
+                            R.string.backup_and_restore__restore__failure,
+                            "error_message" to error.localizedMessage,
+                        )
                     }
-                    is BackupEncryption.UnreadableArchiveException -> {
-                        unlockErrorId = R.string.backup_and_restore__restore__encrypted_unreadable
-                    }
-                    else -> context.showLongToast(
-                        R.string.backup_and_restore__restore__failure,
-                        "error_message" to error.localizedMessage,
-                    )
                 }
+            } finally {
+                unlocking = false
+                if (activeOpJob === coroutineContext[kotlinx.coroutines.Job]) activeOpJob = null
             }
         }
     }
 
-    suspend fun performRestore() {
-        val workspace = restoreWorkspace!!
-        val shouldReset = importStrategy == ImportStrategy.Erase
-        if (restoreFilesSelector.glideLearning) {
+    suspend fun performRestore(
+        workspace: CacheManager.BackupAndRestoreWorkspace,
+        strategy: ImportStrategy,
+        snapshot: BackupSelectionSnapshot,
+    ) {
+        val shouldReset = strategy == ImportStrategy.Erase
+        check(workspace.outputDir.exists()) { "Restore workspace is no longer available" }
+        if (snapshot.glideLearning) {
             val file = workspace.outputDir.subFile(Backup.GLIDE_FILE)
             if (file.isFile) file.inputStream().use { GlideLearningStore.restore(context, it, replace = shouldReset) }
         }
-        if (restoreFilesSelector.jetprefDatastore) {
+        if (snapshot.jetprefDatastore) {
             val file = workspace.outputDir
                 .subDir(AndroidAppDataStorage.JETPREF_DIR_NAME)
                 .subFile("${FlorisPreferenceModel.NAME}.${AndroidAppDataStorage.JETPREF_FILE_EXT}")
@@ -293,12 +316,12 @@ fun RestoreScreen() = FlorisScreen {
                 // The keyring is a single preference, so merging an archive whose keys were left out would
                 // replace real keys with nothing (issue #367). Fill its gaps from what is already here on
                 // the way in. Erase is left alone: wiping is what that mode was chosen for.
-                val reader = if (importStrategy == ImportStrategy.Merge) {
+                val reader = if (strategy == ImportStrategy.Merge) {
                     SecretPreservingReader(fileBasedStorage, prefs.dictate.providerAccounts.get())
                 } else {
                     fileBasedStorage
                 }
-                FlorisPreferenceStore.import(importStrategy, reader).getOrThrow()
+                FlorisPreferenceStore.import(strategy, reader).getOrThrow()
             }
             // The symbol pages are one setting (issue #342): restored whole, never merged key by key. An
             // archive without them had every key at its default, which only Erase takes literally.
@@ -309,7 +332,7 @@ fun RestoreScreen() = FlorisScreen {
                 shouldReset -> CustomSymbolsStore.set(context, CustomSymbols())
             }
         }
-        if (restoreFilesSelector.dictatePrompts) {
+        if (snapshot.dictatePrompts) {
             val promptsFile = workspace.outputDir.subDir("dictate").subFile(Backup.DICTATE_PROMPTS_JSON_NAME)
             if (promptsFile.exists()) {
                 val prompts = promptsFile.readJson<List<PromptModel>>()
@@ -323,7 +346,7 @@ fun RestoreScreen() = FlorisScreen {
                 }
             }
         }
-        if (restoreFilesSelector.dictateHistory) {
+        if (snapshot.dictateHistory) {
             // Older backups (before the history feature) simply have no such file → skipped, staying
             // compatible. Erase replaces the store, Merge appends.
             val dictateDir = workspace.outputDir.subDir("dictate")
@@ -336,7 +359,7 @@ fun RestoreScreen() = FlorisScreen {
                 )
             }
         }
-        if (restoreFilesSelector.personalDictionary) {
+        if (snapshot.personalDictionary) {
             // Older backups have no such directory → skipped, same as every other component here.
             val dictionaryDir = workspace.outputDir.subDir(Backup.DICTIONARY_DIR)
             val personalFile = dictionaryDir.subFile(Backup.PERSONAL_DICTIONARY_JSON_NAME)
@@ -370,81 +393,77 @@ fun RestoreScreen() = FlorisScreen {
             }
         }
         val workspaceFilesDir = workspace.outputDir.subDir("files")
-        if (restoreFilesSelector.imeKeyboard) {
+        if (snapshot.imeKeyboard) {
             val srcDir = workspaceFilesDir.subDir(ExtensionManager.IME_KEYBOARD_PATH)
             val dstDir = context.filesDir.subDir(ExtensionManager.IME_KEYBOARD_PATH)
-            if (shouldReset) {
-                dstDir.deleteContentsRecursively()
-            }
             if (srcDir.exists()) {
+                if (shouldReset) dstDir.deleteContentsRecursively()
                 srcDir.copyRecursively(dstDir, overwrite = true)
             }
         }
-        if (restoreFilesSelector.imeTheme) {
+        if (snapshot.imeTheme) {
             val srcDir = workspaceFilesDir.subDir(ExtensionManager.IME_THEME_PATH)
             val dstDir = context.filesDir.subDir(ExtensionManager.IME_THEME_PATH)
-            if (shouldReset) {
-                dstDir.deleteContentsRecursively()
-            }
             if (srcDir.exists()) {
+                if (shouldReset) dstDir.deleteContentsRecursively()
                 srcDir.copyRecursively(dstDir, overwrite = true)
             }
         }
-        val clipboardManager = context.clipboardManager().value
-        // Erase replaces what is ticked. An unticked clipboard is not part of this restore, and it used to be
-        // wiped all the same.
-        if (shouldReset && restoreFilesSelector.provideClipboardItems()) {
-            clipboardManager.clearFullHistory()
-            ClipboardFileStorage.resetClipboardFileStorage(context)
-        }
-
-        if (restoreFilesSelector.provideClipboardItems()) {
+        if (snapshot.provideClipboardItems()) {
+            val clipboardManager = context.clipboardManager().value
             val clipboardFilesDir = workspace.outputDir.subDir("clipboard")
+            val replaceTypes = mutableSetOf<ItemType>()
+            val itemsToRestore = mutableListOf<ClipboardItem>()
 
-            if (restoreFilesSelector.clipboardTextItems) {
+            if (snapshot.clipboardTextItems) {
                 val clipboardItems = clipboardFilesDir.subFile(Backup.CLIPBOARD_TEXT_ITEMS_JSON_NAME)
                 if (clipboardItems.exists()) {
-                    val clipboardItemsList = clipboardItems.readJson<List<ClipboardItem>>()
-                    clipboardManager.restoreHistory(items = clipboardItemsList.filter { it.type == ItemType.TEXT })
+                    if (shouldReset) replaceTypes.add(ItemType.TEXT)
+                    itemsToRestore.addAll(
+                        clipboardItems.readJson<List<ClipboardItem>>().filter { it.type == ItemType.TEXT }
+                    )
                 }
             }
-            if (restoreFilesSelector.clipboardImageItems) {
+            if (snapshot.clipboardImageItems) {
                 val clipboardItems = clipboardFilesDir.subFile(Backup.CLIPBOARD_IMAGES_JSON_NAME)
                 if (clipboardItems.exists()) {
-                    val clipboardItemsList = clipboardItems.readJson<List<ClipboardItem>>()
-                    for (item in clipboardItemsList.filter { it.type == ItemType.IMAGE }) {
+                    if (shouldReset) replaceTypes.add(ItemType.IMAGE)
+                    val images = clipboardItems.readJson<List<ClipboardItem>>().filter { it.type == ItemType.IMAGE }
+                    for (item in images) {
                         ClipboardFileStorage.insertFileFromBackupIfNotExisting(
                             context,
                             clipboardFilesDir.subFile(
                                 relPath = "${ClipboardFileStorage.CLIPBOARD_FILES_PATH}/${
-                                    item.uri!!.path!!.split(
-                                        '/'
-                                    ).last()
+                                    item.uri!!.path!!.split('/').last()
                                 }"
                             )
                         )
                     }
-                    clipboardManager.restoreHistory(items = clipboardItemsList.filter { it.type == ItemType.IMAGE })
+                    itemsToRestore.addAll(images)
                 }
             }
-            if (restoreFilesSelector.clipboardVideoItems) {
+            if (snapshot.clipboardVideoItems) {
                 val clipboardItems = clipboardFilesDir.subFile(Backup.CLIPBOARD_VIDEO_JSON_NAME)
                 if (clipboardItems.exists()) {
-                    val clipboardItemsList = clipboardItems.readJson<List<ClipboardItem>>()
-                    for (item in clipboardItemsList.filter { it.type == ItemType.VIDEO }) {
+                    if (shouldReset) replaceTypes.add(ItemType.VIDEO)
+                    val videos = clipboardItems.readJson<List<ClipboardItem>>().filter { it.type == ItemType.VIDEO }
+                    for (item in videos) {
                         ClipboardFileStorage.insertFileFromBackupIfNotExisting(
                             context,
                             clipboardFilesDir.subFile(
                                 relPath = "${ClipboardFileStorage.CLIPBOARD_FILES_PATH}/${
-                                    item.uri!!.path!!.split(
-                                        '/'
-                                    ).last()
+                                    item.uri!!.path!!.split('/').last()
                                 }"
                             )
                         )
                     }
-                    clipboardManager.restoreHistory(items = clipboardItemsList.filter { it.type == ItemType.VIDEO })
+                    itemsToRestore.addAll(videos)
                 }
+            }
+            // Replace ONLY the ticked categories whose backup data is present, awaiting deletion before
+            // inserting so unticked categories (and their media files) remain untouched.
+            if (replaceTypes.isNotEmpty() || itemsToRestore.isNotEmpty()) {
+                clipboardManager.restoreTypesSequential(replaceTypes, itemsToRestore)
             }
         }
     }
@@ -454,34 +473,66 @@ fun RestoreScreen() = FlorisScreen {
             ButtonBarSpacer()
             ButtonBarTextButton(
                 onClick = {
-                    restoreWorkspace?.close()
+                    val running = activeOpJob
+                    val owned = restoreWorkspace
+                    restoreWorkspace = null
+                    if (running != null && running.isActive) {
+                        running.cancel()
+                        running.invokeOnCompletion { runCatching { owned?.close() } }
+                    } else {
+                        runCatching { owned?.close() }
+                    }
                     navController.navigateUp()
                 },
                 text = stringRes(R.string.action__cancel),
             )
             ButtonBarButton(
                 onClick = {
-                    restoreScope.launch(Dispatchers.Main) {
+                    if (restoring || unlocking || disposed) return@ButtonBarButton
+                    val workspace = restoreWorkspace ?: return@ButtonBarButton
+                    val snapshot = BackupSelectionSnapshot.capture(
+                        selector = restoreFilesSelector,
+                        destination = Backup.Destination.FILE_SYS,
+                        passwordProtected = false,
+                        password = "",
+                        passwordRepeat = "",
+                    ) ?: return@ButtonBarButton
+                    val strategy = importStrategy
+                    restoring = true
+                    restoreWorkspace = null
+                    activeOpJob = restoreScope.launch(Dispatchers.Main) {
+                        var succeeded = false
+                        var failure: Throwable? = null
                         try {
-                            performRestore()
-                            // Done with the unpacked archive. Nothing else ever clears it, and what it holds
-                            // is readable, keys included — for a password-protected archive, the only
-                            // readable copy there is (issue #470).
-                            restoreWorkspace?.close()
-                            restoreWorkspace = null
-                            context.showLongToast(R.string.backup_and_restore__restore__success)
-                            navController.navigateUp()
+                            performRestore(workspace, strategy, snapshot)
+                            succeeded = true
+                        } catch (c: kotlinx.coroutines.CancellationException) {
+                            throw c
                         } catch (e: Throwable) {
                             e.printStackTrace()
+                            failure = e
+                        } finally {
+                            // Always wipe the unpacked plaintext archive (keys included) once the restore
+                            // finishes, fails, or is cancelled (issue #470).
+                            runCatching { workspace.close() }
+                            restoring = false
+                            if (activeOpJob === coroutineContext[kotlinx.coroutines.Job]) activeOpJob = null
+                        }
+                        if (disposed) return@launch
+                        if (succeeded) {
+                            context.showLongToast(R.string.backup_and_restore__restore__success)
+                            navController.navigateUp()
+                        } else if (failure != null) {
                             context.showLongToast(
                                 R.string.backup_and_restore__restore__failure,
-                                "error_message" to e.localizedMessage,
+                                "error_message" to failure.localizedMessage,
                             )
                         }
                     }
                 },
                 text = stringRes(R.string.action__restore),
-                enabled = restoreWorkspace != null && !archiveLocked && restoreWorkspace?.restoreErrorId == null,
+                enabled = !restoring && !unlocking && restoreWorkspace != null && !archiveLocked &&
+                    restoreWorkspace?.restoreErrorId == null && restoreFilesSelector.atLeastOneSelected(),
             )
         }
     }
@@ -493,21 +544,24 @@ fun RestoreScreen() = FlorisScreen {
         ) {
             RadioListItem(
                 onClick = {
-                    importStrategy = ImportStrategy.Merge
+                    if (!restoring && !unlocking) importStrategy = ImportStrategy.Merge
                 },
                 selected = importStrategy == ImportStrategy.Merge,
                 text = stringRes(R.string.backup_and_restore__restore__mode_merge),
+                enabled = !restoring && !unlocking,
             )
             RadioListItem(
                 onClick = {
-                    importStrategy = ImportStrategy.Erase
+                    if (!restoring && !unlocking) importStrategy = ImportStrategy.Erase
                 },
                 selected = importStrategy == ImportStrategy.Erase,
                 text = stringRes(R.string.backup_and_restore__restore__mode_erase_and_overwrite),
+                enabled = !restoring && !unlocking,
             )
         }
         FlorisOutlinedButton(
             onClick = {
+                if (restoring || unlocking) return@FlorisOutlinedButton
                 runCatching {
                     restoreDataFromFileSystemLauncher.launch("*/*")
                 }.onFailure { error ->
@@ -521,8 +575,8 @@ fun RestoreScreen() = FlorisScreen {
                 .padding(vertical = 16.dp)
                 .align(Alignment.CenterHorizontally),
             text = stringRes(R.string.action__select_file),
-            // Not while an archive is being unlocked: it would close the workspace that is being read.
-            enabled = !unlocking,
+            // Not while an archive is being unlocked or restored: it would close the active workspace.
+            enabled = !unlocking && !restoring,
         )
         val workspace = restoreWorkspace
         if (workspace == null) {
@@ -642,6 +696,7 @@ fun RestoreScreen() = FlorisScreen {
                     filesSelector = restoreFilesSelector,
                     title = stringRes(R.string.backup_and_restore__restore__files),
                     showCredentials = false,
+                    enabled = !restoring && !unlocking,
                 )
             }
         }

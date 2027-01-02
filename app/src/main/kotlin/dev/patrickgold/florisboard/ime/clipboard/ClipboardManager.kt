@@ -92,6 +92,47 @@ internal fun classifySystemClipEvent(
     else -> SystemClipEvent.REPEATED_COPY
 }
 
+internal data class ClipboardRestorePlan(
+    val itemsToClose: List<ClipboardItem>,
+    val typesToDelete: Set<ItemType>,
+    val itemsToInsert: List<ClipboardItem>,
+)
+
+/**
+ * Pure plan for restoring clipboard items while replacing only [replaceTypes].
+ * Any URI that also appears in [incoming] is excluded from [itemsToClose] so media files
+ * restored into storage beforehand are never deleted when replacing a category.
+ */
+internal fun planClipboardRestore(
+    existing: List<ClipboardItem>,
+    replaceTypes: Set<ItemType>,
+    incoming: List<ClipboardItem>,
+): ClipboardRestorePlan {
+    val protectedUris = incoming.mapNotNull { it.uri }.toSet()
+    val itemsToClose = if (replaceTypes.isEmpty()) {
+        emptyList()
+    } else {
+        existing.filter { it.type in replaceTypes && (it.uri == null || it.uri !in protectedUris) }
+    }
+    val remaining = existing
+        .filter { it.type !in replaceTypes }
+        .map { it.copy(id = 0) }
+        .toMutableSet()
+    val itemsToInsert = buildList {
+        for (item in incoming) {
+            val normalized = item.copy(id = 0)
+            if (remaining.add(normalized)) {
+                add(normalized)
+            }
+        }
+    }
+    return ClipboardRestorePlan(
+        itemsToClose = itemsToClose,
+        typesToDelete = replaceTypes,
+        itemsToInsert = itemsToInsert,
+    )
+}
+
 /**
  * [ClipboardManager] manages the clipboard and clipboard history.
  *
@@ -486,6 +527,28 @@ class ClipboardManager(
         }
     }
 
+
+    /**
+     * Sequentially replaces any categories in [replaceTypes] (leaving unticked categories and their
+     * media files intact) and then inserts [items], guaranteeing delete-before-insert ordering.
+     */
+    suspend fun restoreTypesSequential(
+        replaceTypes: Set<ItemType>,
+        items: List<ClipboardItem>,
+    ) = withContext(ioScope.coroutineContext) {
+        val dao = clipHistoryDao ?: return@withContext
+        val existingAll = dao.getAll()
+        val plan = planClipboardRestore(existingAll, replaceTypes, items)
+        for (item in plan.itemsToClose) {
+            item.close(appContext)
+        }
+        for (type in plan.typesToDelete) {
+            dao.deleteAllFromType(type)
+        }
+        for (item in plan.itemsToInsert) {
+            dao.insert(item)
+        }
+    }
 
     /**
      * Restore the clipboard history from a [List]

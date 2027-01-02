@@ -53,6 +53,7 @@ object GifManager {
      * returns it, or null on failure.
      */
     private suspend fun download(context: Context, item: GifItem): File? = withContext(Dispatchers.IO) {
+        if (!prefs.gif.enabled.get()) return@withContext null
         try {
             val dir = File(context.cacheDir, "gif-media").apply { mkdirs() }
             val safeName = item.id.filter { it.isLetterOrDigit() || it == '-' || it == '_' }
