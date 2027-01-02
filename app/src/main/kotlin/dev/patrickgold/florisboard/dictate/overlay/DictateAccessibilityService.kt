@@ -140,6 +140,7 @@ class DictateAccessibilityService : AccessibilityService() {
     override fun onServiceConnected() {
         super.onServiceConnected()
         instance = this
+        _running.value = true
         flogDebug { "DictateAccessibilityService connected" }
         dropLeftoverForeground()
         createNotificationChannel()
@@ -185,7 +186,15 @@ class DictateAccessibilityService : AccessibilityService() {
             // transition on top of the accessibility framework's notification timeout (#222).
             AccessibilityEvent.TYPE_VIEW_FOCUSED,
             AccessibilityEvent.TYPE_VIEW_CLICKED,
-            -> updateEditableFocusImmediately()
+            -> {
+                if (DictateController.isOverlaySessionActive()) {
+                    val eventPkg = event.packageName?.toString()?.takeIf { it.isNotEmpty() && it != packageName }
+                    if (event.isPassword || (!isPackageBlocked(eventPkg) && event.source?.isPassword == true)) {
+                        DictateController.noteOverlayFieldSensitive(true)
+                    }
+                }
+                updateEditableFocusImmediately()
+            }
             // Only when the change could have moved the focus — see [windowsChangedMayMoveFocus] for the
             // burst that made the distinction necessary.
             AccessibilityEvent.TYPE_WINDOWS_CHANGED -> {
@@ -199,7 +208,12 @@ class DictateAccessibilityService : AccessibilityService() {
             }
             // This is the only subscribed event which can arrive for every keystroke. Keep it coalesced
             // so caret moves and text selection do not cause a focused-node IPC round trip per character.
-            AccessibilityEvent.TYPE_VIEW_TEXT_SELECTION_CHANGED -> scheduleFocusUpdate()
+            AccessibilityEvent.TYPE_VIEW_TEXT_SELECTION_CHANGED -> {
+                if (DictateController.isOverlaySessionActive() && event.isPassword) {
+                    DictateController.noteOverlayFieldSensitive(true)
+                }
+                scheduleFocusUpdate()
+            }
             // The one witness that says what the *user* sees. Deliberately nothing but three field
             // writes — no node fetch, which is what made a per-keystroke event expensive (#222).
             AccessibilityEvent.TYPE_VIEW_TEXT_CHANGED -> noteTextAdded(event)
@@ -341,6 +355,14 @@ class DictateAccessibilityService : AccessibilityService() {
         }
     }
 
+    private fun isPackageBlocked(pkg: String?): Boolean = !BubbleApps.allows(
+        scope = prefs.dictate.floatingButtonAppScope.get(),
+        selected = prefs.dictate.floatingButtonApps.get().toSet(),
+        pkg = pkg,
+    )
+
+    private fun isForegroundAppBlocked(): Boolean = isPackageBlocked(_foregroundPackage.value)
+
     private fun updateEditableFocus() {
         // Re-read the screen here too, not only from the broadcast: every path that can make the bubble
         // appear runs through this method, so a missed ACTION_SCREEN_ON heals on the next event instead of
@@ -356,11 +378,7 @@ class DictateAccessibilityService : AccessibilityService() {
             _foregroundPackage.value = pkg
             flogDebug { "foreground app = $pkg" }
         }
-        val blocked = !BubbleApps.allows(
-            scope = prefs.dictate.floatingButtonAppScope.get(),
-            selected = prefs.dictate.floatingButtonApps.get().toSet(),
-            pkg = _foregroundPackage.value,
-        )
+        val blocked = isForegroundAppBlocked()
         // Show the bubble whenever there is somewhere to dictate: either an editable field holds focus, or a
         // soft keyboard is physically out (covers apps whose fields don't report an accessible editable focus).
         // The keyboard is asked first because it is already known and settles the question without IPC. When
@@ -382,6 +400,12 @@ class DictateAccessibilityService : AccessibilityService() {
         if (_dictateKeyboardActive.value != dictateKeyboard) {
             _dictateKeyboardActive.value = dictateKeyboard
             flogDebug { "Dictate keyboard active = $dictateKeyboard" }
+        }
+        // During an active overlay dictation, detect mid-session focus changes into a password field
+        // immediately so password sensitivity latches and any live caption hides without waiting for
+        // finalization (even if focus later moves back to an ordinary field). Skip node IPC in blocked apps.
+        if (!blocked && DictateController.isOverlaySessionActive() && focusedFieldIsPasswordNow()) {
+            DictateController.noteOverlayFieldSensitive(true)
         }
     }
 
@@ -437,7 +461,11 @@ class DictateAccessibilityService : AccessibilityService() {
      * Falls back to appending at the end when the field reports no usable selection. Returns true when
      * the field accepted the change — some custom/legacy views do not support `ACTION_SET_TEXT`.
      */
-    private fun commitTextIntoFocused(text: String, verify: Boolean = true): Boolean {
+    private fun commitTextIntoFocused(
+        text: String,
+        verify: Boolean = true,
+        allowClipboardFallback: Boolean = true,
+    ): Boolean {
         if (text.isEmpty()) return true // silence: nothing to insert — a no-op is a success, not a failure.
 
         // The ceiling on everything this call may wait for. commitOutput runs on the main thread, so it
@@ -465,13 +493,14 @@ class DictateAccessibilityService : AccessibilityService() {
         // Chrome's address bar (#310); see [dictationTarget].
         repeat(COMMIT_ATTEMPTS) { attempt ->
             val target = dictationTarget()
+            observeTargetSensitivity(target)
             if (target != null && !target.isFocused) {
                 // Only ever a node inside the focused subtree — [dictationTarget] cannot return anything
                 // else — so this asks a field that already has focus to admit it, which is what Compose
                 // fields need before they accept ACTION_SET_TEXT (#156). It can no longer move the user's
                 // cursor to a different field (#310).
                 runCatching { target.performAction(AccessibilityNodeInfo.ACTION_FOCUS) }
-                runCatching { target.refresh() }
+                refreshAndObserveSensitivity(target)
                 // Let the input connection rebind to the field we just focused before we commit into it.
                 SystemClock.sleep(FOCUS_SETTLE_MS)
             }
@@ -540,10 +569,17 @@ class DictateAccessibilityService : AccessibilityService() {
             }
             // 3. Paste. It inserts at the field's own caret and never reads what is already there, so it
             //    is structurally incapable of prepending a placeholder — which is why it now runs ahead
-            //    of an unproven rebuild instead of last. It costs a system clipboard notice, and that is
-            //    the right trade: a notice beats a word the user never said.
+            //    of an unproven rebuild instead of last. Never use clipboard paste for sensitive/password
+            //    dictations so secrets never touch the system clipboard.
             val pasteWriteAt = SystemClock.uptimeMillis()
-            if (target != null && pasteIntoFocused(target, text)) {
+            observeTargetSensitivity(target)
+            if (target != null &&
+                DictateController.shouldAllowOverlayClipboardPaste(
+                    capturedSensitive = !allowClipboardFallback || DictateController.isOverlayFieldSensitive(),
+                    nodeIsPassword = target.isPassword,
+                ) &&
+                pasteIntoFocused(target, text)
+            ) {
                 if (!verify ||
                     landedInField(target, beforeText, null, text.length, pasteWriteAt, commitDeadline)
                 ) {
@@ -731,6 +767,24 @@ class DictateAccessibilityService : AccessibilityService() {
         return node.performAction(AccessibilityNodeInfo.ACTION_SET_SELECTION, args)
     }
 
+    private fun observeTargetSensitivity(node: AccessibilityNodeInfo?) {
+        if (node?.isPassword == true) {
+            DictateController.noteOverlayFieldSensitive(true)
+        }
+    }
+
+    /** Refreshes [node] and immediately latches overlay password sensitivity whenever `isPassword` is observed. */
+    private fun refreshAndObserveSensitivity(node: AccessibilityNodeInfo?): Boolean {
+        if (node == null) return false
+        observeTargetSensitivity(node)
+        val refreshed = refreshNodeWithSensitivityGuard(
+            refresh = { runCatching { node.refresh() }.getOrDefault(false) },
+            isPassword = { runCatching { node.isPassword }.getOrDefault(false) },
+            onSensitive = { DictateController.noteOverlayFieldSensitive(true) },
+        )
+        return refreshed
+    }
+
     /** [fieldContentFrom] over a real node, with [icContent] (read earlier) as the preferred source. */
     private fun resolveFieldContent(
         node: AccessibilityNodeInfo?,
@@ -739,7 +793,7 @@ class DictateAccessibilityService : AccessibilityService() {
         if (icContent == null && node == null) return null
         val nodeText = node?.let {
             runCatching {
-                it.refresh()
+                refreshAndObserveSensitivity(it)
                 it.editableText()
             }.getOrDefault("")
         } ?: ""
@@ -803,7 +857,7 @@ class DictateAccessibilityService : AccessibilityService() {
         readBeforeSelection(length)?.let { return it }
         val node = dictationTarget() ?: return null
         return runCatching {
-            if (!node.refresh()) return null
+            if (!refreshAndObserveSensitivity(node)) return null
             val text = node.editableText()
             if (text.isEmpty()) return ""
             val caret = minOf(node.textSelectionStart, node.textSelectionEnd)
@@ -827,7 +881,7 @@ class DictateAccessibilityService : AccessibilityService() {
     private fun readNodeText(node: AccessibilityNodeInfo?): String? {
         val target = node ?: return null
         return runCatching {
-            if (!target.refresh()) return null
+            if (!refreshAndObserveSensitivity(target)) return null
             target.editableText()
         }.getOrNull()
     }
@@ -900,7 +954,7 @@ class DictateAccessibilityService : AccessibilityService() {
         val before = "beforeLen=${beforeText?.length ?: -1}"
         val target = node ?: return "node=none $before"
         return runCatching {
-            "cls=${target.className} refresh=${target.refresh()} " +
+            "cls=${target.className} refresh=${refreshAndObserveSensitivity(target)} " +
                 "textLen=${target.text?.length ?: -1} hintLen=${target.hintText?.length ?: -1} " +
                 "showHint=${target.isShowingHintText} " +
                 "sel=${target.textSelectionStart}..${target.textSelectionEnd} $before"
@@ -1040,7 +1094,7 @@ class DictateAccessibilityService : AccessibilityService() {
         // Reconstruct the field without the inserted text via ACTION_SET_TEXT (works pre-API-33 too and
         // lets us verify the match first, so the user's own edits are never eaten).
         val node = dictationTarget() ?: return false
-        node.refresh()
+        refreshAndObserveSensitivity(node)
         // Prefer content we could prove (the editor's own, on API 33+) over what the node claims — same
         // reason as in [setTextOnFocused]. Falling back to the node stays safe here because the match
         // below is its own guard: a placeholder never contains the text we are trying to remove.
@@ -1076,14 +1130,23 @@ class DictateAccessibilityService : AccessibilityService() {
     private var lastPreviewMs = 0L
 
     /** Returns whether the field took the new tail, so callers only advance [previewShown] when it did. */
-    private fun applyPreviewDiff(old: String, new: String, verify: Boolean = false): Boolean {
+    private fun applyPreviewDiff(
+        old: String,
+        new: String,
+        verify: Boolean = false,
+        allowClipboardFallback: Boolean = true,
+    ): Boolean {
         if (old == new) return true
         val cp = old.commonPrefixWith(new).length
         if (cp < old.length) deleteLastTextFromFocused(old.substring(cp))
         if (cp >= new.length) return true
         // Streaming writes a tail many times a second; a read-back per update would double the IPC and
         // fight the app's own rendering. The final commit is verified instead — see the caller.
-        return commitTextIntoFocused(new.substring(cp), verify = verify)
+        return commitTextIntoFocused(
+            new.substring(cp),
+            verify = verify,
+            allowClipboardFallback = allowClipboardFallback,
+        )
     }
 
     /**
@@ -1120,8 +1183,16 @@ class DictateAccessibilityService : AccessibilityService() {
      * Messaging, issue #443's investigation) ended in a green check over an unchanged field, while a batch
      * dictation into the same field noticed and recovered through the node.
      */
-    private fun commitPreviewFinalOnFocused(finalText: String): Boolean {
-        val landed = applyPreviewDiff(previewShown, finalText, verify = true)
+    private fun commitPreviewFinalOnFocused(
+        finalText: String,
+        allowClipboardFallback: Boolean = true,
+    ): Boolean {
+        val landed = applyPreviewDiff(
+            previewShown,
+            finalText,
+            verify = true,
+            allowClipboardFallback = allowClipboardFallback,
+        )
         previewShown = ""
         lastPreviewMs = 0L
         return landed
@@ -1142,7 +1213,7 @@ class DictateAccessibilityService : AccessibilityService() {
     /** The selected text in the focused editable field, or empty when nothing is selected. */
     private fun selectedTextOfFocused(): String {
         val node = dictationTarget() ?: return ""
-        node.refresh()
+        refreshAndObserveSensitivity(node)
         val content = resolveFieldContent(node, readWholeFieldFromConnection()) ?: return ""
         if (content.text.isEmpty() || content.start == content.end) return ""
         return content.text.substring(content.start, content.end)
@@ -1158,14 +1229,14 @@ class DictateAccessibilityService : AccessibilityService() {
      */
     private fun fullTextOfFocused(): String {
         val node = dictationTarget() ?: return ""
-        node.refresh()
+        refreshAndObserveSensitivity(node)
         return resolveFieldContent(node, readWholeFieldFromConnection())?.text ?: ""
     }
 
     /** Selects the whole field so a subsequent inject replaces it. Returns true on success. */
     private fun selectAllInFocused(): Boolean {
         val node = dictationTarget() ?: return false
-        node.refresh()
+        refreshAndObserveSensitivity(node)
         // Same rule as [fullTextOfFocused]: selecting "everything" out of a length we only guessed would
         // hand a placeholder to the replacement that follows.
         val content = resolveFieldContent(node, readWholeFieldFromConnection()) ?: return false
@@ -1248,7 +1319,13 @@ class DictateAccessibilityService : AccessibilityService() {
 
     private fun clearInstance() {
         if (instance === this) {
+            // Capture password-field sensitivity BEFORE clearing [instance], because finalizing or
+            // stashing an overlay dictation runs after the service disconnects and must never lose
+            // the target field's privacy classification.
+            val wasPasswordField = runCatching { focusedFieldIsPassword() }.getOrDefault(false)
+            DictateController.noteOverlayFieldSensitive(wasPasswordField)
             instance = null
+            _running.value = false
             // A bubble dictation belongs to this service, and nothing else ends it now that the keyboard
             // window closing no longer does (#293). Before the bubble and the microphone foreground go,
             // so the recorder closes cleanly and the audio is kept rather than lost.
@@ -1499,9 +1576,19 @@ class DictateAccessibilityService : AccessibilityService() {
         @Volatile
         private var instance: DictateAccessibilityService? = null
 
-        /** Whether the service is connected and able to detect focus / inject text. */
-        val isRunning: Boolean
-            get() = instance != null
+        private val _running = MutableStateFlow(false)
+
+        /**
+         * Whether Android runs the service right now: connected, able to detect focus and insert text.
+         *
+         * Not the same as being switched on in the accessibility settings. Android can leave the switch on, and
+         * even show "On" itself, while it runs no service behind it: for as long as a UiAutomation client is
+         * connected (measured on Android 13, 2026-12-15), and presumably where a vendor's app manager keeps the
+         * app from being started again. The floating button is then gone from every app, and the settings must
+         * say so instead of reporting "Enabled". Stock Android 13 rebinds a killed or crashed service within
+         * seconds, and a force-stop takes it off the enabled list altogether, so neither of those shows here.
+         */
+        val running: StateFlow<Boolean> = _running.asStateFlow()
 
         private val _editableFocused = MutableStateFlow(false)
 
@@ -1535,8 +1622,12 @@ class DictateAccessibilityService : AccessibilityService() {
          * Inserts [text] into the focused editable field via the running service, returning true on
          * success. Returns false when the service is not running or no editable field is focused.
          */
-        fun injectText(text: String, verify: Boolean = true): Boolean =
-            instance?.commitTextIntoFocused(text, verify) ?: false
+        fun injectText(
+            text: String,
+            verify: Boolean = true,
+            allowClipboardFallback: Boolean = true,
+        ): Boolean =
+            instance?.commitTextIntoFocused(text, verify, allowClipboardFallback) ?: false
 
         /** The selection in the focused field, or empty when the service is unavailable. */
         fun selectedText(): String = instance?.selectedTextOfFocused() ?: ""
@@ -1563,10 +1654,30 @@ class DictateAccessibilityService : AccessibilityService() {
         fun setPreview(full: String) { instance?.setPreviewThrottled(full) }
 
         /** Replace the live preview with the finished/reworded [finalText] (unthrottled). */
-        fun commitPreviewFinal(finalText: String): Boolean =
-            instance?.commitPreviewFinalOnFocused(finalText) ?: false
+        fun commitPreviewFinal(
+            finalText: String,
+            allowClipboardFallback: Boolean = true,
+        ): Boolean =
+            instance?.commitPreviewFinalOnFocused(finalText, allowClipboardFallback) ?: false
 
         /** Remove the live preview entirely (recording cancelled). */
         fun clearPreview() { instance?.clearPreviewOnFocused() }
     }
+}
+
+/**
+ * Refreshes an accessibility node and immediately observes password sensitivity — even if the
+ * refresh itself returned false — so cursor-context, read-back, and commit paths can never miss
+ * a transient password field.
+ */
+internal fun refreshNodeWithSensitivityGuard(
+    refresh: () -> Boolean,
+    isPassword: () -> Boolean,
+    onSensitive: () -> Unit,
+): Boolean {
+    val refreshed = refresh()
+    if (isPassword()) {
+        onSensitive()
+    }
+    return refreshed
 }
