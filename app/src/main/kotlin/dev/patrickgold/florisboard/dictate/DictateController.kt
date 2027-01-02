@@ -415,10 +415,17 @@ object DictateController {
      * field is still preview-eligible; if focus moved, ownership is missing, or the editor became
      * unreadable/sensitive, relinquishes the preview safely without touching the editor.
      */
-    private fun ensurePreviewOwnedOrRelinquish(appContext: Context): Boolean {
+    private fun ensurePreviewOwnedOrRelinquish(
+        appContext: Context,
+        expectedFieldToken: String? = null,
+    ): Boolean {
+        val current = currentFieldToken(appContext)
+        if (expectedFieldToken != null && current != expectedFieldToken) {
+            relinquishActivePreview()
+            return false
+        }
         if (realtimeShown.isEmpty()) return true
         val owner = activePreviewFieldToken
-        val current = currentFieldToken(appContext)
         val eligible = previewUnseen == null &&
             runCatching { sink(appContext).canShowPreview() }.getOrDefault(false) &&
             !isImePreviewTargetSensitive(appContext)
@@ -455,8 +462,9 @@ object DictateController {
         OutputTarget.IME -> {
             val keyboardManager = runCatching { appContext.keyboardManager().value }.getOrNull()
             val internalField = keyboardManager?.activeInternalField()
+            val sensitiveFlag = if (isImePreviewTargetSensitive(appContext)) 1 else 0
             if (internalField != null) {
-                "ime-internal:${imeFieldSessionGen.get()}:${keyboardManager.activeInternalFieldGeneration()}:${internalField.name}"
+                "ime-internal:${imeFieldSessionGen.get()}:${keyboardManager.activeInternalFieldGeneration()}:${internalField.name}:s=$sensitiveFlag"
             } else {
                 val info = runCatching {
                     val editorInstance by appContext.editorInstance()
@@ -465,7 +473,7 @@ object DictateController {
                 if (info == null) {
                     null
                 } else {
-                    "ime:${imeFieldSessionGen.get()}:${info.packageName.orEmpty()}:${info.base.fieldId}"
+                    "ime:${imeFieldSessionGen.get()}:${info.packageName.orEmpty()}:${info.base.fieldId}:s=$sensitiveFlag"
                 }
             }
         }
@@ -625,11 +633,16 @@ object DictateController {
         hasShownPreview: () -> Boolean,
         canShowPreview: () -> Boolean,
         resolveSeam: suspend () -> S,
-        applyPreview: (S, String?) -> Unit,
+        applyPreview: (S, String?) -> Boolean,
         onFieldChanged: () -> Unit,
+        expectedFieldIdentity: String? = null,
     ): Boolean {
         if (!isStillValid()) return false
         val fieldBefore = captureFieldIdentity()
+        if (expectedFieldIdentity != null && fieldBefore != expectedFieldIdentity) {
+            if (hasShownPreview()) onFieldChanged()
+            return false
+        }
         if (hasShownPreview() && (activeFieldIdentity() == null || activeFieldIdentity() != fieldBefore)) {
             onFieldChanged()
             return false
@@ -640,7 +653,9 @@ object DictateController {
         }
         val seam = resolveSeam()
         if (!isStillValid()) return false
-        if (captureFieldIdentity() != fieldBefore) {
+        if (captureFieldIdentity() != fieldBefore ||
+            (expectedFieldIdentity != null && captureFieldIdentity() != expectedFieldIdentity)
+        ) {
             onFieldChanged()
             return false
         }
@@ -648,8 +663,48 @@ object DictateController {
             if (hasShownPreview()) onFieldChanged()
             return false
         }
-        applyPreview(seam, fieldBefore)
+        val applied = applyPreview(seam, fieldBefore)
+        if (!applied) {
+            if (hasShownPreview()) onFieldChanged()
+            return false
+        }
         return true
+    }
+
+    /**
+     * Delivers text either instantaneously or character-by-character while checking [isTargetStillValid]
+     * before EVERY write and before [performEnter], so a focus switch mid-typewriter never leaks
+     * trailing characters or auto-enter into another editor (e.g. a password field).
+     */
+    internal suspend fun commitTextGuarded(
+        text: String,
+        instant: Boolean,
+        autoEnter: Boolean,
+        isTargetStillValid: () -> Boolean,
+        writePiece: suspend (piece: String, verify: Boolean) -> Boolean,
+        delayAfterChar: suspend () -> Unit,
+        performEnter: () -> Unit,
+    ): Boolean {
+        if (text.isEmpty()) return true
+        val committed = if (instant) {
+            if (!isTargetStillValid()) return false
+            writePiece(text, true)
+        } else {
+            val results = ArrayList<Boolean>(text.length)
+            for (i in text.indices) {
+                if (!isTargetStillValid()) return false
+                results.add(writePiece(text[i].toString(), i == 0))
+                if (i + 1 < text.length) {
+                    delayAfterChar()
+                }
+            }
+            typedCommitLanded(results)
+        }
+        if (committed && autoEnter) {
+            if (!isTargetStillValid()) return false
+            performEnter()
+        }
+        return committed
     }
 
     /**
@@ -2331,7 +2386,7 @@ object DictateController {
             scope.launch {
                 recordFailedHistory(
                     appContext, audioFile, account.providerId, historyProviderName, model, historyLanguage,
-                    recordedSeconds, historySource, sensitive = isSensitiveDictationField(appContext),
+                    recordedSeconds, historySource, sensitive = originSensitive ?: isSensitiveDictationField(appContext),
                 )
                 if (audioFile.exists()) audioFile.delete()
             }
@@ -2964,15 +3019,26 @@ object DictateController {
                 // This branch never went through commitOutput, so it never saw the insert-failure check
                 // either (issue #277) — a swallowed write finished as Idle, i.e. a green check.
                 if (reportOverlayInsertFailure(appContext, landed, outputText)) {
-                    rememberLastDictation(appContext, outputText)
-                    recordHistory(appContext, outputText, originalForHistory, recordedSeconds, capture, reworded = isLive)
+                    rememberLastDictation(appContext, outputText, sensitiveOverride = resolvedOriginSensitive)
+                    recordHistory(
+                        appContext, outputText, originalForHistory, recordedSeconds, capture, reworded = isLive,
+                        sensitiveOverride = resolvedOriginSensitive,
+                    )
                     discardRetainedAudio()
                     return
                 }
-                if (!edited) inField = lead + written + trail
-                // Not after an edit at the last moment: the user is in the middle of the text, and auto-enter
-                // would send it.
-                if (prefs.dictate.autoEnter.get() && outputText.isNotEmpty() && !edited) outSink.performEnter()
+                if (!landed) {
+                    committedToField = false
+                } else {
+                    if (!edited) inField = lead + written + trail
+                    // Not after an edit at the last moment: the user is in the middle of the text, and auto-enter
+                    // would send it. Revalidate target identity right before sending Enter.
+                    if (prefs.dictate.autoEnter.get() && outputText.isNotEmpty() && !edited &&
+                        (!requireSameImeField || (originFieldToken != null && currentFieldToken(appContext) == originFieldToken))
+                    ) {
+                        outSink.performEnter()
+                    }
+                }
             }
         } else {
             // Safety net (#214): for the floating button, optionally copy every dictation to the system
@@ -3001,7 +3067,14 @@ object DictateController {
             if (!sameField) {
                 committedToField = false
             } else {
-                val committed = commitOutput(appContext, lead + casedOutput + trail)
+                val committed = commitOutput(
+                    context = appContext,
+                    text = lead + casedOutput + trail,
+                    isTargetStillValid = {
+                        !requireSameImeField || (originFieldToken != null && currentFieldToken(appContext) == originFieldToken)
+                    },
+                )
+                if (!committed) committedToField = false
                 if (committed) latencyTrace?.let { logLatency(it, "outputCommitted") }
                 if (committed) inField = lead + casedOutput + trail
                 // Floating button (#156): the accessibility insert can be silently swallowed by some app fields
@@ -3228,6 +3301,7 @@ object DictateController {
         val closed = CompletableDeferred<Unit>()
         realtimeClosed = closed
         val myRealtimeGen = ++realtimeSessionGen
+        val sessionOriginFieldToken = if (outputTarget == OutputTarget.IME) currentFieldToken(appContext) else null
         // Read once for the whole session rather than per piece, so a subtype switch mid-dictation cannot
         // leave one transcript joined by two different conventions.
         val tightening = appContext.transcriptTighteningSymbols()
@@ -3275,7 +3349,7 @@ object DictateController {
                 // it (#421). Waiting loses nothing: the next update brings the whole transcript again. A
                 // selection from before the first word is the opposite — dictating over it is the point.
                 if (realtimeShown.isNotEmpty() && outSink.selectedText().isNotEmpty()) return@runSerializedPreview
-                writePreview(appContext, outSink, full, isStillValid)
+                writePreview(appContext, outSink, full, isStillValid, expectedFieldToken = sessionOriginFieldToken)
             }
         }
         val callbacks = object : RealtimeCallbacks {
@@ -3846,6 +3920,7 @@ object DictateController {
                         outSink = sink(appContext),
                         transcript = realtimeTranscript.toString(),
                         isStillValid = { generation == segmentGeneration },
+                        expectedFieldToken = if (outputTarget == OutputTarget.IME) segmentOriginFieldToken else null,
                     )
                 }
             }
@@ -3925,7 +4000,7 @@ object DictateController {
                         retainedForResend = keepUnansweredLongform(
                             appContext, recoveryWav!!, recordedSeconds,
                             account.providerId, providerName, model, language, source, abandoned, failureKind,
-                            finalizeGen, audioIsComplete,
+                            finalizeGen, audioIsComplete, originSensitive,
                         )
                         return
                     }
@@ -3959,7 +4034,7 @@ object DictateController {
                     }
                 }
             }
-            val sensitive = isSensitiveDictationField(appContext)
+            val sensitive = originSensitive
             val capture = HistoryCapture(
                 audioFile = recoveryWav, // the merged (or fallback) segment audio, or null when unneeded
                 providerId = account.providerId,
@@ -4032,8 +4107,9 @@ object DictateController {
         failureKind: DictateApiException.Kind,
         finalizeGen: Int,
         audioIsComplete: Boolean,
+        originSensitive: Boolean,
     ): Boolean {
-        val sensitive = isSensitiveDictationField(appContext)
+        val sensitive = originSensitive
         val historyResult = recordFailedHistoryWithStatus(
             appContext, merged, providerId, providerName, model, language, recordedSeconds,
             source, sensitive,
@@ -4204,32 +4280,23 @@ object DictateController {
      * an optional auto-enter (10.1). Runs on the caller's (Main) coroutine, so the typewriter delay
      * suspends rather than blocks.
      */
-    private suspend fun commitOutput(context: Context, text: String): Boolean {
-        // Empty result (e.g. silence): nothing to insert — a no-op is a success, not a failed write.
+    private suspend fun commitOutput(
+        context: Context,
+        text: String,
+        isTargetStillValid: () -> Boolean = { true },
+    ): Boolean {
         if (text.isEmpty()) return true
         val sink = sink(context)
-        var committed: Boolean
-        // System voice input (#67) returns the whole result at once — no typewriter animation, which only
-        // makes sense when we're the one typing into a visible field.
-        if (prefs.dictate.instantOutput.get() || outputTarget == OutputTarget.RECOGNITION_SERVICE) {
-            committed = writeToSink(sink, text)
-        } else {
-            val perChar = perCharDelayMs(prefs.dictate.outputSpeed.get())
-            val results = ArrayList<Boolean>(text.length)
-            // Verify the first character only: it is the one [typedCommitLanded] judges, and a read-back
-            // per character would be hundreds of extra round trips into the host app (issue #277).
-            text.forEachIndexed { i, ch ->
-                results.add(writeToSink(sink, ch.toString(), verify = i == 0))
-                delay(perChar)
-            }
-            committed = typedCommitLanded(results)
-        }
-        // No auto-enter on an empty result (e.g. silence): don't fire a stray newline into the field (#124),
-        // and none when nothing landed either (#278) — an Enter on a swallowed insert sends an empty message.
-        if (committed && prefs.dictate.autoEnter.get()) {
-            sink.performEnter()
-        }
-        return committed
+        val perChar = perCharDelayMs(prefs.dictate.outputSpeed.get())
+        return commitTextGuarded(
+            text = text,
+            instant = prefs.dictate.instantOutput.get() || outputTarget == OutputTarget.RECOGNITION_SERVICE,
+            autoEnter = prefs.dictate.autoEnter.get(),
+            isTargetStillValid = isTargetStillValid,
+            writePiece = { piece, verify -> writeToSink(sink, piece, verify = verify) },
+            delayAfterChar = { delay(perChar) },
+            performEnter = { sink.performEnter() },
+        )
     }
 
     /**
@@ -4246,9 +4313,10 @@ object DictateController {
         outSink: DictationSink,
         transcript: String,
         isStillValid: () -> Boolean = { true },
+        expectedFieldToken: String? = null,
     ) {
         if (!isStillValid()) return
-        if (!ensurePreviewOwnedOrRelinquish(appContext)) return
+        if (!ensurePreviewOwnedOrRelinquish(appContext, expectedFieldToken)) return
         handOverIfEdited(outSink)
         val own = TranscriptHandover.continuation(realtimeHandedOver, transcript)
         val starts = realtimeShown.isEmpty()
@@ -4270,15 +4338,22 @@ object DictateController {
                 }
                 val body = dictationSeam.body(own)
                 val shown = if (own.isEmpty()) "" else dictationSeam.lead + body + dictationSeam.trail(body)
-                runCatching { outSink.setDictationPreview(shown, realtimeShown.toString()) }
-                realtimeShown.setLength(0)
-                realtimeShown.append(shown)
-                realtimeShownTranscript = transcript
-                // Asked at once and not with the next update: a long-form segment stands for many seconds, and one the
-                // user has corrected by then would pass for one the field never showed.
-                if (starts && shown.isNotEmpty()) previewSeen = runCatching { outSink.holdsPreview(shown) }.getOrDefault(true)
+                val applied = runCatching { outSink.setDictationPreview(shown, realtimeShown.toString()) }.getOrDefault(false)
+                if (!applied) {
+                    if (starts) activePreviewFieldToken = null
+                    false
+                } else {
+                    realtimeShown.setLength(0)
+                    realtimeShown.append(shown)
+                    realtimeShownTranscript = transcript
+                    // Asked at once and not with the next update: a long-form segment stands for many seconds, and one the
+                    // user has corrected by then would pass for one the field never showed.
+                    if (starts && shown.isNotEmpty()) previewSeen = runCatching { outSink.holdsPreview(shown) }.getOrDefault(true)
+                    true
+                }
             },
             onFieldChanged = { relinquishActivePreview() },
+            expectedFieldIdentity = expectedFieldToken,
         )
     }
 

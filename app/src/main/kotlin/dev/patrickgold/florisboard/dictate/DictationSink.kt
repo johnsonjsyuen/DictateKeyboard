@@ -79,7 +79,7 @@ interface DictationSink {
      * in place, committed to the field. The overlay path has no cheap in-place update, so it skips the
      * preview and shows nothing until [commitDictationFinal].
      */
-    fun setDictationPreview(newText: String, prevText: String)
+    fun setDictationPreview(newText: String, prevText: String): Boolean
 
     /**
      * Finalize: replace the [prevText] preview with the finished/reworded [finalText] (minimal diff).
@@ -205,9 +205,9 @@ class ImeDictationSink(context: Context) : DictationSink {
         return true
     }
 
-    override fun setDictationPreview(newText: String, prevText: String) {
+    override fun setDictationPreview(newText: String, prevText: String): Boolean {
         val surface = previewSurface(prevText)
-        if (surface is PreviewSurface.Field) {
+        return if (surface is PreviewSurface.Field) {
             applyFieldDiff(surface.field, prevText, newText)
         } else {
             applyDictationDiff(if (surface == PreviewSurface.AppFresh) "" else prevText, newText)
@@ -218,23 +218,43 @@ class ImeDictationSink(context: Context) : DictationSink {
         val surface = previewSurface(prevText)
         activePreview = null
         if (surface is PreviewSurface.Field) {
-            applyFieldDiff(surface.field, prevText, finalText)
-            return true
+            return applyFieldDiff(surface.field, prevText, finalText)
         }
         // Atomic swap of the streamed preview for the finished/reworded text (keeps the common prefix,
         // replaces only the divergent tail in one batch → no character-by-character flicker).
-        // Require positive verification before any destructive delete in an app editor so an editor
-        // whose surrounding-text probes became unavailable never loses unrelated text.
+        // Distinguish absent preview from an unverifiable existing preview so an unreadable editor
+        // never receives blind destructive deletes OR duplicate text.
         val candidate = if (surface == PreviewSurface.AppFresh) "" else prevText
-        val shown = verifiedAppPreviewBaseline(
+        val verification = verifyAppPreview(
             shown = candidate,
             showsItsText = editorInstance.activeFieldShowsItsText(),
             textBeforeCursor = if (candidate.isEmpty()) "" else editorInstance.textBeforeCursorFromEditor(candidate.length),
         )
-        if (shown == finalText) return true
-        val cp = shown.commonPrefixWith(finalText).length
-        editorInstance.replaceTextBeforeCursor(shown.length - cp, finalText.substring(cp))
-        return true
+        return when (verification) {
+            AppPreviewVerification.ABSENT -> {
+                if (finalText.isNotEmpty()) {
+                    editorInstance.replaceTextBeforeCursor(0, finalText)
+                }
+                true
+            }
+            AppPreviewVerification.VERIFIED -> {
+                if (candidate == finalText) return true
+                val cp = candidate.commonPrefixWith(finalText).length
+                editorInstance.replaceTextBeforeCursor(candidate.length - cp, finalText.substring(cp))
+                true
+            }
+            AppPreviewVerification.UNVERIFIABLE -> {
+                if (finalText.startsWith(candidate)) {
+                    val tail = finalText.substring(candidate.length)
+                    if (tail.isNotEmpty()) {
+                        editorInstance.commitTextRaw(tail)
+                    }
+                    true
+                } else {
+                    false
+                }
+            }
+        }
     }
 
     override fun clearDictationPreview(prevText: String) {
@@ -299,40 +319,42 @@ class ImeDictationSink(context: Context) : DictationSink {
     }
 
     /** The preview's diff applied to the tail of a field's text in front of its cursor. */
-    private fun applyFieldDiff(field: KeyboardManager.InternalField, old: String, new: String) {
-        val current = keyboardManager.fieldText(field) ?: return
+    private fun applyFieldDiff(field: KeyboardManager.InternalField, old: String, new: String): Boolean {
+        val current = keyboardManager.fieldText(field) ?: return false
         val shown = if (current.text.substring(0, current.cursor).endsWith(old)) old else ""
-        if (shown == new) return
+        if (shown == new) return true
         val cp = shown.commonPrefixWith(new).length
         keyboardManager.setFieldText(field, current.replaceBeforeCursor(shown.length - cp, new.substring(cp)))
+        return true
     }
 
     /**
      * Turns the currently-shown dictation text [old] into [new] with the minimal edit: keep the common
      * prefix, delete the divergent tail (right before the cursor) and commit the new tail. Uses the
      * editor's own commit/delete so it stays consistent with the content model (no composing-region
-     * collision). Append-only streaming (the common case) never deletes.
+     * collision). Append-only streaming (the common case) never deletes. Returns false when a
+     * destructive revision cannot be positively verified against the editor.
      */
-    private fun applyDictationDiff(old: String, new: String) {
-        if (old == new) return
+    private fun applyDictationDiff(old: String, new: String): Boolean {
+        if (old == new) return true
         val cp = old.commonPrefixWith(new).length
         val deleteLen = old.length - cp
         if (deleteLen == 0) {
             // Pure append (the common streaming case): editor-consistent raw commit (no phantom/auto space
             // so the field stays byte-identical to what we tracked), no composing-region collision.
             editorInstance.commitTextRaw(new.substring(cp))
-        } else {
-            // A revision (provider rewrote the tail): require positive verification before deleting
-            // in an app editor so an unreadable editor never receives blind destructive deletes.
-            val verified = verifiedAppPreviewBaseline(
-                shown = old,
-                showsItsText = editorInstance.activeFieldShowsItsText(),
-                textBeforeCursor = editorInstance.textBeforeCursorFromEditor(old.length),
-            )
-            if (verified.isNotEmpty()) {
-                editorInstance.replaceTextBeforeCursor(deleteLen, new.substring(cp))
-            }
+            return true
         }
+        // A revision (provider rewrote the tail): require positive verification before deleting
+        // in an app editor so an unreadable editor never receives blind destructive deletes.
+        val verified = verifiedAppPreviewBaseline(
+            shown = old,
+            showsItsText = editorInstance.activeFieldShowsItsText(),
+            textBeforeCursor = editorInstance.textBeforeCursorFromEditor(old.length),
+        )
+        if (verified.isEmpty()) return false
+        editorInstance.replaceTextBeforeCursor(deleteLen, new.substring(cp))
+        return true
     }
 
     private sealed interface PreviewSurface {
@@ -369,11 +391,24 @@ internal fun readableAppSurroundingText(
  * editor. When the editor does not show its text or its surrounding text cannot be read back, returns
  * `""` so callers never issue blind destructive deletes against an unreadable editor.
  */
+internal enum class AppPreviewVerification {
+    ABSENT,
+    VERIFIED,
+    UNVERIFIABLE,
+}
+
+internal fun verifyAppPreview(
+    shown: String,
+    showsItsText: Boolean,
+    textBeforeCursor: String?,
+): AppPreviewVerification = when {
+    shown.isEmpty() -> AppPreviewVerification.ABSENT
+    showsItsText && textBeforeCursor?.endsWith(shown) == true -> AppPreviewVerification.VERIFIED
+    else -> AppPreviewVerification.UNVERIFIABLE
+}
+
 internal fun verifiedAppPreviewBaseline(
     shown: String,
     showsItsText: Boolean,
     textBeforeCursor: String?,
-): String {
-    if (shown.isEmpty()) return ""
-    return if (showsItsText && textBeforeCursor?.endsWith(shown) == true) shown else ""
-}
+): String = if (verifyAppPreview(shown, showsItsText, textBeforeCursor) == AppPreviewVerification.VERIFIED) shown else ""

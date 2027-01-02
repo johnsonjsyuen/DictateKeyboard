@@ -389,10 +389,20 @@ class FlorisImeService : LifecycleInputMethodService() {
     override fun onStartInput(info: EditorInfo?, restarting: Boolean) {
         flogInfo { "restarting=$restarting info=${info?.debugSummarize()}" }
         closeTabletop()
-        if (!restarting) dev.patrickgold.florisboard.dictate.DictateController.onImeFieldChanged()
+        val editorInfo = info?.let { FlorisEditorInfo.wrap(it) }
+        val prevVariation = editorInstance.activeInfo.inputAttributes.variation
+        val nextVariation = editorInfo?.inputAttributes?.variation
+        val wasPassword = prevVariation == dev.patrickgold.florisboard.ime.editor.InputAttributes.Variation.PASSWORD ||
+            prevVariation == dev.patrickgold.florisboard.ime.editor.InputAttributes.Variation.VISIBLE_PASSWORD ||
+            prevVariation == dev.patrickgold.florisboard.ime.editor.InputAttributes.Variation.WEB_PASSWORD
+        val nowPassword = nextVariation == dev.patrickgold.florisboard.ime.editor.InputAttributes.Variation.PASSWORD ||
+            nextVariation == dev.patrickgold.florisboard.ime.editor.InputAttributes.Variation.VISIBLE_PASSWORD ||
+            nextVariation == dev.patrickgold.florisboard.ime.editor.InputAttributes.Variation.WEB_PASSWORD
+        if (!restarting || wasPassword != nowPassword) {
+            dev.patrickgold.florisboard.dictate.DictateController.onImeFieldChanged()
+        }
         super.onStartInput(info, restarting)
-        if (info == null) return
-        val editorInfo = FlorisEditorInfo.wrap(info)
+        if (editorInfo == null) return
         editorInstance.handleStartInput(editorInfo)
     }
 

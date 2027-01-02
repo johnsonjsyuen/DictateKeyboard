@@ -95,7 +95,7 @@ class DictationSeamAndPreviewTest {
                         resumeLookup.await()
                         "resolved-seam"
                     },
-                    applyPreview = { seam, _ -> written.add(seam) },
+                    applyPreview = { seam, _ -> written.add(seam); true },
                     onFieldChanged = {},
                 )
             }
@@ -113,7 +113,7 @@ class DictationSeamAndPreviewTest {
     fun `suspended preview aborts and relinquishes state when focus moves to another editor`() = runBlocking {
         val lookupStarted = CompletableDeferred<Unit>()
         val resumeLookup = CompletableDeferred<Unit>()
-        var currentField = "ime:1:com.example.notes:1"
+        var currentField = "ime:1:com.example.notes:1:s=0"
         var previewEligible = true
         var relinquished = false
         val written = mutableListOf<String>()
@@ -122,7 +122,7 @@ class DictationSeamAndPreviewTest {
             DictateController.runValidatedPreviewWrite(
                 isStillValid = { true },
                 captureFieldIdentity = { currentField },
-                activeFieldIdentity = { "ime:1:com.example.notes:1" },
+                activeFieldIdentity = { "ime:1:com.example.notes:1:s=0" },
                 hasShownPreview = { true },
                 canShowPreview = { previewEligible },
                 resolveSeam = {
@@ -130,14 +130,14 @@ class DictationSeamAndPreviewTest {
                     resumeLookup.await()
                     "previous-field-seam"
                 },
-                applyPreview = { seam, _ -> written.add(seam) },
+                applyPreview = { seam, _ -> written.add(seam); true },
                 onFieldChanged = { relinquished = true },
             )
         }
 
         lookupStarted.await()
         // Focus moves to a different field (e.g. password field or terminal) while dictionary loads.
-        currentField = "ime:2:com.example.bank:99"
+        currentField = "ime:2:com.example.bank:99:s=1"
         previewEligible = false
         resumeLookup.complete(Unit)
         job.join()
@@ -154,12 +154,12 @@ class DictationSeamAndPreviewTest {
         // Even if activeFieldIdentity is null while a preview is marked shown, ownership must reject.
         val wroteNullOwner = DictateController.runValidatedPreviewWrite(
             isStillValid = { true },
-            captureFieldIdentity = { "ime:2:com.termux:1" },
+            captureFieldIdentity = { "ime:2:com.termux:1:s=0" },
             activeFieldIdentity = { null },
             hasShownPreview = { true },
             canShowPreview = { true },
             resolveSeam = { "stale-seam" },
-            applyPreview = { seam, _ -> written.add(seam) },
+            applyPreview = { seam, _ -> written.add(seam); true },
             onFieldChanged = { relinquished = true },
         )
         assertFalse(wroteNullOwner)
@@ -171,12 +171,12 @@ class DictationSeamAndPreviewTest {
         var relinquishedOnUnreadable = false
         val wroteUnreadable = DictateController.runValidatedPreviewWrite(
             isStillValid = { true },
-            captureFieldIdentity = { "ime:1:com.termux:1" },
-            activeFieldIdentity = { "ime:1:com.termux:1" },
+            captureFieldIdentity = { "ime:1:com.termux:1:s=0" },
+            activeFieldIdentity = { "ime:1:com.termux:1:s=0" },
             hasShownPreview = { true },
             canShowPreview = { false },
             resolveSeam = { "stale-seam" },
-            applyPreview = { seam, _ -> written.add(seam) },
+            applyPreview = { seam, _ -> written.add(seam); true },
             onFieldChanged = { relinquishedOnUnreadable = true },
         )
         assertFalse(wroteUnreadable)
@@ -191,8 +191,8 @@ class DictationSeamAndPreviewTest {
         val job = launch(Dispatchers.Unconfined) {
             DictateController.runValidatedPreviewWrite(
                 isStillValid = { true },
-                captureFieldIdentity = { "ime:1:com.termux:1" },
-                activeFieldIdentity = { "ime:1:com.termux:1" },
+                captureFieldIdentity = { "ime:1:com.termux:1:s=0" },
+                activeFieldIdentity = { "ime:1:com.termux:1:s=0" },
                 hasShownPreview = { true },
                 canShowPreview = { canShow },
                 resolveSeam = {
@@ -200,7 +200,7 @@ class DictationSeamAndPreviewTest {
                     resumeLookup.await()
                     "stale-seam"
                 },
-                applyPreview = { seam, _ -> written.add(seam) },
+                applyPreview = { seam, _ -> written.add(seam); true },
                 onFieldChanged = { relinquishedAfterLookup = true },
             )
         }
@@ -210,10 +210,96 @@ class DictationSeamAndPreviewTest {
         job.join()
         assertTrue(relinquishedAfterLookup)
         assertTrue(written.isEmpty())
+
+        // Refused destructive revision (applyPreview returning false) relinquishes ownership instead of desyncing.
+        var relinquishedOnApplyRefused = false
+        val wroteRefused = DictateController.runValidatedPreviewWrite(
+            isStillValid = { true },
+            captureFieldIdentity = { "ime:1:com.example.app:1:s=0" },
+            activeFieldIdentity = { "ime:1:com.example.app:1:s=0" },
+            hasShownPreview = { true },
+            canShowPreview = { true },
+            resolveSeam = { "seam" },
+            applyPreview = { _, _ -> false },
+            onFieldChanged = { relinquishedOnApplyRefused = true },
+        )
+        assertFalse(wroteRefused)
+        assertTrue(relinquishedOnApplyRefused)
     }
 
     @Test
-    fun `unreadable app editor never allows blind destructive preview baseline`() {
+    fun `late preview callback after focus switch to another readable field is rejected by expectedFieldIdentity`() = runBlocking {
+        val originFieldA = "ime:1:com.example.notes:1:s=0"
+        val readableFieldB = "ime:2:com.example.chat:2:s=0"
+        val written = mutableListOf<String>()
+
+        // Even when onImeFieldChanged() already cleared realtimeShown (hasShownPreview = false),
+        // binding the session to originFieldA stops a late callback from writing into readableFieldB.
+        val wrote = DictateController.runValidatedPreviewWrite(
+            isStillValid = { true },
+            captureFieldIdentity = { readableFieldB },
+            activeFieldIdentity = { null },
+            hasShownPreview = { false },
+            canShowPreview = { true },
+            resolveSeam = { "seam-for-b" },
+            applyPreview = { seam, _ -> written.add(seam); true },
+            onFieldChanged = {},
+            expectedFieldIdentity = originFieldA,
+        )
+        assertFalse(wrote)
+        assertTrue(written.isEmpty())
+    }
+
+    @Test
+    fun `character-by-character commitOutput stops immediately on focus change and skips auto-enter`() = runBlocking {
+        var currentField = "ime:1:com.example.notes:1:s=0"
+        val originField = currentField
+        val written = StringBuilder()
+        var enterPressed = false
+        var charsSent = 0
+
+        val committed = DictateController.commitTextGuarded(
+            text = "secret",
+            instant = false,
+            autoEnter = true,
+            isTargetStillValid = { currentField == originField },
+            writePiece = { piece, _ ->
+                written.append(piece)
+                charsSent++
+                true
+            },
+            delayAfterChar = {
+                // Focus moves to password field B after the 2nd character during per-char suspension.
+                if (charsSent == 2) {
+                    currentField = "ime:2:com.example.bank:99:s=1"
+                }
+            },
+            performEnter = { enterPressed = true },
+        )
+
+        assertFalse(committed)
+        assertEquals("se", written.toString())
+        assertFalse(enterPressed)
+    }
+
+    @Test
+    fun `unreadable app editor distinguishes absent vs verified vs unverifiable preview`() {
+        assertEquals(
+            AppPreviewVerification.ABSENT,
+            verifyAppPreview(shown = "", showsItsText = false, textBeforeCursor = null),
+        )
+        assertEquals(
+            AppPreviewVerification.VERIFIED,
+            verifyAppPreview(shown = "hello world", showsItsText = true, textBeforeCursor = "Say hello world"),
+        )
+        assertEquals(
+            AppPreviewVerification.UNVERIFIABLE,
+            verifyAppPreview(shown = "hello world", showsItsText = false, textBeforeCursor = "Say hello world"),
+        )
+        assertEquals(
+            AppPreviewVerification.UNVERIFIABLE,
+            verifyAppPreview(shown = "hello world", showsItsText = true, textBeforeCursor = null),
+        )
         // Readable editor ending with the shown preview verifies positively.
         assertEquals(
             "hello world",
@@ -344,7 +430,7 @@ class DictationSeamAndPreviewTest {
                     resumeLookup.await()
                     "translate-seam"
                 },
-                applyPreview = { seam, _ -> written.add(seam) },
+                applyPreview = { seam, _ -> written.add(seam); true },
                 onFieldChanged = { relinquished = true },
             )
         }

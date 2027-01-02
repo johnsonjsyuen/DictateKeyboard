@@ -42,8 +42,9 @@ class AccessibilitySink : DictationSink {
     // Real-time overlay preview (#128): the service tracks what it injected and applies a throttled minimal
     // diff (so live streaming into another app doesn't flood the accessibility channel). It keeps its own
     // shown-text state, so the sink's prevText is unused here.
-    override fun setDictationPreview(newText: String, prevText: String) {
+    override fun setDictationPreview(newText: String, prevText: String): Boolean {
         DictateAccessibilityService.setPreview(newText)
+        return true
     }
 
     override fun commitDictationFinal(finalText: String, prevText: String): Boolean =

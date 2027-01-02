@@ -43,8 +43,9 @@ class RecognitionSink : DictationSink {
 
     override fun deleteLastText(text: String): Boolean = false
 
-    override fun setDictationPreview(newText: String, prevText: String) {
+    override fun setDictationPreview(newText: String, prevText: String): Boolean {
         RecognitionBridge.deliverPartial(newText)
+        return true
     }
 
     override fun commitDictationFinal(finalText: String, prevText: String): Boolean {
