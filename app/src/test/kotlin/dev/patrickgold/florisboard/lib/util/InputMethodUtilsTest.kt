@@ -36,7 +36,7 @@ class InputMethodUtilsTest {
         assertFalse(
             InputMethodUtils.isFlorisboardImeService(
                 packageName = BuildConfig.APPLICATION_ID,
-                serviceName = "dev.patrickgold.florisboard.dictate.recognition.DictateVoiceImeService",
+                serviceName = "dev.patrickgold.florisboard.dictate.recognition.DictateVoiceInputMethodService",
             ),
         )
     }

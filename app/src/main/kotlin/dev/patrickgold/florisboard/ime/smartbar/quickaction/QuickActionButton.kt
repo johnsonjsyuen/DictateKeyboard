@@ -902,6 +902,9 @@ fun QuickActionButton(
                             elementName = "$elementName-text",
                             attributes = attributes,
                             selector = selector,
+                            // "Transcription provider" is wider than a column of the floating keyboard.
+                            autoSizeMinRatio = 0.7f,
+                            autoSizeWholeWords = true,
                             text = action.computeDisplayName(evaluator = evaluator),
                         )
                     }

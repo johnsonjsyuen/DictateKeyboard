@@ -117,11 +117,18 @@ class TranscribeShareActivity : ComponentActivity() {
         /**
          * Launches the screen for a file the user picked inside the app. In a task of its own, like every other
          * way here (see the manifest): on top of the settings, opening them from here would close it.
+         * Setting [Intent.setData] and [Intent.FLAG_ACTIVITY_MULTIPLE_TASK] ensures each selected file opens
+         * as its own distinct launch rather than reusing an existing task's previous transcript.
          */
         fun intentFor(context: Context, uri: Uri): Intent =
             Intent(context, TranscribeShareActivity::class.java)
+                .setData(uri)
                 .putExtra(EXTRA_PICKED_URI, uri)
-                .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_ACTIVITY_NEW_TASK)
+                .addFlags(
+                    Intent.FLAG_GRANT_READ_URI_PERMISSION or
+                        Intent.FLAG_ACTIVITY_NEW_TASK or
+                        Intent.FLAG_ACTIVITY_MULTIPLE_TASK,
+                )
 
         /**
          * Launches the screen with no file yet, for a caller that cannot run a picker of its own: the

@@ -20,12 +20,14 @@ import android.annotation.SuppressLint
 import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Context
+import android.graphics.Color
 import android.os.Bundle
 import android.widget.Button
 import android.widget.TextView
 import android.widget.Toast
 import android.widget.Toolbar
 import androidx.activity.ComponentActivity
+import androidx.activity.SystemBarStyle
 import androidx.activity.enableEdgeToEdge
 import dev.patrickgold.florisboard.BuildConfig
 import dev.patrickgold.florisboard.R
@@ -62,8 +64,12 @@ class CrashDialogActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         // Edge to edge on every Android version, as Android 15 does it anyway for an app targeting 35 (6.5.1).
-        // Its layout fits the system windows (fitsSystemWindows on the root).
-        enableEdgeToEdge()
+        // CrashDialogActivity uses a fixed dark theme, so force dark system-bar styles (light icons) even in
+        // light mode. Its layout fits the system windows (fitsSystemWindows on the root).
+        enableEdgeToEdge(
+            statusBarStyle = SystemBarStyle.dark(Color.TRANSPARENT),
+            navigationBarStyle = SystemBarStyle.dark(Color.TRANSPARENT),
+        )
         val layout = layoutInflater.inflate(R.layout.crash_dialog, null)
         setContentView(layout)
 

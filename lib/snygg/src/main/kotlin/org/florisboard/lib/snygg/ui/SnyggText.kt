@@ -237,15 +237,45 @@ private inline fun largestFitting(low: Float, high: Float, fits: (Float) -> Bool
     return low + lo * AUTO_SIZE_STEP
 }
 
-/** Whether a line ending at [offset] of [text] tears a word apart, in a script that has words to tear. */
+/** Whether a line ending at [offset] of [text] tears a word or grapheme cluster apart, in a script that has words to tear. */
 internal fun breaksWord(text: String, offset: Int): Boolean {
     if (offset <= 0 || offset >= text.length) return false
     val before = text.codePointBefore(offset)
     val after = text.codePointAt(offset)
-    return Character.isLetterOrDigit(before) && Character.isLetterOrDigit(after) &&
-        Character.UnicodeScript.of(before) !in ScriptsWithoutSpaces &&
+    // Never break inside a grapheme cluster (combining mark, ZWJ join, variation selector, or emoji skin tone).
+    if (isCombiningMark(after) || before == ZERO_WIDTH_JOINER || after == ZERO_WIDTH_JOINER ||
+        isVariationSelector(after) || isEmojiModifier(after)
+    ) {
+        return true
+    }
+    // Walk back over trailing combining marks before [offset] so decomposed letters (e.g. "e\u0301cole")
+    // still resolve their base letter when checking whether a word is split after the accent.
+    var baseIdx = offset
+    var baseBefore = before
+    while (baseIdx > 0 && isCombiningMark(baseBefore)) {
+        baseIdx -= Character.charCount(baseBefore)
+        if (baseIdx <= 0) return false
+        baseBefore = text.codePointBefore(baseIdx)
+    }
+    return Character.isLetterOrDigit(baseBefore) && Character.isLetterOrDigit(after) &&
+        Character.UnicodeScript.of(baseBefore) !in ScriptsWithoutSpaces &&
         Character.UnicodeScript.of(after) !in ScriptsWithoutSpaces
 }
+
+private const val ZERO_WIDTH_JOINER = 0x200D
+
+private fun isCombiningMark(codePoint: Int): Boolean = when (Character.getType(codePoint).toByte()) {
+    Character.NON_SPACING_MARK,
+    Character.COMBINING_SPACING_MARK,
+    Character.ENCLOSING_MARK,
+    -> true
+    else -> false
+}
+
+private fun isVariationSelector(codePoint: Int): Boolean =
+    codePoint in 0xFE00..0xFE0F || codePoint in 0xE0100..0xE01EF
+
+private fun isEmojiModifier(codePoint: Int): Boolean = codePoint in 0x1F3FB..0x1F3FF
 
 /** These may end a line after any letter, or do so between words nobody marked. */
 private val ScriptsWithoutSpaces = setOf(

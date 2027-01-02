@@ -758,6 +758,7 @@ private suspend fun rewordWith(context: Context, promptBody: String, transcript:
         systemPrompt = null,
         autoApplyPrompts = listOf(DictateRewording.Prompt(promptBody)),
         reasoningEffort = preset.reasoningEffortWhenOff(chatModel),
+        rethrowErrors = true,
     )
 }
 
