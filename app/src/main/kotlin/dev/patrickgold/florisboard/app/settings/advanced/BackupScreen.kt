@@ -409,16 +409,19 @@ fun BackupScreen() = FlorisScreen {
                     workspace.inputDir.deleteRecursively()
                 }
             } else {
-                // With a password (issue #470), the sealed archive is the only copy left: the plain one it was
-                // sealed from and the files that went into it are deleted at once. The share destination never
-                // closes its workspace, so otherwise they would sit in the cache with the keys readable.
+                // With a password (issue #470), the sealed archive is the only copy left: delete staging
+                // input files as soon as zipping finishes (before KDF + encryption), and remove the plain
+                // archive once sealing completes or fails.
                 val plainArchive = workspace.outputDir.subFile(Backup.PLAIN_ARCHIVE_FILE_NAME)
                 try {
-                    ZipUtils.zip(workspace.inputDir, plainArchive)
+                    try {
+                        ZipUtils.zip(workspace.inputDir, plainArchive)
+                    } finally {
+                        workspace.inputDir.deleteRecursively()
+                    }
                     BackupEncryption.encrypt(plainArchive, workspace.zipFile, protectWith)
                 } finally {
                     plainArchive.delete()
-                    workspace.inputDir.deleteRecursively()
                 }
             }
             return workspace

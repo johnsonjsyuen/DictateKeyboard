@@ -194,20 +194,23 @@ fun RestoreScreen() = FlorisScreen {
     var unlockErrorId by remember { mutableStateOf<Int?>(null) }
     var unlocking by remember { mutableStateOf(false) }
     var restoring by remember { mutableStateOf(false) }
-    // Coordinates disposal against active unlock/restore jobs so a workspace is never deleted
-    // underneath an active operation, while still guaranteeing cleanup once any running worker ends.
-    var activeOpJob by remember { mutableStateOf<kotlinx.coroutines.Job?>(null) }
+    // Coordinates disposal against active unlock/restore jobs:
+    // - Unlock is read-only and safe to cancel on disposal/Cancel.
+    // - Restore (especially Erase mode) mutates persistent stores non-transactionally across multiple
+    //   tables/files, so once started it runs to completion without cancellation and closes its
+    //   workspace unconditionally via invokeOnCompletion.
+    var activeUnlockJob by remember { mutableStateOf<kotlinx.coroutines.Job?>(null) }
     var disposed by remember { mutableStateOf(false) }
 
     DisposableEffect(Unit) {
         onDispose {
             disposed = true
-            val runningJob = activeOpJob
+            val runningUnlock = activeUnlockJob
             val ownedWorkspace = restoreWorkspace
             restoreWorkspace = null
-            if (runningJob != null && runningJob.isActive) {
-                runningJob.cancel()
-                runningJob.invokeOnCompletion {
+            if (runningUnlock != null && runningUnlock.isActive) {
+                runningUnlock.cancel()
+                runningUnlock.invokeOnCompletion {
                     runCatching { ownedWorkspace?.close() }
                 }
             } else {
@@ -255,7 +258,7 @@ fun RestoreScreen() = FlorisScreen {
         unlocking = true
         unlockErrorId = null
         val password = unlockPassword
-        activeOpJob = restoreScope.launch {
+        activeUnlockJob = restoreScope.launch {
             try {
                 val result = withContext(Dispatchers.IO) {
                     runCatching {
@@ -291,7 +294,7 @@ fun RestoreScreen() = FlorisScreen {
                 }
             } finally {
                 unlocking = false
-                if (activeOpJob === coroutineContext[kotlinx.coroutines.Job]) activeOpJob = null
+                if (activeUnlockJob === coroutineContext[kotlinx.coroutines.Job]) activeUnlockJob = null
             }
         }
     }
@@ -473,18 +476,19 @@ fun RestoreScreen() = FlorisScreen {
             ButtonBarSpacer()
             ButtonBarTextButton(
                 onClick = {
-                    val running = activeOpJob
+                    val runningUnlock = activeUnlockJob
                     val owned = restoreWorkspace
                     restoreWorkspace = null
-                    if (running != null && running.isActive) {
-                        running.cancel()
-                        running.invokeOnCompletion { runCatching { owned?.close() } }
+                    if (runningUnlock != null && runningUnlock.isActive) {
+                        runningUnlock.cancel()
+                        runningUnlock.invokeOnCompletion { runCatching { owned?.close() } }
                     } else {
                         runCatching { owned?.close() }
                     }
                     navController.navigateUp()
                 },
                 text = stringRes(R.string.action__cancel),
+                enabled = !restoring,
             )
             ButtonBarButton(
                 onClick = {
@@ -499,12 +503,20 @@ fun RestoreScreen() = FlorisScreen {
                     ) ?: return@ButtonBarButton
                     val strategy = importStrategy
                     restoring = true
-                    restoreWorkspace = null
-                    activeOpJob = restoreScope.launch(Dispatchers.Main) {
+                    // Transfer workspace ownership into a non-cancellable restore job whose cleanup is
+                    // registered via invokeOnCompletion before relinquishing [restoreWorkspace], so even
+                    // cancellation prior to first dispatch can never leak decrypted files, and an Erase
+                    // restore cannot be torn mid-way by navigation/disposal.
+                    launchWithGuaranteedCleanup(
+                        scope = restoreScope,
+                        onCleanup = { runCatching { workspace.close() } },
+                    ) {
                         var succeeded = false
                         var failure: Throwable? = null
                         try {
-                            performRestore(workspace, strategy, snapshot)
+                            withContext(kotlinx.coroutines.NonCancellable) {
+                                performRestore(workspace, strategy, snapshot)
+                            }
                             succeeded = true
                         } catch (c: kotlinx.coroutines.CancellationException) {
                             throw c
@@ -513,12 +525,11 @@ fun RestoreScreen() = FlorisScreen {
                             failure = e
                         } finally {
                             // Always wipe the unpacked plaintext archive (keys included) once the restore
-                            // finishes, fails, or is cancelled (issue #470).
+                            // finishes or fails (issue #470).
                             runCatching { workspace.close() }
                             restoring = false
-                            if (activeOpJob === coroutineContext[kotlinx.coroutines.Job]) activeOpJob = null
                         }
-                        if (disposed) return@launch
+                        if (disposed) return@launchWithGuaranteedCleanup
                         if (succeeded) {
                             context.showLongToast(R.string.backup_and_restore__restore__success)
                             navController.navigateUp()
@@ -529,6 +540,7 @@ fun RestoreScreen() = FlorisScreen {
                             )
                         }
                     }
+                    restoreWorkspace = null
                 },
                 text = stringRes(R.string.action__restore),
                 enabled = !restoring && !unlocking && restoreWorkspace != null && !archiveLocked &&
@@ -701,4 +713,29 @@ fun RestoreScreen() = FlorisScreen {
             }
         }
     }
+}
+
+/**
+ * Launches [block] on [scope] while guaranteeing [onCleanup] runs exactly once when the job completes,
+ * even if the job is cancelled before its coroutine body ever dispatches.
+ */
+internal fun launchWithGuaranteedCleanup(
+    scope: CoroutineScope,
+    start: kotlinx.coroutines.CoroutineStart = kotlinx.coroutines.CoroutineStart.UNDISPATCHED,
+    onCleanup: () -> Unit,
+    block: suspend CoroutineScope.() -> Unit,
+): kotlinx.coroutines.Job {
+    val cleaned = java.util.concurrent.atomic.AtomicBoolean(false)
+    fun cleanupOnce() {
+        if (cleaned.compareAndSet(false, true)) onCleanup()
+    }
+    val job = scope.launch(start = start) {
+        try {
+            block()
+        } finally {
+            cleanupOnce()
+        }
+    }
+    job.invokeOnCompletion { cleanupOnce() }
+    return job
 }

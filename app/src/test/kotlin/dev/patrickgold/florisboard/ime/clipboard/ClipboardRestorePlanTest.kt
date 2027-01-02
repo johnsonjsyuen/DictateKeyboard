@@ -76,4 +76,44 @@ class ClipboardRestorePlanTest : FunSpec({
         plan.itemsToClose.shouldBeEmpty()
         plan.itemsToInsert shouldContainExactly listOf(freshB.copy(id = 0))
     }
+
+    test("same-URI media files restored beforehand are not closed when replacing that category") {
+        val sharedImage = mediaItem(1, ItemType.IMAGE, ts = 100L)
+        val staleImage = mediaItem(2, ItemType.IMAGE, ts = 90L)
+        val incomingShared = mediaItem(50, ItemType.IMAGE, ts = 100L)
+        val uriById = mapOf(
+            1L to "content://clips/image/42",
+            2L to "content://clips/image/99",
+            50L to "content://clips/image/42",
+        )
+
+        val plan = planClipboardRestore(
+            existing = listOf(sharedImage, staleImage),
+            replaceTypes = setOf(ItemType.IMAGE),
+            incoming = listOf(incomingShared),
+            uriKey = { uriById[it.id] },
+        )
+
+        plan.typesToDelete shouldBe setOf(ItemType.IMAGE)
+        plan.itemsToClose shouldContainExactly listOf(staleImage)
+        plan.itemsToInsert shouldContainExactly listOf(incomingShared.copy(id = 0))
+    }
+
+    test("partial text erase caps incoming non-pinned items so global history limit cannot evict unticked media") {
+        val olderUntickedImage = mediaItem(1, ItemType.IMAGE, ts = 10L)
+        val incomingTexts = (1..20).map { i -> textItem(100L + i, "clip-$i", ts = 1000L + i) }
+
+        val plan = planClipboardRestore(
+            existing = listOf(olderUntickedImage),
+            replaceTypes = setOf(ItemType.TEXT),
+            incoming = incomingTexts,
+            maxNonPinnedSize = 20,
+        )
+
+        plan.itemsToClose.shouldBeEmpty()
+        plan.itemsToInsert.size shouldBe 19
+        // Keeps the 19 newest incoming clips (clip-20 down to clip-2), leaving room for the unticked image.
+        plan.itemsToInsert.first().text shouldBe "clip-20"
+        plan.itemsToInsert.last().text shouldBe "clip-2"
+    }
 })

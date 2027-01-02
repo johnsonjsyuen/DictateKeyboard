@@ -91,4 +91,24 @@ class BackupSelectionSnapshotTest : FunSpec({
         snapshot.password.shouldBeNull()
         snapshot.destination shouldBe Backup.Destination.SHARE_INTENT
     }
+
+    test("launchWithGuaranteedCleanup runs cleanup exactly once when cancelled before first dispatch") {
+        val dispatcher = kotlinx.coroutines.test.StandardTestDispatcher()
+        val scope = kotlinx.coroutines.CoroutineScope(dispatcher + kotlinx.coroutines.SupervisorJob())
+        var cleanupCalls = 0
+        var bodyRan = false
+
+        val job = launchWithGuaranteedCleanup(
+            scope = scope,
+            start = kotlinx.coroutines.CoroutineStart.DEFAULT,
+            onCleanup = { cleanupCalls++ },
+        ) {
+            bodyRan = true
+        }
+        job.cancel()
+        dispatcher.scheduler.advanceUntilIdle()
+
+        bodyRan shouldBe false
+        cleanupCalls shouldBe 1
+    }
 })

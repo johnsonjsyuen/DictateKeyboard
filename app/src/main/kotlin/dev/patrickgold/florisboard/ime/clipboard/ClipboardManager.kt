@@ -100,31 +100,51 @@ internal data class ClipboardRestorePlan(
 
 /**
  * Pure plan for restoring clipboard items while replacing only [replaceTypes].
- * Any URI that also appears in [incoming] is excluded from [itemsToClose] so media files
- * restored into storage beforehand are never deleted when replacing a category.
+ *
+ * - Any URI key that also appears in [incoming] is excluded from [itemsToClose] so media files
+ *   restored into storage beforehand are never deleted when replacing a category.
+ * - When [maxNonPinnedSize] is specified, incoming non-pinned items are capped to the remaining slots
+ *   after accounting for existing unticked non-pinned items so automatic history-limit pruning can
+ *   never evict existing unticked categories (such as older images or videos).
  */
 internal fun planClipboardRestore(
     existing: List<ClipboardItem>,
     replaceTypes: Set<ItemType>,
     incoming: List<ClipboardItem>,
+    maxNonPinnedSize: Int? = null,
+    uriKey: (ClipboardItem) -> Any? = { it.uri },
 ): ClipboardRestorePlan {
-    val protectedUris = incoming.mapNotNull { it.uri }.toSet()
+    val protectedUris = incoming.mapNotNull(uriKey).toSet()
     val itemsToClose = if (replaceTypes.isEmpty()) {
         emptyList()
     } else {
-        existing.filter { it.type in replaceTypes && (it.uri == null || it.uri !in protectedUris) }
+        existing.filter {
+            it.type in replaceTypes && (uriKey(it) == null || uriKey(it) !in protectedUris)
+        }
     }
-    val remaining = existing
-        .filter { it.type !in replaceTypes }
+    val keptUnticked = existing.filter { it.type !in replaceTypes }
+    val remaining = keptUnticked
         .map { it.copy(id = 0) }
         .toMutableSet()
-    val itemsToInsert = buildList {
+    val dedupedIncoming = buildList {
         for (item in incoming) {
             val normalized = item.copy(id = 0)
             if (remaining.add(normalized)) {
                 add(normalized)
             }
         }
+    }
+    val itemsToInsert = if (maxNonPinnedSize != null) {
+        val keptNonPinnedCount = keptUnticked.count { !it.isPinned }
+        val allowedNewNonPinned = (maxNonPinnedSize - keptNonPinnedCount).coerceAtLeast(0)
+        val pinnedIncoming = dedupedIncoming.filter { it.isPinned }
+        val nonPinnedIncoming = dedupedIncoming
+            .filterNot { it.isPinned }
+            .sortedByDescending { it.creationTimestampMs }
+            .take(allowedNewNonPinned)
+        pinnedIncoming + nonPinnedIncoming
+    } else {
+        dedupedIncoming
     }
     return ClipboardRestorePlan(
         itemsToClose = itemsToClose,
@@ -538,7 +558,12 @@ class ClipboardManager(
     ) = withContext(ioScope.coroutineContext) {
         val dao = clipHistoryDao ?: return@withContext
         val existingAll = dao.getAll()
-        val plan = planClipboardRestore(existingAll, replaceTypes, items)
+        val maxNonPinnedSize = if (prefs.clipboard.historySizeLimitEnabled.get()) {
+            prefs.clipboard.historySizeLimit.get()
+        } else {
+            null
+        }
+        val plan = planClipboardRestore(existingAll, replaceTypes, items, maxNonPinnedSize = maxNonPinnedSize)
         for (item in plan.itemsToClose) {
             item.close(appContext)
         }
