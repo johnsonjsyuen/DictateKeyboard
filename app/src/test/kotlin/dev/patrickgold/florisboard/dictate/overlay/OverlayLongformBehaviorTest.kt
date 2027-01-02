@@ -136,6 +136,71 @@ class OverlayLongformBehaviorTest {
     }
 
     @Test
+    fun `ordinary to password to ordinary focus transitions latch sensitivity and hide captions`() {
+        val tracker = DictateController.OverlaySensitivityTracker()
+        var caption = "initial ordinary words"
+
+        // 1. Recording starts in an ordinary field: not sensitive, captions & clipboard allowed.
+        tracker.onFocusChanged(isPassword = false) { caption = "" }
+        assertFalse(tracker.sensitive)
+        assertTrue(caption.isNotEmpty())
+        assertTrue(
+            DictateController.shouldShowOverlayPreview(
+                target = OutputTarget.OVERLAY,
+                livePromptArmed = false,
+                hidePreviewPref = false,
+                sensitive = tracker.sensitive,
+            ),
+        )
+        assertTrue(
+            DictateController.shouldAllowOverlayClipboardPaste(
+                capturedSensitive = tracker.sensitive,
+                nodeIsPassword = false,
+            ),
+        )
+
+        // 2. Focus switches to a password field mid-session: latch sensitivity and immediately hide caption.
+        tracker.onFocusChanged(isPassword = true) { caption = "" }
+        assertTrue(tracker.sensitive)
+        assertTrue(caption.isEmpty())
+        assertFalse(
+            DictateController.shouldShowOverlayPreview(
+                target = OutputTarget.OVERLAY,
+                livePromptArmed = false,
+                hidePreviewPref = false,
+                sensitive = tracker.sensitive,
+            ),
+        )
+
+        // 3. Focus moves back to an ordinary field before finalization: sensitivity remains latched,
+        // blocking live captions, always-copy, and accessibility clipboard paste fallback.
+        tracker.onFocusChanged(isPassword = false) { caption = "" }
+        assertTrue(tracker.sensitive)
+        assertFalse(
+            DictateController.shouldShowOverlayPreview(
+                target = OutputTarget.OVERLAY,
+                livePromptArmed = false,
+                hidePreviewPref = false,
+                sensitive = tracker.sensitive,
+            ),
+        )
+        assertFalse(
+            DictateController.shouldCopyOverlayBeforeCommit(
+                target = OutputTarget.OVERLAY,
+                text = "my-secret",
+                copyEnabled = true,
+                sensitive = tracker.sensitive,
+            ),
+        )
+        assertFalse(
+            DictateController.shouldAllowOverlayClipboardPaste(
+                capturedSensitive = tracker.sensitive,
+                nodeIsPassword = false,
+            ),
+        )
+    }
+
+    @Test
     fun `complete segmented recordings retain temporary recovery audio for spoken-command rewording`() {
         // History retention OFF and all segments succeeded, but spoken command will run requestReword().
         assertTrue(
@@ -145,9 +210,54 @@ class OverlayLongformBehaviorTest {
                 spokenCommandWillReword = true,
                 sensitive = false,
                 resendEnabled = true,
+                historyEnabled = false,
             ),
         )
-        // Never keep recovery audio for sensitive/password dictations even on spoken command.
+        // Resend OFF, history retention OFF, all segments succeeded, but History is ON: keep temporary
+        // recovery audio so failed-history recovery (forceAudio=true) receives the WAV if rewording fails.
+        assertTrue(
+            DictateController.shouldKeepAudioForSegmentedEnd(
+                keepAudio = false,
+                incomplete = false,
+                spokenCommandWillReword = true,
+                sensitive = false,
+                resendEnabled = false,
+                historyEnabled = true,
+            ),
+        )
+        // Neither Resend nor History can recover the audio on spoken-command failure.
+        assertFalse(
+            DictateController.shouldKeepAudioForSegmentedEnd(
+                keepAudio = false,
+                incomplete = false,
+                spokenCommandWillReword = true,
+                sensitive = false,
+                resendEnabled = false,
+                historyEnabled = false,
+            ),
+        )
+        // Sensitive recordings must NEVER retain or merge recovery audio, even with history retention,
+        // incomplete segments, or spoken-command rewording enabled.
+        assertFalse(
+            DictateController.shouldKeepAudioForSegmentedEnd(
+                keepAudio = true,
+                incomplete = false,
+                spokenCommandWillReword = false,
+                sensitive = true,
+                resendEnabled = true,
+                historyEnabled = true,
+            ),
+        )
+        assertFalse(
+            DictateController.shouldKeepAudioForSegmentedEnd(
+                keepAudio = false,
+                incomplete = true,
+                spokenCommandWillReword = false,
+                sensitive = true,
+                resendEnabled = true,
+                historyEnabled = true,
+            ),
+        )
         assertFalse(
             DictateController.shouldKeepAudioForSegmentedEnd(
                 keepAudio = false,
@@ -155,6 +265,7 @@ class OverlayLongformBehaviorTest {
                 spokenCommandWillReword = true,
                 sensitive = true,
                 resendEnabled = true,
+                historyEnabled = true,
             ),
         )
         // Normal complete dictation without history retention or spoken command needs no merge.
@@ -165,6 +276,7 @@ class OverlayLongformBehaviorTest {
                 spokenCommandWillReword = false,
                 sensitive = false,
                 resendEnabled = true,
+                historyEnabled = true,
             ),
         )
     }

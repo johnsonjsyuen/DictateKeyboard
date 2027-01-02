@@ -186,7 +186,14 @@ class DictateAccessibilityService : AccessibilityService() {
             // transition on top of the accessibility framework's notification timeout (#222).
             AccessibilityEvent.TYPE_VIEW_FOCUSED,
             AccessibilityEvent.TYPE_VIEW_CLICKED,
-            -> updateEditableFocusImmediately()
+            -> {
+                if ((event.isPassword || event.source?.isPassword == true) &&
+                    DictateController.isOverlaySessionActive()
+                ) {
+                    DictateController.noteOverlayFieldSensitive(true)
+                }
+                updateEditableFocusImmediately()
+            }
             // Only when the change could have moved the focus — see [windowsChangedMayMoveFocus] for the
             // burst that made the distinction necessary.
             AccessibilityEvent.TYPE_WINDOWS_CHANGED -> {
@@ -200,7 +207,12 @@ class DictateAccessibilityService : AccessibilityService() {
             }
             // This is the only subscribed event which can arrive for every keystroke. Keep it coalesced
             // so caret moves and text selection do not cause a focused-node IPC round trip per character.
-            AccessibilityEvent.TYPE_VIEW_TEXT_SELECTION_CHANGED -> scheduleFocusUpdate()
+            AccessibilityEvent.TYPE_VIEW_TEXT_SELECTION_CHANGED -> {
+                if (event.isPassword && DictateController.isOverlaySessionActive()) {
+                    DictateController.noteOverlayFieldSensitive(true)
+                }
+                scheduleFocusUpdate()
+            }
             // The one witness that says what the *user* sees. Deliberately nothing but three field
             // writes — no node fetch, which is what made a per-keystroke event expensive (#222).
             AccessibilityEvent.TYPE_VIEW_TEXT_CHANGED -> noteTextAdded(event)
@@ -383,6 +395,12 @@ class DictateAccessibilityService : AccessibilityService() {
         if (_dictateKeyboardActive.value != dictateKeyboard) {
             _dictateKeyboardActive.value = dictateKeyboard
             flogDebug { "Dictate keyboard active = $dictateKeyboard" }
+        }
+        // During an active overlay dictation, detect mid-session focus changes into a password field
+        // immediately so password sensitivity latches and any live caption hides without waiting for
+        // finalization (even if focus later moves back to an ordinary field).
+        if (DictateController.isOverlaySessionActive() && focusedFieldIsPasswordNow()) {
+            DictateController.noteOverlayFieldSensitive(true)
         }
     }
 

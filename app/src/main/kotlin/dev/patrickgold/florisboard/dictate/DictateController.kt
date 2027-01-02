@@ -336,7 +336,7 @@ object DictateController {
         target = outputTarget,
         livePromptArmed = livePromptArmed,
         hidePreviewPref = prefs.dictate.realtimeHidePreview.get(),
-        sensitive = overlayFieldSensitive,
+        sensitive = overlaySensitivity.sensitive,
     )
 
     internal fun shouldShowOverlayPreview(
@@ -346,7 +346,7 @@ object DictateController {
         sensitive: Boolean,
     ): Boolean = target == OutputTarget.OVERLAY && !livePromptArmed && !hidePreviewPref && !sensitive
 
-    internal fun isOverlayFieldSensitive(): Boolean = overlayFieldSensitive
+    internal fun isOverlayFieldSensitive(): Boolean = overlaySensitivity.sensitive
 
     internal fun shouldAllowOverlayClipboardPaste(
         capturedSensitive: Boolean,
@@ -359,7 +359,12 @@ object DictateController {
         spokenCommandWillReword: Boolean,
         sensitive: Boolean,
         resendEnabled: Boolean,
-    ): Boolean = keepAudio || incomplete || (spokenCommandWillReword && !sensitive && resendEnabled)
+        historyEnabled: Boolean = false,
+    ): Boolean = !sensitive && (
+        keepAudio ||
+            incomplete ||
+            (spokenCommandWillReword && (resendEnabled || historyEnabled))
+        )
 
     private var realtimeSession: RealtimeSession? = null
     private val realtimeFinal = StringBuilder()      // accumulated finalized segments
@@ -1406,12 +1411,53 @@ object DictateController {
      * service and target field are live so screen-off, focus changes, or service teardown can never drop
      * password-field privacy protection during finalization, history, recovery, or clipboard handling.
      */
-    @Volatile
-    private var overlayFieldSensitive = false
+    private val overlaySensitivity = OverlaySensitivityTracker()
 
-    /** Records that the currently active overlay target is a password field before service teardown. */
+    /**
+     * Whether an overlay dictation session is currently active (starting, recording, transcribing,
+     * or rewording), used by [DictateAccessibilityService] to latch mid-session password-field focus
+     * transitions without adding IPC overhead when idle.
+     */
+    internal fun isOverlaySessionActive(): Boolean =
+        outputTarget == OutputTarget.OVERLAY && (
+            startJob?.isActive == true ||
+                _state.value is UiState.Recording ||
+                _state.value is UiState.Transcribing ||
+                _state.value is UiState.Rewording
+            )
+
+    /**
+     * Latches password-field sensitivity for the active overlay session (on initial focus, mid-session
+     * focus changes into a password field, or service teardown) and immediately clears any visible live
+     * caption. Moving focus back to an ordinary field never clears an already-latched sensitive session.
+     */
     internal fun noteOverlayFieldSensitive(sensitive: Boolean) {
-        if (sensitive) overlayFieldSensitive = true
+        if (outputTarget != OutputTarget.OVERLAY) return
+        overlaySensitivity.onFocusChanged(sensitive) {
+            if (_interimText.value.isNotEmpty()) {
+                _interimText.value = ""
+            }
+        }
+    }
+
+    /**
+     * Pure helper for latching overlay password sensitivity across focus transitions
+     * (e.g. ordinary → password → ordinary) and deciding whether an existing live caption must be cleared.
+     */
+    internal class OverlaySensitivityTracker {
+        @Volatile
+        var sensitive: Boolean = false
+            private set
+
+        fun reset() {
+            sensitive = false
+        }
+
+        fun onFocusChanged(isPassword: Boolean, clearCaption: () -> Unit) {
+            if (!isPassword) return
+            sensitive = true
+            clearCaption()
+        }
     }
 
     internal fun resolveOverlayFieldSensitivity(capturedSensitive: Boolean, liveSensitive: Boolean): Boolean =
@@ -1737,7 +1783,7 @@ object DictateController {
         }
         // Invalidate any older long-form finalizer or in-flight stash so neither can race this recording.
         segmentGeneration++
-        overlayFieldSensitive = false
+        overlaySensitivity.reset()
         deferredOfferRequested = false
         stashJob?.cancel()
         stashJob = null
@@ -1757,7 +1803,7 @@ object DictateController {
                     val targetIsPassword = withContext(Dispatchers.IO) {
                         runCatching { DictateAccessibilityService.focusedFieldIsPassword() }.getOrDefault(false)
                     }
-                    if (targetIsPassword) overlayFieldSensitive = true
+                    noteOverlayFieldSensitive(targetIsPassword)
                 }
                 // Correct any stale active language (e.g. leftover "detect" after auto-detect was
                 // disabled) before preloading or starting the realtime session so both use the same tag.
@@ -2971,7 +3017,7 @@ object DictateController {
         // user is shown, so hiding it costs no speed and removes the word-by-word churn.
         suspend fun showLive(full: String) {
             if (realtimeCancelled) return   // a late callback must not re-add text after a cancel or a finalize
-            _interimText.value = full
+            _interimText.value = if (outputTarget == OutputTarget.OVERLAY && !overlayPreviewWanted()) "" else full
             realtimeTranscript.setLength(0)
             realtimeTranscript.append(full)
             // The spoken command word (#139). Unlike batch, streaming can act on it while the user is
@@ -3587,7 +3633,7 @@ object DictateController {
                     TranscriptJoin.appendPiece(realtimeTranscript, raw, tightening)
                     if (segmentsHeldBack()) {
                         // Nothing reaches the field before stop; the caption by the button shows it instead.
-                        _interimText.value = realtimeTranscript.toString()
+                        _interimText.value = if (overlayPreviewWanted()) realtimeTranscript.toString() else ""
                         continue
                     }
                     val outSink = sink(appContext)
@@ -3655,6 +3701,7 @@ object DictateController {
             spokenCommandWillReword = spokenCommandWillReword,
             sensitive = sensitive,
             resendEnabled = prefs.dictate.resendButton.get(),
+            historyEnabled = prefs.dictate.historyEnabled.get(),
         )
         // A gap or potentially fatal spoken-command rewording keeps temporary recovery audio until
         // finalization succeeds; on success without history retention, finally deletes the merged WAV.
@@ -4452,7 +4499,7 @@ object DictateController {
         carryOverAudio = null
         carryOverSeconds = 0L
         val appContext = context.applicationContext
-        val skipStashForPrivacy = (outputTarget == OutputTarget.OVERLAY && overlayFieldSensitive) ||
+        val skipStashForPrivacy = (outputTarget == OutputTarget.OVERLAY && overlaySensitivity.sensitive) ||
             (outputTarget == OutputTarget.RECOGNITION_SERVICE && recognitionFieldSensitive)
         val instantRecording = prefs.dictate.instantRecording.get() || skipStashForPrivacy
         val dest = interruptedAudioFile(appContext)
@@ -4940,7 +4987,7 @@ object DictateController {
         // Combine the live check with the sensitivity captured at recording start / service teardown so
         // focus changes, screen-off, or service disconnect can never drop password-field protection.
         OutputTarget.OVERLAY -> resolveOverlayFieldSensitivity(
-            capturedSensitive = overlayFieldSensitive,
+            capturedSensitive = overlaySensitivity.sensitive,
             liveSensitive = withContext(Dispatchers.IO) {
                 runCatching { DictateAccessibilityService.focusedFieldIsPassword() }.getOrDefault(false)
             },
