@@ -119,7 +119,7 @@ data class ClipboardItem @OptIn(ExperimentalSerializationApi::class) constructor
             if (isAtLeastApi33) EXTRA_IS_SENSITIVE else SENSITIVE_EXTRA_KEY
 
         internal fun isSensitiveFlagSet(extraLookup: (String) -> Boolean): Boolean =
-            extraLookup(sensitiveExtraKey()) || extraLookup(SENSITIVE_EXTRA_KEY)
+            extraLookup(sensitiveExtraKey())
 
         fun text(text: String): ClipboardItem {
             return ClipboardItem(

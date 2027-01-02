@@ -40,6 +40,7 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.getAndUpdate
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
@@ -128,22 +129,20 @@ class ClipboardManager(
         }
 
         /**
-         * Updates internal primary-clip state around a system clipboard write and conditionally rolls
-         * back to [previousItem] if publishing fails — using [compareAndSetInternal] so an intervening
-         * concurrent clipboard update (e.g. from `onPrimaryClipChanged`) is never overwritten.
+         * Atomically captures the displaced clip while installing [newItem] via [MutableStateFlow.getAndUpdate],
+         * then rolls back via [MutableStateFlow.compareAndSet] if [publishToSystem] throws so neither a prior
+         * nor an intervening concurrent clipboard update can be lost.
          */
         internal inline fun <T> commitPrimaryClipUpdate(
-            previousItem: T,
+            flow: MutableStateFlow<T>,
             newItem: T,
-            setInternal: (T) -> Unit,
-            compareAndSetInternal: (expected: T, update: T) -> Boolean,
             publishToSystem: () -> Unit,
         ) {
-            setInternal(newItem)
+            val displaced = flow.getAndUpdate { newItem }
             try {
                 publishToSystem()
             } catch (t: Throwable) {
-                compareAndSetInternal(newItem, previousItem)
+                flow.compareAndSet(newItem, displaced)
                 throw t
             }
         }
@@ -240,10 +239,8 @@ class ClipboardManager(
         val clipData = item?.toClipData(appContext)
         val flow = primaryClipFlow as MutableStateFlow<ClipboardItem?>
         commitPrimaryClipUpdate(
-            previousItem = flow.value,
+            flow = flow,
             newItem = item,
-            setInternal = { flow.value = it },
-            compareAndSetInternal = { expected, update -> flow.compareAndSet(expected, update) },
             publishToSystem = {
                 if (useInternal) {
                     if (clipData != null && syncBehavior.shouldSyncSet) {

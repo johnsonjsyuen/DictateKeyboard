@@ -105,10 +105,8 @@ class ClipboardFallbackTest : FunSpec({
         val state = kotlinx.coroutines.flow.MutableStateFlow<String?>("previous")
         val thrown = runCatching {
             ClipboardManager.commitPrimaryClipUpdate(
-                previousItem = state.value,
+                flow = state,
                 newItem = "incoming",
-                setInternal = { state.value = it },
-                compareAndSetInternal = { expected, update -> state.compareAndSet(expected, update) },
                 publishToSystem = { error("system clipboard rejected URI") },
             )
         }.exceptionOrNull()
@@ -117,14 +115,28 @@ class ClipboardFallbackTest : FunSpec({
         state.value shouldBe "previous"
     }
 
+    test("commitPrimaryClipUpdate atomically captures a clip updated just before installation") {
+        val state = kotlinx.coroutines.flow.MutableStateFlow<String?>("clip-A")
+        // Simulate onPrimaryClipChanged publishing clip-B right before commitPrimaryClipUpdate installs clip-C.
+        state.value = "clip-B"
+        val thrown = runCatching {
+            ClipboardManager.commitPrimaryClipUpdate(
+                flow = state,
+                newItem = "clip-C",
+                publishToSystem = { error("system clipboard rejected URI") },
+            )
+        }.exceptionOrNull()
+
+        (thrown != null) shouldBe true
+        state.value shouldBe "clip-B"
+    }
+
     test("commitPrimaryClipUpdate preserves a concurrent newer clip if system clipboard write throws") {
         val state = kotlinx.coroutines.flow.MutableStateFlow<String?>("previous")
         val thrown = runCatching {
             ClipboardManager.commitPrimaryClipUpdate(
-                previousItem = state.value,
+                flow = state,
                 newItem = "incoming",
-                setInternal = { state.value = it },
-                compareAndSetInternal = { expected, update -> state.compareAndSet(expected, update) },
                 publishToSystem = {
                     // Simulate onPrimaryClipChanged publishing a newer clip before setPrimaryClip throws.
                     state.value = "newer-from-system"
@@ -140,10 +152,8 @@ class ClipboardFallbackTest : FunSpec({
     test("commitPrimaryClipUpdate retains new primaryClip when system clipboard write succeeds") {
         val state = kotlinx.coroutines.flow.MutableStateFlow<String?>("previous")
         ClipboardManager.commitPrimaryClipUpdate(
-            previousItem = state.value,
+            flow = state,
             newItem = "incoming",
-            setInternal = { state.value = it },
-            compareAndSetInternal = { expected, update -> state.compareAndSet(expected, update) },
             publishToSystem = { },
         )
         state.value shouldBe "incoming"
