@@ -23,7 +23,7 @@ import dev.patrickgold.florisboard.dictate.DictationSink
  */
 class RecognitionSink : DictationSink {
 
-    override fun commitText(text: String, verify: Boolean): Boolean {
+    override fun commitText(text: String, verify: Boolean, allowClipboardFallback: Boolean): Boolean {
         RecognitionBridge.appendResult(text)
         return true
     }
@@ -48,7 +48,7 @@ class RecognitionSink : DictationSink {
         return true
     }
 
-    override fun commitDictationFinal(finalText: String, prevText: String): Boolean {
+    override fun commitDictationFinal(finalText: String, prevText: String, allowClipboardFallback: Boolean): Boolean {
         RecognitionBridge.appendResult(finalText)
         return true
     }

@@ -437,7 +437,11 @@ class DictateAccessibilityService : AccessibilityService() {
      * Falls back to appending at the end when the field reports no usable selection. Returns true when
      * the field accepted the change — some custom/legacy views do not support `ACTION_SET_TEXT`.
      */
-    private fun commitTextIntoFocused(text: String, verify: Boolean = true): Boolean {
+    private fun commitTextIntoFocused(
+        text: String,
+        verify: Boolean = true,
+        allowClipboardFallback: Boolean = true,
+    ): Boolean {
         if (text.isEmpty()) return true // silence: nothing to insert — a no-op is a success, not a failure.
 
         // The ceiling on everything this call may wait for. commitOutput runs on the main thread, so it
@@ -543,12 +547,17 @@ class DictateAccessibilityService : AccessibilityService() {
             //    of an unproven rebuild instead of last. It costs a system clipboard notice, and that is
             //    the right trade: a notice beats a word the user never said.
             val pasteWriteAt = SystemClock.uptimeMillis()
-            if (target != null && pasteIntoFocused(target, text)) {
+            val pasteAllowed = target != null &&
+                dev.patrickgold.florisboard.dictate.DictateController.shouldAllowOverlayPasteFallback(
+                    allowClipboardFallback = allowClipboardFallback,
+                    targetIsPassword = runCatching { target.isPassword }.getOrDefault(false),
+                )
+            if (pasteAllowed && pasteIntoFocused(target, text)) {
                 if (!verify ||
                     landedInField(target, beforeText, null, text.length, pasteWriteAt, commitDeadline)
                 ) {
                     logCommit("paste", content?.source ?: "unknown", text.length)
-                    clearOwnClipboardAfterPaste(text)
+                    clearOwnClipboardAfterPaste(text, allowKeepClipboard = allowClipboardFallback)
                     return true
                 }
                 flogDebug { "paste accepted but changed nothing len=${text.length}" }
@@ -1033,12 +1042,12 @@ class DictateAccessibilityService : AccessibilityService() {
      *
      * Skipped when the user asked for every dictation to be copied (#214) — there it belongs there.
      */
-    private fun clearOwnClipboardAfterPaste(text: String) {
+    private fun clearOwnClipboardAfterPaste(text: String, allowKeepClipboard: Boolean = true) {
         if (lastClipText != text) {
             flogDebug { "clipboard: not ours to clear" }
             return
         }
-        if (prefs.dictate.floatingButtonCopyToClipboard.get()) {
+        if (allowKeepClipboard && prefs.dictate.floatingButtonCopyToClipboard.get()) {
             flogDebug { "clipboard: kept, the always-copy setting wants it there" }
             return
         }
@@ -1105,14 +1114,19 @@ class DictateAccessibilityService : AccessibilityService() {
     private var lastPreviewMs = 0L
 
     /** Returns whether the field took the new tail, so callers only advance [previewShown] when it did. */
-    private fun applyPreviewDiff(old: String, new: String, verify: Boolean = false): Boolean {
+    private fun applyPreviewDiff(
+        old: String,
+        new: String,
+        verify: Boolean = false,
+        allowClipboardFallback: Boolean = true,
+    ): Boolean {
         if (old == new) return true
         val cp = old.commonPrefixWith(new).length
         if (cp < old.length) deleteLastTextFromFocused(old.substring(cp))
         if (cp >= new.length) return true
         // Streaming writes a tail many times a second; a read-back per update would double the IPC and
         // fight the app's own rendering. The final commit is verified instead — see the caller.
-        return commitTextIntoFocused(new.substring(cp), verify = verify)
+        return commitTextIntoFocused(new.substring(cp), verify = verify, allowClipboardFallback = allowClipboardFallback)
     }
 
     /**
@@ -1149,8 +1163,8 @@ class DictateAccessibilityService : AccessibilityService() {
      * Messaging, issue #443's investigation) ended in a green check over an unchanged field, while a batch
      * dictation into the same field noticed and recovered through the node.
      */
-    private fun commitPreviewFinalOnFocused(finalText: String): Boolean {
-        val landed = applyPreviewDiff(previewShown, finalText, verify = true)
+    private fun commitPreviewFinalOnFocused(finalText: String, allowClipboardFallback: Boolean = true): Boolean {
+        val landed = applyPreviewDiff(previewShown, finalText, verify = true, allowClipboardFallback = allowClipboardFallback)
         previewShown = ""
         lastPreviewMs = 0L
         return landed
@@ -1564,8 +1578,8 @@ class DictateAccessibilityService : AccessibilityService() {
          * Inserts [text] into the focused editable field via the running service, returning true on
          * success. Returns false when the service is not running or no editable field is focused.
          */
-        fun injectText(text: String, verify: Boolean = true): Boolean =
-            instance?.commitTextIntoFocused(text, verify) ?: false
+        fun injectText(text: String, verify: Boolean = true, allowClipboardFallback: Boolean = true): Boolean =
+            instance?.commitTextIntoFocused(text, verify, allowClipboardFallback) ?: false
 
         /** The selection in the focused field, or empty when the service is unavailable. */
         fun selectedText(): String = instance?.selectedTextOfFocused() ?: ""
@@ -1595,8 +1609,8 @@ class DictateAccessibilityService : AccessibilityService() {
         fun setPreview(full: String) { instance?.setPreviewThrottled(full) }
 
         /** Replace the live preview with the finished/reworded [finalText] (unthrottled). */
-        fun commitPreviewFinal(finalText: String): Boolean =
-            instance?.commitPreviewFinalOnFocused(finalText) ?: false
+        fun commitPreviewFinal(finalText: String, allowClipboardFallback: Boolean = true): Boolean =
+            instance?.commitPreviewFinalOnFocused(finalText, allowClipboardFallback) ?: false
 
         /** Remove the live preview entirely (recording cancelled). */
         fun clearPreview() { instance?.clearPreviewOnFocused() }

@@ -62,10 +62,23 @@ class RecognitionSession(
     private var beginningSent = false
     private var stopping = false
     private var completed = false
+    private var ownsControllerSession = false
 
     fun start() {
-        RecognitionBridge.register(this)
-        DictateController.startRecognition(appContext, sensitiveField)
+        val accepted = DictateController.startRecognition(
+            context = appContext,
+            sensitiveField = sensitiveField,
+            onAccepted = {
+                ownsControllerSession = true
+                RecognitionBridge.register(this)
+            },
+        )
+        if (!accepted) {
+            completed = true
+            scope.cancel()
+            host.onError(SpeechRecognizer.ERROR_RECOGNIZER_BUSY)
+            return
+        }
         watchdog = scope.launch {
             val startedMs = System.currentTimeMillis()
             var speechStarted = false
@@ -112,11 +125,13 @@ class RecognitionSession(
      * the host sees the same callbacks a spoken attempt produces. Returns false when nothing is kept.
      */
     fun resend(): Boolean {
+        if (!DictateController.canStartRecording()) return false
         RecognitionBridge.register(this)
         if (!DictateController.resendRecognition(appContext)) {
             RecognitionBridge.unregister(this)
             return false
         }
+        ownsControllerSession = true
         // The recording is already over; a host drawing a level meter must not be left waiting for speech.
         host.onEndOfSpeech()
         return true
@@ -128,7 +143,9 @@ class RecognitionSession(
         stopping = true
         watchdog?.cancel()
         host.onEndOfSpeech()
-        DictateController.stopRecognition(appContext)
+        if (ownsControllerSession) {
+            DictateController.stopRecognition(appContext)
+        }
     }
 
     /** Abandon the recording without transcribing (the caller cancelled / went away). */
@@ -137,8 +154,10 @@ class RecognitionSession(
         completed = true
         watchdog?.cancel()
         scope.cancel()
-        RecognitionBridge.unregister(this)
-        DictateController.cancelRecognition()
+        if (ownsControllerSession) {
+            RecognitionBridge.unregister(this)
+            DictateController.cancelRecognition()
+        }
     }
 
     // --- RecognitionBridge callbacks -------------------------------------------------------------

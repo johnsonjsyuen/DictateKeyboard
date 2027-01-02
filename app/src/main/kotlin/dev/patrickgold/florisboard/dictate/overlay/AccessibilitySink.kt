@@ -19,8 +19,8 @@ import dev.patrickgold.florisboard.dictate.DictationSink
  * service is not running or no editable field is focused.
  */
 class AccessibilitySink : DictationSink {
-    override fun commitText(text: String, verify: Boolean): Boolean =
-        DictateAccessibilityService.injectText(text, verify)
+    override fun commitText(text: String, verify: Boolean, allowClipboardFallback: Boolean): Boolean =
+        DictateAccessibilityService.injectText(text, verify, allowClipboardFallback)
 
     override fun selectedText(): String = DictateAccessibilityService.selectedText()
 
@@ -47,8 +47,8 @@ class AccessibilitySink : DictationSink {
         return true
     }
 
-    override fun commitDictationFinal(finalText: String, prevText: String): Boolean =
-        DictateAccessibilityService.commitPreviewFinal(finalText)
+    override fun commitDictationFinal(finalText: String, prevText: String, allowClipboardFallback: Boolean): Boolean =
+        DictateAccessibilityService.commitPreviewFinal(finalText, allowClipboardFallback)
 
     override fun clearDictationPreview(prevText: String): Boolean {
         DictateAccessibilityService.clearPreview()

@@ -33,7 +33,7 @@ interface DictationSink {
      * actually landed: the keyboard path always succeeds, but the accessibility/overlay path can fail
      * silently on some app fields (Compose/WebView), so callers can avoid flashing a false success (#156).
      */
-    fun commitText(text: String, verify: Boolean = true): Boolean
+    fun commitText(text: String, verify: Boolean = true, allowClipboardFallback: Boolean = true): Boolean
 
     /** The currently selected text, or empty when nothing is selected. */
     fun selectedText(): String
@@ -86,7 +86,7 @@ interface DictationSink {
      * Returns whether the field took it — the realtime path used to skip the insert-failure check
      * entirely, so a swallowed write ended in a green check (issue #277).
      */
-    fun commitDictationFinal(finalText: String, prevText: String): Boolean
+    fun commitDictationFinal(finalText: String, prevText: String, allowClipboardFallback: Boolean = true): Boolean
 
     /**
      * Remove the [prevText] preview entirely (a realtime recording was cancelled / fell back to batch) —
@@ -129,7 +129,7 @@ class ImeDictationSink(context: Context) : DictationSink {
      */
     private fun field(): KeyboardManager.InternalField? = keyboardManager.activeInternalField()
 
-    override fun commitText(text: String, verify: Boolean): Boolean {
+    override fun commitText(text: String, verify: Boolean, allowClipboardFallback: Boolean): Boolean {
         field()?.let { field ->
             keyboardManager.fieldText(field)?.let { keyboardManager.setFieldText(field, it.insert(text)) }
             keyboardManager.reevaluateInputShiftState()
@@ -213,7 +213,7 @@ class ImeDictationSink(context: Context) : DictationSink {
         }
     }
 
-    override fun commitDictationFinal(finalText: String, prevText: String): Boolean {
+    override fun commitDictationFinal(finalText: String, prevText: String, allowClipboardFallback: Boolean): Boolean {
         val surface = previewSurface(prevText)
         activePreview = null
         if (surface is PreviewSurface.Field) {

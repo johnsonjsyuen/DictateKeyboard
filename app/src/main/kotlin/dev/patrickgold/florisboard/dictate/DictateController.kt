@@ -777,6 +777,19 @@ object DictateController {
         else -> null
     }
 
+    internal fun shouldAllowOverlayPasteFallback(
+        allowClipboardFallback: Boolean,
+        targetIsPassword: Boolean,
+    ): Boolean = allowClipboardFallback && !targetIsPassword
+
+    internal fun shouldCopyOverlayFailureToClipboard(sensitive: Boolean): Boolean = !sensitive
+
+    internal fun canClaimOutputTarget(startInFlight: Boolean, state: UiState): Boolean =
+        !startInFlight &&
+            state !is UiState.Recording &&
+            state !is UiState.Transcribing &&
+            state !is UiState.Rewording
+
     // --- Long-form segmented dictation (issue #170) ---------------------------------------------
     // Segmented mode transcribes cut segments in the background while recording continues, appending raw
     // text to the field as a live preview (reusing [realtimeShown] as the shown-text buffer, since
@@ -1728,13 +1741,19 @@ object DictateController {
      * [sensitiveField] keeps the dictation out of the history (#383). Only the voice IME can say so, because
      * it is the one entry point that sees the caller's field.
      */
-    fun startRecognition(context: Context, sensitiveField: Boolean = false) {
+    fun startRecognition(
+        context: Context,
+        sensitiveField: Boolean = false,
+        onAccepted: () -> Unit = {},
+    ): Boolean {
         // Busy with another dictation (including one still starting) → ignore before touching outputTarget.
-        if (!canStartRecording()) return
+        if (!canStartRecording()) return false
         outputTarget = OutputTarget.RECOGNITION_SERVICE
         recognitionFieldSensitive = sensitiveField
         pttStopPending = false
+        onAccepted()
         startRecording(context)
+        return true
     }
 
     /**
@@ -3108,21 +3127,33 @@ object DictateController {
                 // in the same resolve-focus-write-verify round trip (see [writeToSink]).
                 val landed = if (outputTarget == OutputTarget.OVERLAY) {
                     withContext(Dispatchers.IO) {
-                        outSink.commitDictationFinal(lead + written + trail, commitPrevText)
+                        outSink.commitDictationFinal(
+                            lead + written + trail,
+                            commitPrevText,
+                            allowClipboardFallback = !resolvedOriginSensitive,
+                        )
                     }
                 } else {
-                    outSink.commitDictationFinal(lead + written + trail, commitPrevText)
+                    outSink.commitDictationFinal(
+                        lead + written + trail,
+                        commitPrevText,
+                        allowClipboardFallback = !resolvedOriginSensitive,
+                    )
                 }
                 realtimeShown.setLength(0)
                 activePreviewFieldToken = null
                 realtimeTranscript.setLength(0)
                 // This branch never went through commitOutput, so it never saw the insert-failure check
                 // either (issue #277) — a swallowed write finished as Idle, i.e. a green check.
-                if (reportOverlayInsertFailure(appContext, landed, outputText)) {
-                    rememberLastDictation(appContext, outputText, sensitiveOverride = resolvedOriginSensitive)
+                if (reportOverlayInsertFailure(appContext, landed, outputText, sensitive = resolvedOriginSensitive)) {
+                    val failedSensitivity = resolveFinalPersistenceSensitivity(
+                        committedToField = false,
+                        originSensitive = resolvedOriginSensitive,
+                    )
+                    rememberLastDictation(appContext, outputText, sensitiveOverride = failedSensitivity)
                     recordHistory(
                         appContext, outputText, originalForHistory, recordedSeconds, capture, reworded = isLive,
-                        sensitiveOverride = resolvedOriginSensitive,
+                        sensitiveOverride = failedSensitivity,
                     )
                     discardRetainedAudio()
                     return
@@ -3174,6 +3205,7 @@ object DictateController {
                     isTargetStillValid = {
                         !requireSameImeField || (originFieldToken != null && currentFieldToken(appContext) == originFieldToken)
                     },
+                    allowClipboardFallback = !resolvedOriginSensitive,
                 )
                 if (!committed) committedToField = false
                 if (committed) latencyTrace?.let { logLatency(it, "outputCommitted") }
@@ -3200,7 +3232,7 @@ object DictateController {
                     // people who hit this, since they are using the floating button with another keyboard.
                     // Copying on failure alone keeps the clipboard (and the Samsung toast) out of the way of
                     // everyone whose insert works; the always-copy setting (#214) stays what it is.
-                    reportOverlayInsertFailure(appContext, committed, outputText)
+                    reportOverlayInsertFailure(appContext, committed, outputText, sensitive = resolvedOriginSensitive)
                     return
                 }
             }
@@ -3284,11 +3316,21 @@ object DictateController {
      * Only ever true for [OutputTarget.OVERLAY] — the keyboard writes through its own InputConnection
      * and cannot silently no-op, and the recognition service has no field of its own.
      */
-    private fun reportOverlayInsertFailure(context: Context, committed: Boolean, text: String): Boolean {
+    private fun reportOverlayInsertFailure(
+        context: Context,
+        committed: Boolean,
+        text: String,
+        sensitive: Boolean = false,
+    ): Boolean {
         if (committed || outputTarget != OutputTarget.OVERLAY || text.isEmpty()) return false
-        copyToSystemClipboard(context, text)
+        val copied = shouldCopyOverlayFailureToClipboard(sensitive)
+        if (copied) {
+            copyToSystemClipboard(context, text)
+        }
         _state.value = UiState.Error(
-            message = context.getString(R.string.dictate__error_overlay_insert_clipboard),
+            message = context.getString(
+                if (copied) R.string.dictate__error_overlay_insert_clipboard else R.string.dictate__error_unknown,
+            ),
         )
         return true
     }
@@ -4406,6 +4448,7 @@ object DictateController {
         context: Context,
         text: String,
         isTargetStillValid: () -> Boolean = { true },
+        allowClipboardFallback: Boolean = true,
     ): Boolean {
         if (text.isEmpty()) return true
         val sink = sink(context)
@@ -4415,7 +4458,7 @@ object DictateController {
             instant = prefs.dictate.instantOutput.get() || outputTarget == OutputTarget.RECOGNITION_SERVICE,
             autoEnter = prefs.dictate.autoEnter.get(),
             isTargetStillValid = isTargetStillValid,
-            writePiece = { piece, verify -> writeToSink(sink, piece, verify = verify) },
+            writePiece = { piece, verify -> writeToSink(sink, piece, verify = verify, allowClipboardFallback = allowClipboardFallback) },
             delayAfterChar = { delay(perChar) },
             performEnter = { sink.performEnter() },
         )
@@ -4641,11 +4684,16 @@ object DictateController {
      * keyboard's own sink stays where it is: it talks to the editor through the IME's InputConnection,
      * which belongs to this thread.
      */
-    private suspend fun writeToSink(sink: DictationSink, text: String, verify: Boolean = true): Boolean =
+    private suspend fun writeToSink(
+        sink: DictationSink,
+        text: String,
+        verify: Boolean = true,
+        allowClipboardFallback: Boolean = true,
+    ): Boolean =
         if (outputTarget == OutputTarget.OVERLAY) {
-            withContext(Dispatchers.IO) { sink.commitText(text, verify) }
+            withContext(Dispatchers.IO) { sink.commitText(text, verify, allowClipboardFallback) }
         } else {
-            sink.commitText(text, verify)
+            sink.commitText(text, verify, allowClipboardFallback)
         }
 
     /**
@@ -4711,6 +4759,7 @@ object DictateController {
      * (#437): its text went to the keyboard's editor, which was not on screen.
      */
     fun sendRetainedAudio(context: Context, target: OutputTarget? = null) {
+        if (!canClaimOutputTarget(startJob?.isCompleted == false, _state.value)) return
         if (_state.value !is UiState.Error && _state.value !is UiState.Interrupted &&
             _state.value !is UiState.Idle
         ) return
@@ -5261,9 +5310,7 @@ object DictateController {
      * recording/transcription/rewording is in flight, or when there is nothing cached.
      */
     fun reinsertLastDictation(context: Context) {
-        if (_state.value is UiState.Recording || _state.value is UiState.Transcribing ||
-            _state.value is UiState.Rewording
-        ) return
+        if (!canClaimOutputTarget(startJob?.isCompleted == false, _state.value)) return
         if (!prefs.dictate.rememberLastDictation.get()) return
         val text = prefs.dictate.lastDictation.get()
         if (text.isEmpty()) return
@@ -5280,9 +5327,7 @@ object DictateController {
      * text. Returns true when the field accepted the removal.
      */
     fun undoLastDictation(context: Context): Boolean {
-        if (_state.value is UiState.Recording || _state.value is UiState.Transcribing ||
-            _state.value is UiState.Rewording
-        ) return false
+        if (!canClaimOutputTarget(startJob?.isCompleted == false, _state.value)) return false
         if (!prefs.dictate.rememberLastDictation.get()) return false
         val text = prefs.dictate.lastDictation.get()
         if (text.isEmpty()) return false
@@ -5487,9 +5532,7 @@ object DictateController {
      * history panel's per-row insert. No-op while a recording/transcription/rewording is in flight.
      */
     fun insertHistoryText(context: Context, text: String) {
-        if (_state.value is UiState.Recording || _state.value is UiState.Transcribing ||
-            _state.value is UiState.Rewording
-        ) return
+        if (!canClaimOutputTarget(startJob?.isCompleted == false, _state.value)) return
         if (text.isEmpty()) return
         claimKeyboardOutput()
         sink(context).commitText(text)
@@ -5506,9 +5549,7 @@ object DictateController {
      * an imported voice note renamed Ogg bytes into a WAV and told the provider so.
      */
     fun retranscribeHistoryEntry(context: Context, entry: DictateHistoryEntry) {
-        if (_state.value is UiState.Recording || _state.value is UiState.Transcribing ||
-            _state.value is UiState.Rewording
-        ) return
+        if (!canClaimOutputTarget(startJob?.isCompleted == false, _state.value)) return
         val path = entry.audioPath ?: return
         val src = File(path)
         if (!src.exists() || src.length() == 0L) return
@@ -5651,6 +5692,9 @@ object DictateController {
         // A nudge is a notice, not work: it must not swallow an action the user asked for. Left over from
         // #339, where a rate chip parked the state machine and the floating button's long-press
         // menu quietly did nothing. Interrupted stays out — an offer of kept audio hangs on it.
+        // Also reject while a recording start is still initializing (startJob active) so a competing
+        // overlay prompt cannot overwrite outputTarget before startRecording() finishes.
+        if (!canClaimOutputTarget(startJob?.isCompleted == false, _state.value)) return
         if (_state.value !is UiState.Idle && _state.value !is UiState.Error &&
             _state.value !is UiState.Promo
         ) {

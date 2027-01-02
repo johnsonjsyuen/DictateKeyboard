@@ -555,6 +555,59 @@ class DictationSeamAndPreviewTest {
     }
 
     @Test
+    fun `sensitive origins suppress overlay clipboard fallback and failure recovery copy`() {
+        // Sensitive origin suppresses accessibility clipboard paste fallback even on an ordinary target.
+        assertFalse(
+            DictateController.shouldAllowOverlayPasteFallback(
+                allowClipboardFallback = false,
+                targetIsPassword = false,
+            ),
+        )
+        // Ordinary origin suppresses paste fallback if live target is a password field.
+        assertFalse(
+            DictateController.shouldAllowOverlayPasteFallback(
+                allowClipboardFallback = true,
+                targetIsPassword = true,
+            ),
+        )
+        // Ordinary origin on ordinary target allows paste fallback.
+        assertTrue(
+            DictateController.shouldAllowOverlayPasteFallback(
+                allowClipboardFallback = true,
+                targetIsPassword = false,
+            ),
+        )
+        // Sensitive origin suppresses failure clipboard copy; ordinary origin allows it.
+        assertFalse(DictateController.shouldCopyOverlayFailureToClipboard(sensitive = true))
+        assertTrue(DictateController.shouldCopyOverlayFailureToClipboard(sensitive = false))
+    }
+
+    @Test
+    fun `competing overlay and recognition actions are rejected while a recording start is still in flight`() {
+        // While startJob is in flight (even though UI state is still Idle), claiming outputTarget is blocked.
+        assertFalse(
+            DictateController.canClaimOutputTarget(
+                startInFlight = true,
+                state = DictateController.UiState.Idle,
+            ),
+        )
+        // Once startJob has completed and UI is Idle, claiming outputTarget is allowed.
+        assertTrue(
+            DictateController.canClaimOutputTarget(
+                startInFlight = false,
+                state = DictateController.UiState.Idle,
+            ),
+        )
+        // Active recording / transcribing / rewording blocks competing claims.
+        assertFalse(
+            DictateController.canClaimOutputTarget(
+                startInFlight = false,
+                state = DictateController.UiState.Transcribing(startedAtMs = 0L),
+            ),
+        )
+    }
+
+    @Test
     fun `final commit seam revalidation blocks insertion when focus moves during post-processing or dictionary lookup`() = runBlocking {
         // Case 1: Focus switches from field A to password field B during suspending post-processing
         // (before resolveFinalCommitSeam is even reached, after onImeFieldChanged relinquished preview).
