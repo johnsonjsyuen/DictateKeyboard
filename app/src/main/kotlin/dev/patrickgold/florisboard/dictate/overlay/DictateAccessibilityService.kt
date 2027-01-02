@@ -1863,8 +1863,8 @@ internal class OverlayClipboardOwnership {
     fun existingOwnedTokenFor(text: String, observedClipToken: Long?): Long {
         val token = ownedToken
         if (token == 0L || ownedText != text) return 0L
-        if (observedClipToken != null && observedClipToken != token) {
-            revokeAll()
+        if (observedClipToken != token) {
+            if (observedClipToken != null) revokeAll()
             return 0L
         }
         return token
@@ -1904,8 +1904,8 @@ internal class OverlayClipboardOwnership {
     @Synchronized
     fun canClear(token: Long, expectedText: String, observedClipToken: Long?): Boolean {
         if (token == 0L || token != ownedToken || ownedText != expectedText) return false
-        if (observedClipToken != null && observedClipToken != token) {
-            revokeAll()
+        if (observedClipToken != token) {
+            if (observedClipToken != null) revokeAll()
             return false
         }
         return true

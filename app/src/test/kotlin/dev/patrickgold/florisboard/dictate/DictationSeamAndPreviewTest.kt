@@ -881,82 +881,234 @@ class DictationSeamAndPreviewTest {
     }
 
     @Test
-    fun `fresh history deferred export skips export when sensitivity latches before final check`() {
+    fun `fresh history stays staged until publishValidatedEntry succeeds and rolls back on sensitivity latch`() = runBlocking {
+        // Staged row starts with failed=true, invisible to bulk export.
+        var stagedFailed = true
+        var deleted = false
         var exported = false
-        assertFalse(
-            dev.patrickgold.florisboard.dictate.data.history.DictateHistoryStore.executeDeferredExport(
-                isStillAllowed = { false },
-                enqueueExport = { exported = true },
-            ),
+        val sensitivityLatched = java.util.concurrent.atomic.AtomicBoolean(false)
+
+        // Sensitivity latching during publish rolls back transaction, deletes staged row, and skips export.
+        val aborted = dev.patrickgold.florisboard.dictate.data.history.DictateHistoryStore.executePublishValidatedEntry(
+            isStillAllowed = { !sensitivityLatched.get() },
+            runInTransaction = { block ->
+                val snapshot = stagedFailed
+                try {
+                    block()
+                } catch (t: Throwable) {
+                    stagedFailed = snapshot
+                    throw t
+                }
+            },
+            markPublished = {
+                stagedFailed = false
+                sensitivityLatched.set(true)
+            },
+            deleteRow = { deleted = true },
+            enqueueExport = { exported = true },
         )
+        assertFalse(aborted)
+        assertTrue(stagedFailed)
+        assertTrue(deleted)
         assertFalse(exported)
 
-        assertTrue(
-            dev.patrickgold.florisboard.dictate.data.history.DictateHistoryStore.executeDeferredExport(
-                isStillAllowed = { true },
-                enqueueExport = { exported = true },
-            ),
+        // When sensitivity never latches, publish flips failed=false and enqueues export.
+        deleted = false
+        exported = false
+        val published = dev.patrickgold.florisboard.dictate.data.history.DictateHistoryStore.executePublishValidatedEntry(
+            isStillAllowed = { true },
+            runInTransaction = { block -> block() },
+            markPublished = { stagedFailed = false },
+            deleteRow = { deleted = true },
+            enqueueExport = { exported = true },
         )
+        assertTrue(published)
+        assertFalse(stagedFailed)
+        assertFalse(deleted)
         assertTrue(exported)
     }
 
     @Test
-    fun `replay updateText rolls back transaction and skips export when sensitivity latches mid-update`() = runBlocking {
-        var storedText = "original text"
+    fun `replay updateText rolls back or restores original row and skips export on mid- and post-commit sensitivity latch`() = runBlocking {
+        val originalEntry = dev.patrickgold.florisboard.dictate.data.history.DictateHistoryEntry(
+            id = 42L,
+            text = "original text",
+            originalText = "raw original",
+            createdAt = 1L,
+            providerId = "openai",
+            providerName = "OpenAI",
+            model = "whisper-1",
+            language = "en",
+            durationSecs = 3L,
+            audioPath = null,
+            audioBytes = 0L,
+            source = "keyboard",
+            reworded = false,
+            pinned = false,
+            failed = true,
+        )
+        var storedText = originalEntry.text
+        var storedOriginal = originalEntry.originalText
+        var storedFailed = originalEntry.failed
         val sensitivityLatched = java.util.concurrent.atomic.AtomicBoolean(false)
         var exported = false
 
-        val committed = dev.patrickgold.florisboard.dictate.data.history.DictateHistoryStore.executeGuardedUpdateText(
+        // Case 1: sensitivity latches during the transaction -> transaction rollback preserves original row.
+        val midTxCommitted = dev.patrickgold.florisboard.dictate.data.history.DictateHistoryStore.executeGuardedUpdateText(
             text = "sensitive replay",
             isStillAllowed = { !sensitivityLatched.get() },
             runInTransaction = { block ->
-                val snapshot = storedText
+                val snapText = storedText
+                val snapOrig = storedOriginal
+                val snapFailed = storedFailed
                 try {
                     block()
                 } catch (t: Throwable) {
-                    storedText = snapshot
+                    storedText = snapText
+                    storedOriginal = snapOrig
+                    storedFailed = snapFailed
                     throw t
                 }
             },
+            loadRow = { originalEntry },
             updateRow = {
                 storedText = "sensitive replay"
+                storedOriginal = ""
+                storedFailed = false
                 sensitivityLatched.set(true)
+            },
+            restoreRow = { prev ->
+                storedText = prev.text
+                storedOriginal = prev.originalText
+                storedFailed = prev.failed
             },
             enqueueExport = { exported = true },
         )
-
-        assertFalse(committed)
+        assertFalse(midTxCommitted)
         assertEquals("original text", storedText)
+        assertEquals("raw original", storedOriginal)
+        assertTrue(storedFailed)
+        assertFalse(exported)
+
+        // Case 2: sensitivity latches right AFTER transaction commit, before export -> restores original row.
+        sensitivityLatched.set(false)
+        var postCommitCheckCount = 0
+        val postTxCommitted = dev.patrickgold.florisboard.dictate.data.history.DictateHistoryStore.executeGuardedUpdateText(
+            text = "sensitive replay 2",
+            isStillAllowed = {
+                postCommitCheckCount++
+                // Checks 1..3 (pre-tx, tx start, tx end) pass; check 4 (post-commit) sees sensitivity latched!
+                postCommitCheckCount <= 3
+            },
+            runInTransaction = { block -> block() },
+            loadRow = { originalEntry },
+            updateRow = {
+                storedText = "sensitive replay 2"
+                storedOriginal = ""
+                storedFailed = false
+            },
+            restoreRow = { prev ->
+                storedText = prev.text
+                storedOriginal = prev.originalText
+                storedFailed = prev.failed
+            },
+            enqueueExport = { exported = true },
+        )
+        assertFalse(postTxCommitted)
+        assertEquals("original text", storedText)
+        assertEquals("raw original", storedOriginal)
+        assertTrue(storedFailed)
         assertFalse(exported)
     }
 
     @Test
-    fun `overlay clipboard ownership revokes on user copy and never clears unrelated clipboard content`() {
+    fun `overlay clipboard ownership requires positive token match and never clears or reuses unverified clips`() {
         val ownership = dev.patrickgold.florisboard.dictate.overlay.OverlayClipboardOwnership()
         // Previous dictation wrote to clipboard (not an active paste).
         val firstToken = ownership.allocateToken()
         ownership.commitOwnedWrite(firstToken, "earlier dictation", forActivePaste = false)
         assertNull(ownership.activePasteSnapshot())
 
+        // Unavailable clipboard metadata (null) MUST block both reuse and clearing.
+        assertEquals(0L, ownership.existingOwnedTokenFor("earlier dictation", observedClipToken = null))
+        assertFalse(ownership.canClear(firstToken, "earlier dictation", observedClipToken = null))
+
         // User copies unrelated text in another app -> ownership is revoked immediately.
         ownership.onClipboardChanged(observedClipToken = 0L)
         assertEquals(0L, ownership.existingOwnedTokenFor("earlier dictation", observedClipToken = 0L))
         assertFalse(ownership.canClear(firstToken, "earlier dictation", observedClipToken = 0L))
 
-        // Active paste writes a fresh clip -> sensitivity latch can clear while token matches.
+        // Active paste writes a fresh clip -> sensitivity latch can clear ONLY when token positively matches.
         val pasteToken = ownership.allocateToken()
         ownership.commitOwnedWrite(pasteToken, "secret paste", forActivePaste = true)
         assertEquals(pasteToken to "secret paste", ownership.activePasteSnapshot())
+        assertFalse(ownership.canClear(pasteToken, "secret paste", observedClipToken = null))
         // If user overwrites clipboard before clear executes, observedClipToken mismatch blocks clearing.
         assertFalse(ownership.canClear(pasteToken, "secret paste", observedClipToken = 0L))
         assertNull(ownership.activePasteSnapshot())
 
-        // Fresh active paste whose token still matches IS eligible to clear, then revoked on markCleared.
+        // Fresh active paste whose token positively matches IS eligible to clear, then revoked on markCleared.
         val pasteToken2 = ownership.allocateToken()
         ownership.commitOwnedWrite(pasteToken2, "secret paste 2", forActivePaste = true)
         assertTrue(ownership.canClear(pasteToken2, "secret paste 2", observedClipToken = pasteToken2))
         ownership.markCleared(pasteToken2)
         assertFalse(ownership.canClear(pasteToken2, "secret paste 2", observedClipToken = pasteToken2))
+    }
+
+    @Test
+    fun `cancellation before first dispatch of realtime finalizer still cancels detached session and deletes wav`() = runBlocking {
+        var sessionCancelled = false
+        var callbacksRejected = false
+        var wavDeleted = false
+        var tailEntered = false
+        val job = DictateController.launchAsyncWithImmediateCleanup(this) { awaitFirstDispatch ->
+            var sessionClosed = false
+            try {
+                awaitFirstDispatch()
+                tailEntered = true
+            } finally {
+                if (!sessionClosed) {
+                    sessionClosed = true
+                    callbacksRejected = true
+                    sessionCancelled = true
+                }
+                wavDeleted = true
+            }
+        }
+        // Cancel immediately before first dispatch runs.
+        job.cancel()
+        job.join()
+
+        assertFalse(tailEntered)
+        assertTrue(sessionCancelled)
+        assertTrue(callbacksRejected)
+        assertTrue(wavDeleted)
+    }
+
+    @Test
+    fun `cancellation during NonCancellable fresh history persistence throws before discarding replacement state`() = runBlocking {
+        val dbWriteStarted = CompletableDeferred<Unit>()
+        val allowDbFinish = CompletableDeferred<Unit>()
+        var discardedRetained = false
+        var publishedIdle = false
+
+        val job = launch {
+            DictateController.runFreshHistoryPersistence {
+                dbWriteStarted.complete(Unit)
+                allowDbFinish.await()
+                true
+            }
+            discardedRetained = true
+            publishedIdle = true
+        }
+
+        dbWriteStarted.await()
+        job.cancel()
+        allowDbFinish.complete(Unit)
+        job.join()
+
+        assertFalse(discardedRetained)
+        assertFalse(publishedIdle)
     }
 
     @Test

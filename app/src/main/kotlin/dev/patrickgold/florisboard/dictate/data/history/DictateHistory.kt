@@ -119,6 +119,15 @@ interface DictateHistoryDao {
     )
     suspend fun updateText(id: Long, text: String, originalText: String)
 
+    @Query(
+        "UPDATE $DICTATE_HISTORY_TABLE SET text = :text, originalText = :originalText, failed = :failed " +
+            "WHERE ${BaseColumns._ID} = :id"
+    )
+    suspend fun restoreRowState(id: Long, text: String, originalText: String, failed: Boolean)
+
+    @Query("UPDATE $DICTATE_HISTORY_TABLE SET failed = 0 WHERE ${BaseColumns._ID} = :id")
+    suspend fun markPublished(id: Long)
+
     @Query("UPDATE $DICTATE_HISTORY_TABLE SET pinned = :pinned WHERE ${BaseColumns._ID} = :id")
     suspend fun setPinned(id: Long, pinned: Boolean)
 
@@ -298,7 +307,10 @@ object DictateHistoryStore {
                         audioBytes = 0L,
                         source = source,
                         reworded = reworded,
-                        failed = failed,
+                        // When deferred pruning/privacy validation is requested, stage the row as failed=true
+                        // so bulk export (which filters `!failed`) cannot observe or export it until
+                        // [publishValidatedEntry] commits after final privacy validation passes.
+                        failed = failed || deferPruning,
                     )
                 )
             },
@@ -520,29 +532,62 @@ object DictateHistoryStore {
         )
     }
 
-    /** Enqueues export for [id] only if [isStillAllowed] remains true at the moment of handoff. */
-    fun enqueueExportIfAllowed(
+    /**
+     * Atomically marks a staged (`failed = true`) fresh history row as published (`failed = false`)
+     * and enqueues export ONLY if [isStillAllowed] passes before, during, and after commit. If
+     * sensitivity latches at any point, rolls back the transaction, deletes the staged row inside
+     * [NonCancellable], and never enqueues export.
+     */
+    suspend fun publishValidatedEntry(
         context: Context,
         id: Long,
         isStillAllowed: () -> Boolean,
-    ): Boolean = executeDeferredExport(
-        isStillAllowed = isStillAllowed,
-        enqueueExport = { DictateHistoryExporter.enqueue(context, id) },
-    )
+    ): Boolean {
+        val database = db(context)
+        val dao = database.dao()
+        return executePublishValidatedEntry(
+            isStillAllowed = isStillAllowed,
+            runInTransaction = { block -> database.withTransaction { block() } },
+            markPublished = { dao.markPublished(id) },
+            deleteRow = { deleteById(context, id) },
+            enqueueExport = { DictateHistoryExporter.enqueue(context, id) },
+        )
+    }
 
-    internal fun executeDeferredExport(
+    internal suspend fun executePublishValidatedEntry(
         isStillAllowed: () -> Boolean,
+        runInTransaction: suspend (suspend () -> Boolean) -> Boolean,
+        markPublished: suspend () -> Unit,
+        deleteRow: suspend () -> Unit,
         enqueueExport: () -> Unit,
     ): Boolean {
-        if (!isStillAllowed()) return false
+        if (!isStillAllowed()) {
+            withContext(NonCancellable) { runCatching { deleteRow() } }
+            return false
+        }
+        val committed = try {
+            runInTransaction {
+                if (!isStillAllowed()) throw PrivacyAbortedException()
+                markPublished()
+                if (!isStillAllowed()) throw PrivacyAbortedException()
+                true
+            }
+        } catch (_: PrivacyAbortedException) {
+            false
+        }
+        if (!committed || !isStillAllowed()) {
+            withContext(NonCancellable) { runCatching { deleteRow() } }
+            return false
+        }
         enqueueExport()
         return true
     }
 
     /**
      * Overwrites an existing entry's transcript in place (used when re-transcribing its audio),
-     * guarded transactionally by [isStillAllowed]. If sensitivity latches before or during the update,
-     * the transaction rolls back so the original row stays intact and export is never enqueued.
+     * guarded transactionally by [isStillAllowed]. If sensitivity latches before, during, or
+     * immediately after the transaction commit, the original row state is preserved/restored and
+     * export is never enqueued.
      */
     suspend fun updateText(
         context: Context,
@@ -557,7 +602,11 @@ object DictateHistoryStore {
             text = text,
             isStillAllowed = isStillAllowed,
             runInTransaction = { block -> database.withTransaction { block() } },
+            loadRow = { dao.getById(id) },
             updateRow = { dao.updateText(id, text, originalText) },
+            restoreRow = { previous ->
+                dao.restoreRowState(previous.id, previous.text, previous.originalText, previous.failed)
+            },
             enqueueExport = { DictateHistoryExporter.enqueue(context, id) },
         )
     }
@@ -566,13 +615,17 @@ object DictateHistoryStore {
         text: String,
         isStillAllowed: () -> Boolean,
         runInTransaction: suspend (suspend () -> Boolean) -> Boolean,
+        loadRow: suspend () -> DictateHistoryEntry?,
         updateRow: suspend () -> Unit,
+        restoreRow: suspend (DictateHistoryEntry) -> Unit,
         enqueueExport: () -> Unit,
     ): Boolean {
         if (text.isBlank() || !isStillAllowed()) return false
+        var previousRow: DictateHistoryEntry? = null
         val committed = try {
             runInTransaction {
                 if (!isStillAllowed()) throw PrivacyAbortedException()
+                previousRow = loadRow()
                 updateRow()
                 if (!isStillAllowed()) throw PrivacyAbortedException()
                 true
@@ -580,7 +633,13 @@ object DictateHistoryStore {
         } catch (_: PrivacyAbortedException) {
             false
         }
-        if (!committed || !isStillAllowed()) return false
+        if (!committed) return false
+        if (!isStillAllowed()) {
+            previousRow?.let { prev ->
+                withContext(NonCancellable) { runCatching { restoreRow(prev) } }
+            }
+            return false
+        }
         // The file already in the export folder now says something this entry no longer does.
         enqueueExport()
         return true

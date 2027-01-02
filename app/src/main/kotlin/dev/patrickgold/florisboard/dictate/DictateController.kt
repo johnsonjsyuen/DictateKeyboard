@@ -927,6 +927,14 @@ object DictateController {
     internal fun canConsumePendingFileTranscription(startInFlight: Boolean, state: UiState): Boolean =
         state is UiState.Idle && canClaimOutputTarget(startInFlight, state)
 
+    internal suspend fun runFreshHistoryPersistence(
+        persistNonCancellable: suspend () -> Boolean,
+    ): Boolean {
+        val kept = withContext(NonCancellable) { persistNonCancellable() }
+        currentCoroutineContext().ensureActive()
+        return kept
+    }
+
     internal fun canOfferInterruptedRecording(
         startInFlight: Boolean,
         snippetInFlight: Boolean,
@@ -4334,6 +4342,7 @@ object DictateController {
         recordingOriginSensitive = null
         transcribeJob = launchAsyncWithImmediateCleanup(scope) launch@{ awaitFirstDispatch ->
             var wavHandedOff = false
+            var sessionClosed = false
             try {
                 awaitFirstDispatch()
                 val tailComplete = finishAndDrainRealtimeTail(
@@ -4355,7 +4364,10 @@ object DictateController {
                             onWindowStart = { stream?.resetTailWindowStart(it) },
                         )
                     },
-                    onCancelSession = { session?.cancel() },
+                    onCancelSession = {
+                        sessionClosed = true
+                        session?.cancel()
+                    },
                     onRejectCallbacks = {
                         realtimeCancelled = true
                         realtimeSessionGen++
@@ -4449,6 +4461,12 @@ object DictateController {
                     _state.value = UiState.Error(appContext.getString(R.string.dictate__error_unknown))
                 }
             } finally {
+                if (!sessionClosed) {
+                    sessionClosed = true
+                    realtimeCancelled = true
+                    realtimeSessionGen++
+                    runCatching { session?.cancel() }
+                }
                 if (!wavHandedOff) {
                     wavFile?.let { withContext(NonCancellable + Dispatchers.IO) { runCatching { it.delete() } } }
                 }
@@ -6242,8 +6260,8 @@ object DictateController {
             currentCoroutineContext().ensureActive()
             return false
         }
-        val kept = withContext(NonCancellable) {
-            if (isSensitiveOverride() == true) return@withContext false
+        return runFreshHistoryPersistence {
+            if (isSensitiveOverride() == true) return@runFreshHistoryPersistence false
             val recorded = DictateHistoryStore.recordWithStatus(
                 context = appContext,
                 prefs = prefs,
@@ -6259,10 +6277,10 @@ object DictateController {
                 audioFile = capture.audioFile,
                 forceAudio = capture.forceAudio,
                 deferPruning = true,
-            ) ?: return@withContext false
+            ) ?: return@runFreshHistoryPersistence false
             if (isSensitiveOverride() == true) {
                 runCatching { DictateHistoryStore.deleteById(appContext, recorded.id) }
-                return@withContext false
+                return@runFreshHistoryPersistence false
             }
             val refreshed = runCatching {
                 DictateHistoryStore.pruneAndRefreshStatus(
@@ -6272,18 +6290,13 @@ object DictateController {
                     isStillAllowed = { isSensitiveOverride() != true },
                 )
             }.getOrElse { recorded.copy(audioKept = false) }
-            if (isSensitiveOverride() == true) {
-                runCatching { DictateHistoryStore.deleteById(appContext, refreshed.id) }
-                false
-            } else {
-                DictateHistoryStore.enqueueExportIfAllowed(appContext, refreshed.id) {
-                    isSensitiveOverride() != true
-                }
-                refreshed.audioKept
-            }
+            val published = DictateHistoryStore.publishValidatedEntry(
+                context = appContext,
+                id = refreshed.id,
+                isStillAllowed = { isSensitiveOverride() != true },
+            )
+            if (published) refreshed.audioKept else false
         }
-        currentCoroutineContext().ensureActive()
-        return kept
     }
 
     private suspend fun recordFailedHistoryWithStatus(
