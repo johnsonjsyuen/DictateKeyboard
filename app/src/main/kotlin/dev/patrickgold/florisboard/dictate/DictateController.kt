@@ -1589,6 +1589,20 @@ object DictateController {
                 reconcileActiveLanguage()
                 requestAudioFocusIfEnabled(appContext)
                 val audioSource = setupBluetoothIfEnabled(appContext)
+                // Serialize new-session initialization against any previous rotation / stash teardown
+                // holding segmentMutex so a cancelled stash can never reset the new session's state
+                // or release its VAD.
+                val leftoverSegments = segmentMutex.withLock {
+                    segmentStashingGeneration = null
+                    val stale = segmentAudioFiles.values.filter { it.exists() && it.length() > 0L }
+                    resetSegmentedState(incrementGeneration = false)
+                    stale
+                }
+                if (leftoverSegments.isNotEmpty()) {
+                    withContext(NonCancellable + Dispatchers.IO) {
+                        leftoverSegments.forEach { runCatching { it.delete() } }
+                    }
+                }
                 // Long-form segmented dictation (#170): transcribe cut segments in the background while
                 // recording continues. Off for realtime / live-prompt / overlay / multimodal (see the gate).
                 val segmented = isSegmentedMode(appContext)
@@ -3280,7 +3294,7 @@ object DictateController {
         // the recording is the only way to the part that did not. Preserve originals until concat succeeds so
         // low storage never destroys the only recovery audio.
         val mergedTarget = File(appContext.cacheDir, "dictate_seg_merged_${SystemClock.elapsedRealtimeNanos()}.wav")
-        var recoveryWav: File? = null
+        val recoveryWavRef = java.util.concurrent.atomic.AtomicReference<File?>(null)
         var retainedForResend = false
         try {
             val mergeOutcome = withContext(NonCancellable + Dispatchers.IO) {
@@ -3289,9 +3303,9 @@ object DictateController {
                     needAudio = keepAudio || incomplete,
                     mergedDest = mergedTarget,
                     failedFiles = failedFiles,
-                )
+                ).also { recoveryWavRef.set(it.file) }
             }
-            recoveryWav = mergeOutcome.file
+            val recoveryWav = mergeOutcome.file
             val audioIsComplete = mergeOutcome.merged
             val providerName = account.displayName.ifBlank { preset.displayName }
             val language = prefs.dictate.activeInputLanguage.get().takeIf { it != DictateLanguages.DETECT } ?: ""
@@ -3395,7 +3409,7 @@ object DictateController {
             )
         } finally {
             if (!retainedForResend) {
-                recoveryWav?.let { withContext(NonCancellable + Dispatchers.IO) { runCatching { it.delete() } } }
+                recoveryWavRef.get()?.let { withContext(NonCancellable + Dispatchers.IO) { runCatching { it.delete() } } }
             }
         }
     }
@@ -4004,8 +4018,12 @@ object DictateController {
             stashJob = scope.launch(start = CoroutineStart.UNDISPATCHED) {
                 val priorSegments = withContext(NonCancellable) {
                     segmentMutex.withLock {
+                        if (segmentStashingGeneration != stashGen) {
+                            // A newer recording already cleared/claimed segmented state; do not touch it.
+                            return@withLock emptyList<File>()
+                        }
+                        segmentStashingGeneration = null
                         val files = segmentAudioFiles.toSortedMap().values.filter { it.exists() && it.length() > 0L }
-                        if (segmentStashingGeneration == stashGen) segmentStashingGeneration = null
                         resetSegmentedState(incrementGeneration = false)
                         files
                     }
