@@ -185,6 +185,15 @@ data class LocalModelSpec(
      * hundreds of megabytes they can no longer delete *and* a recognizer built from the wrong kind.
      */
     val supersededBy: String? = null,
+    /**
+     * Whether quiet audio is raised to a normal level before this model hears it
+     * ([RecognizerInput.raiseQuiet]): the whole recording before the VAD cuts it, and each piece again.
+     *
+     * A measured fact per model, not a general cure. The big 0.6B Parakeets return nothing at all on
+     * quiet audio, which a user meets as "No speech detected" for something they clearly said. The small
+     * FastConformers read quiet audio as it is, and Whisper brings its own scaling.
+     */
+    val raisesQuietAudio: Boolean = false,
     /** Retained for existing installs, but not offered as a new download. */
     val legacyOnly: Boolean = false,
     /** Empty means every ABI supported by the app. */
@@ -422,6 +431,7 @@ object LocalModelCatalog {
         punctuates = true,
         credit = Credits.MOONDREAM,
         kind = LocalModelKind.NEMO_TRANSDUCER,
+        raisesQuietAudio = true,
         files = listOf(
             LocalModelFile("$REL/parakeet-ultra-encoder.int8.onnx", LocalTranscriptionProvider.ENCODER, 652_184_240, "9f7435fa791c00b7b596cfd98878dbc0006e1059e7fc1b1884331d6828611ef6"),
             LocalModelFile("$REL/parakeet-ultra-decoder.int8.onnx", LocalTranscriptionProvider.DECODER, 11_845_274, "1fab98fe6c12aded87d2da66272cc9e148d0a0044ce3850a12fe56302ec4a922"),
@@ -454,6 +464,7 @@ object LocalModelCatalog {
         punctuates = true,
         credit = Credits.nvidia("https://huggingface.co/nvidia/parakeet-tdt-0.6b-v3"),
         kind = LocalModelKind.NEMO_TRANSDUCER,
+        raisesQuietAudio = true,
         files = listOf(
             LocalModelFile("$REL/parakeet-tdt-0.6b-v3-encoder.int8.onnx", LocalTranscriptionProvider.ENCODER, 652_184_281, "acfc2b4456377e15d04f0243af540b7fe7c992f8d898d751cf134c3a55fd2247"),
             LocalModelFile("$REL/parakeet-tdt-0.6b-v3-decoder.int8.onnx", LocalTranscriptionProvider.DECODER, 11_845_275, "179e50c43d1a9de79c8a24149a2f9bac6eb5981823f2a2ed88d655b24248db4e"),
@@ -548,6 +559,7 @@ object LocalModelCatalog {
         punctuates = true,
         credit = Credits.PRIMELINE,
         kind = LocalModelKind.NEMO_TRANSDUCER,
+        raisesQuietAudio = true,
         files = listOf(
             LocalModelFile("$REL/parakeet-primeline-de-encoder.int8.onnx", LocalTranscriptionProvider.ENCODER, 652_282_409, "4ce2447d5d996f1ea369c68cd8c1a8372c5e2b4c5784c9dc9c706b5e42ddc85e"),
             LocalModelFile("$REL/parakeet-primeline-de-decoder.int8.onnx", LocalTranscriptionProvider.DECODER, 11_845_274, "ebcae1f7cf869507c1c77932e607df5f8d650b67897b41fbdcb3aea09fc39c4d"),
@@ -1114,6 +1126,7 @@ object LocalModelCatalog {
             "NVIDIA", "NVIDIA Open Model License", "https://huggingface.co/nvidia/parakeet-unified-en-0.6b",
         ),
         kind = LocalModelKind.NEMO_TRANSDUCER,
+        raisesQuietAudio = true,
         files = listOf(
             LocalModelFile("$PARAKEET_UNIFIED/encoder.int8.onnx", LocalTranscriptionProvider.ENCODER, 654_040_552, "6716910b7a0833997fec7a410494c995d70124001a0e9b66d6370d6aced577e0"),
             LocalModelFile("$PARAKEET_UNIFIED/decoder.int8.onnx", LocalTranscriptionProvider.DECODER, 7_257_753, "a5e223392c90e75f8144cdb5eb95af7625db389e39edef2bd1a9c872b3298fe6"),
@@ -1214,6 +1227,7 @@ object LocalModelCatalog {
         languages = Langs.PARAKEET_V3,
         punctuates = true,
         kind = LocalModelKind.NEMO_TRANSDUCER,
+        raisesQuietAudio = true,
         credit = ModelCredit("Tether Data", "Apache-2.0", "https://huggingface.co/qvac/TranscribePsy2-0.6B"),
         files = listOf(
             LocalModelFile("$PSY2_WEIGHTS/encoder.int8.onnx", LocalTranscriptionProvider.ENCODER, 652_282_342, "9c151ac1f44186614aa364ecaabe2f17c8a0990768b45e19c14d9927cb9f1b42"),

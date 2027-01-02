@@ -92,6 +92,7 @@ import dev.patrickgold.florisboard.dictate.provider.ConnectionCheck
 import dev.patrickgold.florisboard.dictate.provider.ConnectionCheckSample
 import dev.patrickgold.florisboard.dictate.provider.ConnectionCheckScope
 import dev.patrickgold.florisboard.dictate.provider.DictateApiException
+import dev.patrickgold.florisboard.dictate.provider.LocalModelActivation
 import dev.patrickgold.florisboard.dictate.provider.LocalModelCatalog
 import dev.patrickgold.florisboard.dictate.provider.LocalModelManager
 import dev.patrickgold.florisboard.dictate.provider.OpenAiCompatibleClient
@@ -165,11 +166,11 @@ fun DictateProvidersScreen() = FlorisScreen {
         // server while being asked how the app should transcribe means to use it, so saving it makes it
         // active instead of leaving them to go and select it by hand.
         var activateOnSave by remember { mutableStateOf(false) }
-        // Set when the wizard sent the user here to pick an on-device model from the full list, which is
-        // the only situation where choosing one also switches the engine (issue #343). During setup that
-        // is the whole question being asked. Later it would move a working configuration underneath
-        // someone who only came to download a second model — quietly, on a screen they may not look at
-        // again.
+        // Set when the wizard sent the user here to pick an on-device model from the full list, where
+        // choosing one also switches the engine (issue #343). During setup that is the whole question being
+        // asked. Later it would move a working configuration underneath someone who only came to download
+        // a second model — quietly, on a screen they may not look at again — so then it only happens while
+        // nothing else can transcribe (see [LocalModelActivation]).
         var localFromSetup by remember { mutableStateOf(false) }
 
         fun writeKeyring(updated: ProviderAccounts) {
@@ -324,25 +325,38 @@ fun DictateProvidersScreen() = FlorisScreen {
                     localFromSetup = false
                 },
                 onSave = { updated, makeActive ->
-                    writeKeyring(accounts.put(updated))
-                    // A server of the user's own speaks both halves of the OpenAI API, and someone who
-                    // added one during setup meant it to be the way the app works from now on.
-                    if (activateOnSave) {
-                        scope.launch {
-                            prefs.dictate.transcriptionProviderId.set(id)
-                            prefs.dictate.rewordingProviderId.set(id)
-                        }
-                    } else if (makeActive && localFromSetup) {
+                    val shouldActivateOnSave = activateOnSave
+                    val fromSetup = localFromSetup
+                    scope.launch {
+                        LocalModelActivation.withPreferenceLock {
+                            val currentAccounts = prefs.dictate.providerAccounts.get()
+                            val currentActiveId = prefs.dictate.transcriptionProviderId.get()
+                            prefs.dictate.providerAccounts.set(currentAccounts.put(updated))
+                            // A server of the user's own speaks both halves of the OpenAI API, and someone who
+                            // added one during setup meant it to be the way the app works from now on.
+                            if (shouldActivateOnSave) {
+                                prefs.dictate.transcriptionProviderId.set(id)
+                                prefs.dictate.rewordingProviderId.set(id)
+                            } else if (makeActive && (
+                                    fromSetup ||
+                                        !LocalModelActivation.canTranscribe(currentAccounts, currentActiveId, isInstalled)
+                                    )
+                            ) {
                         // Coming out of the setup wizard, picking an on-device model *is* answering "how
                         // should this app transcribe" — the wizard's own two recommendations already work
                         // that way, and the full list, one tap further on, used to leave the user with a
                         // downloaded model and a "no API key" error (issue #343).
                         //
-                        // Only there. Anywhere else this would switch a working configuration under
+                        // So does picking one while nothing else can transcribe, whichever way the user got
+                        // here: skipping the wizard led to the very same error.
+                        //
+                        // Only then. Anywhere else this would switch a working configuration under
                         // someone who came to try a second model, on a screen they might not look at
                         // again. Rewording is left alone in any case: the on-device engine has no chat
                         // side to offer.
-                        scope.launch { prefs.dictate.transcriptionProviderId.set(id) }
+                                prefs.dictate.transcriptionProviderId.set(id)
+                            }
+                        }
                     }
                     editingId = null
                     activateOnSave = false
@@ -350,7 +364,12 @@ fun DictateProvidersScreen() = FlorisScreen {
                 },
                 onDelete = if (preset == null) {
                     {
-                        writeKeyring(accounts.remove(id))
+                        scope.launch {
+                            LocalModelActivation.withPreferenceLock {
+                                val currentAccounts = prefs.dictate.providerAccounts.get()
+                                prefs.dictate.providerAccounts.set(currentAccounts.remove(id))
+                            }
+                        }
                         editingId = null
                         activateOnSave = false
                         localFromSetup = false
@@ -485,9 +504,11 @@ private fun TranscriptionProviderPreference(entries: List<Pair<String, String>>)
             dismissLabel = stringRes(R.string.action__cancel),
             onConfirm = {
                 scope.launch {
-                    prefs.dictate.transcriptionProviderId.set(sel)
-                    prefs.dictate.localFallbackEnabled.set(fb)
-                    prefs.dictate.openRouterFallbackDelaySeconds.set(delaySeconds)
+                    LocalModelActivation.withPreferenceLock {
+                        prefs.dictate.transcriptionProviderId.set(sel)
+                        prefs.dictate.localFallbackEnabled.set(fb)
+                        prefs.dictate.openRouterFallbackDelaySeconds.set(delaySeconds)
+                    }
                 }
                 open = false
             },
