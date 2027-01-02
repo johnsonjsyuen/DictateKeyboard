@@ -113,7 +113,7 @@ internal object LongformRecovery {
         return preserved
     }
 
-    private fun moveIntoPlace(source: File, dest: File): Boolean {
+    fun moveIntoPlace(source: File, dest: File): Boolean {
         runCatching {
             dest.parentFile?.mkdirs()
             dest.delete()
