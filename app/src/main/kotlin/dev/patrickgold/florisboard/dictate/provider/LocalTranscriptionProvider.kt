@@ -109,6 +109,15 @@ class LocalTranscriptionProvider(
         LocalModelCatalog.byId(modelDir.name)?.maxSegmentSeconds ?: DEFAULT_MAX_SEGMENT_SECONDS
     }
 
+    /**
+     * Whether this model gets quiet audio raised before it hears it — see [LocalModelSpec.raisesQuietAudio]
+     * and [RecognizerInput.raiseQuiet]. Applied to the whole recording before the VAD sees it, and again to
+     * every piece handed to the recognizer.
+     */
+    private val raisesQuietAudio: Boolean by lazy {
+        LocalModelCatalog.byId(modelDir.name)?.raisesQuietAudio == true
+    }
+
     /** Audio below this goes through in one piece, with no VAD and no seams. */
     private val singlePassSamples: Int get() = maxSegmentSeconds * AudioDecode.TARGET_SAMPLE_RATE
 
@@ -174,7 +183,7 @@ class LocalTranscriptionProvider(
         // offline fallback. Otherwise picking one would silently break every non-live path.
         val streaming = LocalModelCatalog.isStreaming(modelDir.name)
 
-        val samples = try {
+        val decoded = try {
             AudioDecode.decodeToMono16k(request.audioFile)
         } catch (t: Throwable) {
             throw DictateApiException(
@@ -183,6 +192,15 @@ class LocalTranscriptionProvider(
                 t,
             )
         }
+        // Before the VAD sees it, for the models that need it: in a whisper-quiet recording the VAD
+        // finds too little speech to cut it properly. Track the gain already applied so any per-piece
+        // normalization stays within the overall RecognizerInput.MAX_GAIN ceiling.
+        val (samples, wholeGain) = if (raisesQuietAudio) {
+            RecognizerInput.raiseQuietWithGain(decoded)
+        } else {
+            decoded to 1f
+        }
+        val remainingPieceMaxGain = if (raisesQuietAudio) RecognizerInput.MAX_GAIN / wholeGain else 1f
 
         val language = recognizerLanguage(request.language)
 
@@ -200,10 +218,10 @@ class LocalTranscriptionProvider(
                 // isn't dropped. Anything shorter takes the single-pass path — no VAD overhead, and
                 // no seam for punctuation to fall through. See [maxSegmentSeconds].
                 if (vadFile.exists() && samples.size > singlePassSamples) {
-                    transcribeSegmented(recognizer, vadFile, samples)
+                    transcribeSegmented(recognizer, vadFile, samples, remainingPieceMaxGain)
                 } else {
                     val parts = StringBuilder()
-                    appendDecoded(recognizer, samples, parts)
+                    appendDecoded(recognizer, samples, parts, remainingPieceMaxGain)
                     parts.toString()
                 }
             } finally {
@@ -300,7 +318,10 @@ class LocalTranscriptionProvider(
                 }
                 // Same tail padding as the live session: without it the encoder never releases the last
                 // word, so every batch transcription would lose its ending.
-                stream.acceptWaveform(FloatArray(TAIL_PAD_SAMPLES), AudioDecode.TARGET_SAMPLE_RATE)
+                stream.acceptWaveform(
+                    FloatArray(OnlineRecognizerCache.TAIL_PAD_SAMPLES),
+                    AudioDecode.TARGET_SAMPLE_RATE,
+                )
                 stream.inputFinished()
                 while (recognizer.isReady(stream)) recognizer.decode(stream)
                 collect()
@@ -314,9 +335,19 @@ class LocalTranscriptionProvider(
     }
 
     /** One bounded native pass; cancellation/timeout is observed at native call boundaries. */
-    private fun decodeOnce(recognizer: LocalBatchRecognizer, samples: FloatArray): String {
+    private fun decodeOnce(
+        recognizer: LocalBatchRecognizer,
+        samples: FloatArray,
+        remainingMaxGain: Float = 1f,
+    ): String {
         checkDeadline()
-        val text = recognizer.decode(samples)
+        // A quiet piece of a recording that is loud overall is raised within the remaining MAX_GAIN budget.
+        val input = if (raisesQuietAudio && remainingMaxGain > 1f) {
+            RecognizerInput.raiseQuiet(samples, maxGain = remainingMaxGain)
+        } else {
+            samples
+        }
+        val text = recognizer.decode(input)
         checkDeadline()
         return text
     }
@@ -330,6 +361,7 @@ class LocalTranscriptionProvider(
         recognizer: LocalBatchRecognizer,
         vadFile: File,
         samples: FloatArray,
+        remainingMaxGain: Float,
     ): String {
         val vad = Vad(
             config = VadModelConfig().apply {
@@ -361,23 +393,28 @@ class LocalTranscriptionProvider(
                 }
                 vad.acceptWaveform(chunk)
                 i = end
-                drainSegments(vad, recognizer, parts)
+                drainSegments(vad, recognizer, parts, remainingMaxGain)
             }
             vad.flush()
-            drainSegments(vad, recognizer, parts)
+            drainSegments(vad, recognizer, parts, remainingMaxGain)
         } finally {
             vad.release()
         }
         return parts.toString().trim().ifBlank {
             val fallback = StringBuilder()
-            appendDecoded(recognizer, samples, fallback)
+            appendDecoded(recognizer, samples, fallback, remainingMaxGain)
             fallback.toString()
         }
     }
 
-    private fun drainSegments(vad: Vad, recognizer: LocalBatchRecognizer, out: StringBuilder) {
+    private fun drainSegments(
+        vad: Vad,
+        recognizer: LocalBatchRecognizer,
+        out: StringBuilder,
+        remainingMaxGain: Float,
+    ) {
         while (!vad.empty()) {
-            appendDecoded(recognizer, vad.front().samples, out)
+            appendDecoded(recognizer, vad.front().samples, out, remainingMaxGain)
             vad.pop()
         }
     }
@@ -387,13 +424,18 @@ class LocalTranscriptionProvider(
      * short, but gap-less continuous speech can still produce one past the limit — and without this cap
      * sherpa-onnx silently drops everything beyond a Whisper decode's 30 s (the original bug).
      */
-    private fun appendDecoded(recognizer: LocalBatchRecognizer, samples: FloatArray, out: StringBuilder) {
+    private fun appendDecoded(
+        recognizer: LocalBatchRecognizer,
+        samples: FloatArray,
+        out: StringBuilder,
+        remainingMaxGain: Float = 1f,
+    ) {
         var offset = 0
         while (offset < samples.size) {
             checkDeadline()
             val end = minOf(offset + maxSegmentSamples, samples.size)
             val piece = if (offset == 0 && end == samples.size) samples else samples.copyOfRange(offset, end)
-            TranscriptJoin.appendPiece(out, decodeOnce(recognizer, piece), tighteningSymbols)
+            TranscriptJoin.appendPiece(out, decodeOnce(recognizer, piece, remainingMaxGain), tighteningSymbols)
             offset = end
         }
     }
@@ -445,10 +487,6 @@ class LocalTranscriptionProvider(
 
         /** Feed size for the streaming batch path (~100 ms), matching what the live session sees. */
         private const val STREAM_CHUNK = AudioDecode.TARGET_SAMPLE_RATE / 10
-
-        /** ~0.4 s of silence flushed at the end so the encoder emits the final word. */
-        private const val TAIL_PAD_SAMPLES = (0.4 * AudioDecode.TARGET_SAMPLE_RATE).toInt()
-
 
         const val MODELS_SUBDIR = "dictate-models"
         const val ENCODER = "encoder.onnx"

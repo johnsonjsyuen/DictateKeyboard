@@ -89,6 +89,7 @@ import dev.patrickgold.florisboard.app.settings.dictate.ProviderSetupHandoff
 import dev.patrickgold.florisboard.app.settings.dictate.modelLanguagesAndSize
 import dev.patrickgold.florisboard.app.settings.dictate.providerIcon
 import dev.patrickgold.florisboard.app.Routes
+import dev.patrickgold.florisboard.dictate.provider.LocalModelActivation
 import dev.patrickgold.florisboard.dictate.provider.LocalModelCatalog
 import dev.patrickgold.florisboard.dictate.provider.LocalModelDownloads
 import dev.patrickgold.florisboard.dictate.provider.LocalModelManager
@@ -222,17 +223,7 @@ internal fun isProviderConfigured(
     accounts: ProviderAccounts,
     providerId: String,
     isModelInstalled: (String) -> Boolean,
-): Boolean {
-    val account = accounts.getOrEmpty(providerId)
-    if (ProviderRegistry.byId(providerId)?.transcriptionApi == TranscriptionApi.LOCAL_ONDEVICE) {
-        // Same resolution as the dictation path: a blank pick means the preset's default model.
-        val model = account.transcriptionModel
-            .ifBlank { ProviderRegistry.LOCAL.defaultTranscriptionModel.orEmpty() }
-        return model.isNotBlank() && isModelInstalled(model)
-    }
-    if (account.hasKey) return true
-    return !account.requiresCredential
-}
+): Boolean = LocalModelActivation.canTranscribe(accounts, providerId, isModelInstalled)
 
 @Composable
 private fun FlorisScreenScope.content(
@@ -336,12 +327,15 @@ private fun PreferenceUiScope<FlorisPreferenceModel>.steps(
     // stays free of preference plumbing.
     fun saveKey(providerId: String, key: String) {
         scope.launch {
-            this@steps.prefs.dictate.providerAccounts.set(
-                accounts.edit(providerId) { it.copy(apiKey = key.trim()) }
-            )
-            this@steps.prefs.dictate.transcriptionProviderId.set(providerId)
-            if (ProviderRegistry.byId(providerId)?.capabilities?.chat == true) {
-                this@steps.prefs.dictate.rewordingProviderId.set(providerId)
+            LocalModelActivation.withPreferenceLock {
+                val currentAccounts = this@steps.prefs.dictate.providerAccounts.get()
+                this@steps.prefs.dictate.providerAccounts.set(
+                    currentAccounts.edit(providerId) { it.copy(apiKey = key.trim()) }
+                )
+                this@steps.prefs.dictate.transcriptionProviderId.set(providerId)
+                if (ProviderRegistry.byId(providerId)?.capabilities?.chat == true) {
+                    this@steps.prefs.dictate.rewordingProviderId.set(providerId)
+                }
             }
         }
     }
@@ -349,10 +343,13 @@ private fun PreferenceUiScope<FlorisPreferenceModel>.steps(
     /** Points the on-device engine at [modelId] and makes it the active transcription provider. */
     fun activateLocalModel(modelId: String) {
         scope.launch {
-            this@steps.prefs.dictate.providerAccounts.set(
-                accounts.edit(ProviderRegistry.LOCAL.id) { it.copy(transcriptionModel = modelId) }
-            )
-            this@steps.prefs.dictate.transcriptionProviderId.set(ProviderRegistry.LOCAL.id)
+            LocalModelActivation.withPreferenceLock {
+                val currentAccounts = this@steps.prefs.dictate.providerAccounts.get()
+                this@steps.prefs.dictate.providerAccounts.set(
+                    currentAccounts.edit(ProviderRegistry.LOCAL.id) { it.copy(transcriptionModel = modelId) }
+                )
+                this@steps.prefs.dictate.transcriptionProviderId.set(ProviderRegistry.LOCAL.id)
+            }
         }
     }
 

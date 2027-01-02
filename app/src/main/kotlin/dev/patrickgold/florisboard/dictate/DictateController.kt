@@ -61,6 +61,7 @@ import dev.patrickgold.florisboard.dictate.field.TranscriptHandover
 import dev.patrickgold.florisboard.dictate.provider.rewordingKeyFor
 import dev.patrickgold.florisboard.dictate.provider.ChatRequest
 import dev.patrickgold.florisboard.dictate.provider.DictateApiException
+import dev.patrickgold.florisboard.dictate.provider.LocalModelActivation
 import dev.patrickgold.florisboard.dictate.provider.LocalModelCatalog
 import dev.patrickgold.florisboard.dictate.provider.LocalModelManager
 import dev.patrickgold.florisboard.dictate.provider.LocalRealtimeSession
@@ -981,7 +982,11 @@ object DictateController {
      * scope rather than the panel's, which leaves composition the moment the choice closes it.
      */
     fun setTranscriptionProvider(id: String) {
-        scope.launch { prefs.dictate.transcriptionProviderId.set(id) }
+        scope.launch {
+            LocalModelActivation.withPreferenceLock {
+                prefs.dictate.transcriptionProviderId.set(id)
+            }
+        }
     }
 
     /**
@@ -1432,6 +1437,7 @@ object DictateController {
 
     /** Cancels the transcription job and forgets what it was carrying. Leaves the state to the caller. */
     private fun abandonTranscribeJob() {
+        realtimeCancelled = true
         transcribeJob?.cancel()
         unwindingTranscribeJob = transcribeJob
         transcribeJob = null
@@ -2790,18 +2796,63 @@ object DictateController {
      * when the hard cap ran out. The transcript is then known to be missing its end, and the caller has a
      * complete recording to transcribe instead.
      */
-    private suspend fun awaitRealtimeTail(closed: CompletableDeferred<Unit>?): Boolean {
-        val startedAt = SystemClock.elapsedRealtime()
+    /**
+     * Finishes a realtime session, waits for its tail, and drains any final callback already queued on
+     * the main thread before invalidating further callbacks. Guarantees [onCancelSession] always runs,
+     * and guarantees [onRejectCallbacks] runs whether the wait aborts, the drain aborts, or completion
+     * succeeds normally.
+     */
+    internal suspend fun finishAndDrainRealtimeTail(
+        onFinish: () -> Unit,
+        awaitTail: suspend () -> Boolean,
+        onCancelSession: () -> Unit,
+        onRejectCallbacks: () -> Unit,
+        drain: suspend () -> Unit = { yield() },
+    ): Boolean {
+        var tailCompletedNormally = false
+        val tailComplete = try {
+            runCatching { onFinish() }
+            awaitTail().also { tailCompletedNormally = true }
+        } finally {
+            runCatching { onCancelSession() }
+            if (!tailCompletedNormally) onRejectCallbacks()
+        }
+        // Let any final callback already queued on the main thread land before rejecting later frames
+        // (#172), while still ensuring callbacks are invalidated if cancellation hits during the drain.
+        try {
+            drain()
+        } finally {
+            onRejectCallbacks()
+        }
+        return tailComplete
+    }
+
+    internal suspend fun awaitRealtimeTail(
+        closed: CompletableDeferred<Unit>?,
+        requireClosed: Boolean = false,
+        idleMs: Long = REALTIME_TAIL_IDLE_MS,
+        maxMs: Long = REALTIME_TAIL_MAX_MS,
+        nowMs: () -> Long = { SystemClock.elapsedRealtime() },
+        lastTextAtMs: () -> Long = { realtimeLastTextAt },
+        onOutcome: (endedBy: String, elapsedMs: Long) -> Unit = { endedBy, elapsedMs ->
+            Log.i(LATENCY_LOG_TAG, "phase=realtimeTail endedBy=$endedBy phaseMs=$elapsedMs")
+        },
+    ): Boolean {
+        val startedAt = nowMs()
         // Whatever the provider said while the microphone was open says nothing about how long its closing
         // words will take, so the idle window starts fresh at the stop.
         realtimeLastTextAt = startedAt
         var endedBy = "cap"
         while (true) {
-            val now = SystemClock.elapsedRealtime()
-            val idleUntil = realtimeLastTextAt + REALTIME_TAIL_IDLE_MS
-            val until = minOf(idleUntil, startedAt + REALTIME_TAIL_MAX_MS)
+            val now = nowMs()
+            val idleUntil = maxOf(startedAt, lastTextAtMs()) + idleMs
+            val capUntil = startedAt + maxMs
+            // A local streaming session can hold up to 30 s of queued audio draining on CPU: silence
+            // between partials only means the worker is still catching up, so require onClosed() before
+            // treating the transcript as complete; hitting the cap falls back to batch WAV.
+            val until = if (requireClosed) capUntil else minOf(idleUntil, capUntil)
             if (until <= now) {
-                if (idleUntil <= now) endedBy = "silence"
+                if (!requireClosed && idleUntil <= now) endedBy = "silence"
                 break
             }
             if (withTimeoutOrNull(until - now) { closed?.await(); true } != null) {
@@ -2809,10 +2860,7 @@ object DictateController {
                 break
             }
         }
-        Log.i(
-            LATENCY_LOG_TAG,
-            "phase=realtimeTail endedBy=$endedBy phaseMs=${SystemClock.elapsedRealtime() - startedAt}",
-        )
+        onOutcome(endedBy, nowMs() - startedAt)
         return endedBy != "cap"
     }
 
@@ -2843,28 +2891,23 @@ object DictateController {
         transcribeJob = scope.launch(start = CoroutineStart.UNDISPATCHED) {
             var wavHandedOff = false
             try {
-                runCatching { session?.finish() }
-                // Wait for the provider to flush the last words, then force-close the socket — several
-                // providers keep it open after finish, which otherwise stalls us until the timeout and
-                // later trips a ping/pong failure.
-                //
-                // The wait ends the moment the session closes itself, which is the normal case and takes a
-                // fraction of a second. What it must not do is end while the tail is still arriving: the
-                // last word or two of a dictation only reach us in the closing segment, so a fixed budget
-                // committed a sentence one word short whenever the stream was running behind (#372). So
-                // the clock is restarted by every piece of text and only silence ends it early.
-                val tailComplete = awaitRealtimeTail(closed)
-                runCatching { session?.cancel() }
-                // From here the transcript is read, and nothing that arrives later may touch the field.
-                // `close(1000)` keeps frames coming until the server's own close, and a final that lands
-                // after the commit used to go through showLive with an empty realtimeShown, typing the
-                // whole dictation in a second time: on a slow connection the provider's ordinary last
-                // message is enough, once it misses the silence window (#172). The yield first lets
-                // whatever is already queued on the main thread land: a session that closed before the
-                // wait began left `closed.await()` with nothing to suspend for, and its last segment can
-                // still be waiting behind this coroutine.
-                yield()
-                realtimeCancelled = true
+                val tailComplete = finishAndDrainRealtimeTail(
+                    onFinish = { session?.finish() },
+                    awaitTail = {
+                        // Wait for the provider to flush the last words, then force-close the socket — several
+                        // providers keep it open after finish, which otherwise stalls us until the timeout and
+                        // later trips a ping/pong failure.
+                        //
+                        // The wait ends the moment the session closes itself, which is the normal case and takes a
+                        // fraction of a second. What it must not do is end while the tail is still arriving: the
+                        // last word or two of a dictation only reach us in the closing segment, so a fixed budget
+                        // committed a sentence one word short whenever the stream was running behind (#372). So
+                        // the clock is restarted by every piece of text and only silence ends it early.
+                        awaitRealtimeTail(closed, requireClosed = session is LocalRealtimeSession)
+                    },
+                    onCancelSession = { session?.cancel() },
+                    onRejectCallbacks = { realtimeCancelled = true },
+                )
                 // The transcript is everything the stream produced (finals + last partial), which with a
                 // hidden preview (#345) is the only place it exists; fall back to the finalized-segments
                 // buffer only if the stream produced nothing at all.
@@ -4749,25 +4792,18 @@ object DictateController {
         prefs.dictate.providerAccounts.get().getOrEmpty(ProviderRegistry.LOCAL.id)
 
     /**
-     * The transcription model to run for [account], resolving the on-device special case: the local
-     * provider holds two picks (#233), and if the user only installed a streaming model, batch paths —
-     * real-time off, long-form, the floating button — must use that one instead of failing with
-     * "no model downloaded".
+     * The transcription model to run for [account], which on the phone itself is one of two picks:
+     * [LocalModelManager.inUse].
      */
     private fun transcriptionModelFor(
         context: Context,
         account: ProviderAccount,
         preset: ProviderPreset,
         fallback: String = "",
-    ): String {
-        val chosen = account.transcriptionModel.takeIf { it.isNotBlank() }
-            ?: preset.defaultTranscriptionModel
-            ?: fallback
-        if (preset.transcriptionApi != TranscriptionApi.LOCAL_ONDEVICE) return chosen
-        if (chosen.isNotBlank() && LocalModelManager.isInstalled(context, chosen)) return chosen
-        return account.realtimeModel.takeIf {
-            it.isNotBlank() && LocalModelManager.isInstalled(context, it)
-        } ?: chosen
+    ): String = if (preset.transcriptionApi == TranscriptionApi.LOCAL_ONDEVICE) {
+        LocalModelManager.inUse(context, account)
+    } else {
+        account.transcriptionModel.takeIf { it.isNotBlank() } ?: preset.defaultTranscriptionModel ?: fallback
     }
 
     /** The active rewording provider's stored credentials (keyring). */

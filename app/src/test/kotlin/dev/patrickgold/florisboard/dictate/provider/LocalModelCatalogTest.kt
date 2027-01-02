@@ -439,6 +439,21 @@ class LocalModelCatalogTest {
         )
     }
 
+    /** Only where it was seen to fail: the big 0.6B Parakeet transducers return nothing on quiet input. */
+    @Test
+    fun `quiet audio is raised for the big Parakeets alone`() {
+        assertEquals(
+            setOf(
+                "parakeet-ultra",
+                "parakeet-unified-en-0.6b",
+                "transcribepsy2-0.6b",
+                "parakeet-tdt-0.6b-v3",
+                "parakeet-primeline-de",
+            ),
+            LocalModelCatalog.all.filter { it.raisesQuietAudio }.map { it.id }.toSet(),
+        )
+    }
+
     /**
      * The credits on the specs and the file the attributions screen renders are two copies of the same
      * obligation, so they are kept in step here rather than by remembering to edit both.
