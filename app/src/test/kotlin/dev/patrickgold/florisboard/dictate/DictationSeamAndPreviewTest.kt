@@ -1222,6 +1222,138 @@ class DictationSeamAndPreviewTest {
     }
 
     @Test
+    fun `history rollback durability survives restart, blocks overlapping publication, serializes flow and invalidates on clearAll`() = runBlocking {
+        val store = dev.patrickgold.florisboard.dictate.data.history.DictateHistoryStore
+        val existingEntry = dev.patrickgold.florisboard.dictate.data.history.DictateHistoryEntry(
+            id = 1L,
+            text = "legitimate entry",
+            originalText = "",
+            createdAt = 100L,
+            providerId = "openai",
+            providerName = "OpenAI",
+            model = "whisper-1",
+            language = "en",
+            durationSecs = 3L,
+            audioPath = "/history/1.wav",
+            audioBytes = 512L,
+            source = "keyboard",
+            reworded = false,
+            pinned = false,
+            failed = false,
+        )
+        val publishLock = Mutex()
+        val committedDb = mutableListOf(existingEntry)
+        val pendingRollbacks = mutableMapOf<Long, dev.patrickgold.florisboard.dictate.data.history.DictateHistoryStore.PendingRollback>()
+        val tempRollbackDir = kotlin.io.path.createTempDirectory("dictate_rollback_test").toFile()
+        try {
+            // 1. Reactive flow waits on publishLock during commit+compensation so it NEVER sees rejected row A (id=100).
+            val invalidations = kotlinx.coroutines.flow.MutableSharedFlow<Unit>(extraBufferCapacity = 4)
+            val observedSnapshots = mutableListOf<List<Long>>()
+            val collector = launch {
+                store.guardedFlow(invalidations) {
+                    publishLock.withLock {
+                        store.filterPendingRollbacks(committedDb.toList(), pendingRollbacks.keys)
+                    }
+                }.collect { snap ->
+                    observedSnapshots.add(snap.map { it.id })
+                }
+            }
+            yield()
+
+            val sensitivityLatched = java.util.concurrent.atomic.AtomicBoolean(false)
+            val rejectedA = store.executeAtomicFreshRecord(
+                isStillAllowed = { !sensitivityLatched.get() },
+                publishLock = publishLock,
+                pendingRollbacks = pendingRollbacks,
+                persistPendingRollback = { p -> store.persistPendingRollbackToDir(tempRollbackDir, p) },
+                removePersistedRollback = { id -> store.deletePendingRollbackFromDir(tempRollbackDir, id) },
+                stageAudio = { null },
+                runInTransaction = { block ->
+                    val res = block()
+                    // Emit Room invalidation right after commit while publishLock is still held!
+                    invalidations.tryEmit(Unit)
+                    sensitivityLatched.set(true)
+                    res
+                },
+                insertRow = {
+                    committedDb.add(existingEntry.copy(id = 100L, text = "secret A", createdAt = 200L, audioPath = null))
+                    100L
+                },
+                publishAudio = { _, _ -> null },
+                linkAudio = { _, _ -> },
+                loadAll = { committedDb.sortedByDescending { it.createdAt } },
+                maxEntries = 1,
+                ageCutoff = 0L,
+                budgetBytes = 10_000L,
+                deleteRow = { rowId -> committedDb.removeAll { it.id == rowId } },
+                clearAudioRow = { },
+                getEntry = { rowId -> committedDb.firstOrNull { it.id == rowId } },
+                compensatePostCommitRollback = { _, _, _ ->
+                    // Fail compensation so A remains queued and durably persisted on disk!
+                    throw IllegalStateException("db busy")
+                },
+                fileExistsNonEmpty = { false },
+                deleteFile = { },
+                enqueueExport = { },
+            )
+            assertNull(rejectedA)
+            yield()
+            collector.cancel()
+            // Reactive collector NEVER saw rejected row 100!
+            assertTrue(observedSnapshots.all { 100L !in it })
+
+            // 2. Simulate process restart: wipe in-memory map, reload from rollbackDir -> 100L stays hidden!
+            pendingRollbacks.clear()
+            store.loadPersistedRollbacksFromDir(tempRollbackDir, pendingRollbacks)
+            assertTrue(100L in pendingRollbacks)
+            assertTrue(store.filterPendingRollbacks(committedDb, pendingRollbacks.keys).none { it.id == 100L })
+
+            // 3. While A's compensation still fails, new publication B is REFUSED so A can never be evicted/resurrected.
+            var bInserted = false
+            val blockedB = store.executeAtomicFreshRecord(
+                isStillAllowed = { true },
+                publishLock = publishLock,
+                pendingRollbacks = pendingRollbacks,
+                persistPendingRollback = { p -> store.persistPendingRollbackToDir(tempRollbackDir, p) },
+                removePersistedRollback = { id -> store.deletePendingRollbackFromDir(tempRollbackDir, id) },
+                stageAudio = { null },
+                runInTransaction = { block -> block() },
+                insertRow = { bInserted = true; 200L },
+                publishAudio = { _, _ -> null },
+                linkAudio = { _, _ -> },
+                loadAll = { committedDb.toList() },
+                maxEntries = 1,
+                ageCutoff = 0L,
+                budgetBytes = 10_000L,
+                deleteRow = { },
+                clearAudioRow = { },
+                getEntry = { null },
+                compensatePostCommitRollback = { _, _, _ -> throw IllegalStateException("still busy") },
+                fileExistsNonEmpty = { false },
+                deleteFile = { },
+                enqueueExport = { },
+            )
+            assertNull(blockedB)
+            assertFalse(bInserted)
+
+            // 4. clearAll under publishLock clears DB + pending rollbacks + durable markers so later drain cannot resurrect erased rows.
+            store.executeGuardedClearAll(
+                publishLock = publishLock,
+                rollbacks = pendingRollbacks,
+                deleteDbRows = { committedDb.clear() },
+                deleteAudioFiles = { },
+                clearPersistedRollbacks = { tempRollbackDir.deleteRecursively() },
+            )
+            assertTrue(committedDb.isEmpty())
+            assertTrue(pendingRollbacks.isEmpty())
+            store.loadPersistedRollbacksFromDir(tempRollbackDir, pendingRollbacks)
+            assertTrue(pendingRollbacks.isEmpty())
+        } finally {
+            tempRollbackDir.deleteRecursively()
+        }
+    }
+
+    @Test
     fun `replay updateText restores original row even if cancelled during post-commit privacy latch`() = runBlocking {
         val originalEntry = dev.patrickgold.florisboard.dictate.data.history.DictateHistoryEntry(
             id = 42L,

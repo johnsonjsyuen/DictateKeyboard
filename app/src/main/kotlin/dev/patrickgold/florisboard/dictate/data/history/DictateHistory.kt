@@ -36,6 +36,8 @@ import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.Serializable
+import kotlinx.serialization.encodeToString
+import kotlinx.serialization.json.Json
 import java.io.File
 
 private const val DICTATE_HISTORY_TABLE = "dictate_history"
@@ -217,19 +219,65 @@ object DictateHistoryStore {
     private val uniqueAudioSeq = java.util.concurrent.atomic.AtomicLong(0L)
 
     /**
-     * Coordinates fresh history publication (commit + post-commit sensitivity validation/compensation)
-     * with snapshot readers ([exportAll]) so a backup export can never observe a rejected sensitive row
-     * in the window between commit and compensating rollback.
+     * Coordinates fresh history publication (commit + post-commit sensitivity validation/compensation),
+     * snapshot readers ([exportAll], [flow]), [clearAll], and [importEntries] so neither backup nor
+     * reactive UI/bulk-export readers can observe a rejected sensitive row or resurrect cleared history.
      */
     private val publishMutex = Mutex()
 
+    @Serializable
     internal data class PendingRollback(
         val committedId: Long,
         val evictedEntries: List<DictateHistoryEntry>,
         val clearedAudioEntries: List<DictateHistoryEntry>,
     )
 
+    private val rollbackJson = Json { ignoreUnknownKeys = true; encodeDefaults = true }
     private val pendingRollbacks = java.util.concurrent.ConcurrentHashMap<Long, PendingRollback>()
+    @Volatile
+    private var rollbacksLoaded = false
+
+    private fun rollbackDir(context: Context): File =
+        File(context.applicationContext.filesDir, "dictate_history_rollbacks")
+
+    internal fun persistPendingRollbackToDir(dir: File, pending: PendingRollback) {
+        runCatching {
+            dir.mkdirs()
+            val payload = rollbackJson.encodeToString(pending)
+            val tmp = File(dir, "pending_${pending.committedId}.tmp")
+            val dest = File(dir, "pending_${pending.committedId}.json")
+            tmp.writeText(payload)
+            if (!tmp.renameTo(dest)) {
+                dest.writeText(payload)
+                tmp.delete()
+            }
+        }
+    }
+
+    internal fun deletePendingRollbackFromDir(dir: File, committedId: Long) {
+        runCatching { File(dir, "pending_${committedId}.json").delete() }
+    }
+
+    internal fun loadPersistedRollbacksFromDir(
+        dir: File,
+        target: MutableMap<Long, PendingRollback>,
+    ) {
+        val files = dir.listFiles { file ->
+            file.isFile && file.name.startsWith("pending_") && file.name.endsWith(".json")
+        } ?: return
+        for (file in files) {
+            val parsed = runCatching { rollbackJson.decodeFromString<PendingRollback>(file.readText()) }.getOrNull()
+            if (parsed != null) {
+                target.putIfAbsent(parsed.committedId, parsed)
+            }
+        }
+    }
+
+    private fun ensureRollbacksLoadedLocked(context: Context) {
+        if (rollbacksLoaded) return
+        loadPersistedRollbacksFromDir(rollbackDir(context), pendingRollbacks)
+        rollbacksLoaded = true
+    }
 
     internal fun filterPendingRollbacks(
         entries: List<DictateHistoryEntry>,
@@ -239,19 +287,27 @@ object DictateHistoryStore {
 
     internal suspend fun drainPendingRollbacks(
         rollbacks: MutableMap<Long, PendingRollback> = pendingRollbacks,
+        onRemoved: (Long) -> Unit = {},
         compensate: suspend (PendingRollback) -> Unit,
     ) {
         for (pending in rollbacks.values.toList()) {
             val ok = runCatching { compensate(pending) }.isSuccess
-            if (ok) rollbacks.remove(pending.committedId, pending)
+            if (ok && rollbacks.remove(pending.committedId, pending)) {
+                onRemoved(pending.committedId)
+            }
         }
     }
 
-    private suspend fun drainPendingRollbacks(context: Context) {
+    private suspend fun drainPendingRollbacksLocked(context: Context) {
+        ensureRollbacksLoadedLocked(context)
         if (pendingRollbacks.isEmpty()) return
         val database = db(context)
         val dao = database.dao()
-        drainPendingRollbacks { pending ->
+        val dir = rollbackDir(context)
+        drainPendingRollbacks(
+            rollbacks = pendingRollbacks,
+            onRemoved = { id -> deletePendingRollbackFromDir(dir, id) },
+        ) { pending ->
             database.withTransaction {
                 dao.delete(pending.committedId)
                 if (pending.evictedEntries.isNotEmpty()) {
@@ -264,6 +320,26 @@ object DictateHistoryStore {
             }
         }
     }
+
+    internal suspend fun executeGuardedClearAll(
+        publishLock: Mutex,
+        rollbacks: MutableMap<Long, PendingRollback>,
+        deleteDbRows: suspend () -> Unit,
+        deleteAudioFiles: () -> Unit,
+        clearPersistedRollbacks: () -> Unit,
+    ) {
+        publishLock.withLock {
+            deleteDbRows()
+            runCatching { deleteAudioFiles() }
+            rollbacks.clear()
+            runCatching { clearPersistedRollbacks() }
+        }
+    }
+
+    internal fun guardedFlow(
+        invalidations: Flow<*>,
+        readSnapshot: suspend () -> List<DictateHistoryEntry>,
+    ): Flow<List<DictateHistoryEntry>> = invalidations.map { readSnapshot() }
 
     private fun audioFileName(id: Long, audio: File): String {
         val container = AudioContainer.of(audio)
@@ -289,9 +365,13 @@ object DictateHistoryStore {
         }?.firstOrNull { it.length() > 0L }
     }
 
-    /** Reactive stream of all entries, newest first — for the settings screen and the in-keyboard panel. */
+    /**
+     * Reactive stream of all entries, newest first — for the settings screen and the in-keyboard panel.
+     * Treats Room emissions as invalidation signals and reads a fresh, filtered snapshot under
+     * [publishMutex] so transient commit/compensation states are never exposed.
+     */
     fun flow(context: Context): Flow<List<DictateHistoryEntry>> =
-        db(context).dao().getAllAsFlow().map { entries -> filterPendingRollbacks(entries) }
+        guardedFlow(db(context).dao().getAllAsFlow()) { exportAll(context) }
 
     suspend fun getById(context: Context, id: Long): DictateHistoryEntry? = db(context).dao().getById(id)
 
@@ -650,10 +730,14 @@ object DictateHistoryStore {
                 }
             }
         }
+        val dir = rollbackDir(context)
         return executeAtomicFreshRecord(
             isStillAllowed = isStillAllowed,
             publishLock = publishMutex,
             pendingRollbacks = pendingRollbacks,
+            loadPersistedRollbacks = { ensureRollbacksLoadedLocked(context) },
+            persistPendingRollback = { pending -> persistPendingRollbackToDir(dir, pending) },
+            removePersistedRollback = { id -> deletePendingRollbackFromDir(dir, id) },
             stageAudio = if (shouldCopyAudio) {
                 {
                     val ext = audioFile!!.extension.takeIf { it.isNotEmpty() && it.length <= 8 } ?: "wav"
@@ -715,6 +799,9 @@ object DictateHistoryStore {
         isStillAllowed: () -> Boolean,
         publishLock: Mutex = Mutex(),
         pendingRollbacks: MutableMap<Long, PendingRollback> = java.util.concurrent.ConcurrentHashMap(),
+        loadPersistedRollbacks: () -> Unit = {},
+        persistPendingRollback: (PendingRollback) -> Unit = {},
+        removePersistedRollback: (Long) -> Unit = {},
         stageAudio: () -> File?,
         runInTransaction: suspend (suspend () -> RecordResult) -> RecordResult,
         insertRow: suspend () -> Long,
@@ -747,9 +834,19 @@ object DictateHistoryStore {
         var evictedEntriesSnapshot: List<DictateHistoryEntry> = emptyList()
         var clearedAudioEntriesSnapshot: List<DictateHistoryEntry> = emptyList()
         val committed = publishLock.withLock {
+            loadPersistedRollbacks()
             // Drain any previously failed compensating rollbacks before mutating history.
-            drainPendingRollbacks(pendingRollbacks) { pending ->
+            drainPendingRollbacks(
+                rollbacks = pendingRollbacks,
+                onRemoved = removePersistedRollback,
+            ) { pending ->
                 compensatePostCommitRollback(pending.committedId, pending.evictedEntries, pending.clearedAudioEntries)
+            }
+            // Refuse new publication while an earlier compensating rollback remains unresolved so
+            // overlapping failed rollbacks can never evict and later resurrect a rejected sensitive row.
+            if (pendingRollbacks.isNotEmpty()) {
+                stagedCacheFile?.let { runCatching { deleteFile(it.absolutePath) } }
+                return@withLock null
             }
             val txResult = try {
                 runInTransaction {
@@ -783,10 +880,10 @@ object DictateHistoryStore {
                     // Final privacy check immediately before transaction commit — zero I/O or Room
                     // mutations happen after this check, so rejected entries never commit or evict.
                     if (!isStillAllowed()) throw PrivacyAbortedException()
-                    // Exclude the newly inserted row [id] itself from restoration snapshots so a
-                    // clock-skew eviction of [id] can never cause compensation to reinsert it.
-                    evictedEntriesSnapshot = plan.entriesToDelete.filter { it.id != id }
-                    clearedAudioEntriesSnapshot = plan.audioToClear.filter { it.id != id }
+                    // Exclude the newly inserted row [id] (and any pending rollback IDs) from restoration
+                    // snapshots so compensation can never reinsert a rejected sensitive entry.
+                    evictedEntriesSnapshot = plan.entriesToDelete.filter { it.id != id && it.id !in pendingRollbacks.keys }
+                    clearedAudioEntriesSnapshot = plan.audioToClear.filter { it.id != id && it.id !in pendingRollbacks.keys }
                     filesToDeleteAfterCommit.addAll(stagedEvicted)
                     RecordResult(id = id, audioKept = audioKept)
                 }
@@ -802,16 +899,17 @@ object DictateHistoryStore {
                 throw t
             }
             // Hold [publishLock] through post-commit validation and any compensating rollback so
-            // concurrent snapshot readers (e.g. BackupScreen) can never observe a rejected row.
+            // concurrent readers (BackupScreen, reactive UI flow, bulk export) never observe a rejected row.
             if (!isStillAllowed()) {
                 val pending = PendingRollback(
                     committedId = txResult.id,
                     evictedEntries = evictedEntriesSnapshot,
                     clearedAudioEntries = clearedAudioEntriesSnapshot,
                 )
-                // Record before attempting compensation so readers exclude committedId immediately
-                // even if compensation throws and must be retried on the next DB access.
+                // Persist durability marker AND register in memory BEFORE attempting compensation so
+                // even a DB failure followed by process restart keeps the row hidden and retries rollback.
                 pendingRollbacks[txResult.id] = pending
+                persistPendingRollback(pending)
                 val compensated = runCatching {
                     compensatePostCommitRollback(
                         pending.committedId,
@@ -819,8 +917,8 @@ object DictateHistoryStore {
                         pending.clearedAudioEntries,
                     )
                 }.isSuccess
-                if (compensated) {
-                    pendingRollbacks.remove(txResult.id, pending)
+                if (compensated && pendingRollbacks.remove(txResult.id, pending)) {
+                    removePersistedRollback(txResult.id)
                 }
                 stagedCacheFile?.let { runCatching { deleteFile(it.absolutePath) } }
                 publishedAudioPath?.let { runCatching { deleteFile(it) } }
@@ -1021,15 +1119,23 @@ object DictateHistoryStore {
         db(context).dao().delete(entry.id)
     }
 
-    /** Clears the whole history and every retained audio file. */
+    /**
+     * Clears the whole history and every retained audio file, serialized with publication so queued
+     * rollback snapshots are invalidated once deletion succeeds and can never resurrect erased rows.
+     */
     suspend fun clearAll(context: Context) {
-        db(context).dao().deleteAll()
-        runCatching { audioDir(context).deleteRecursively() }
+        executeGuardedClearAll(
+            publishLock = publishMutex,
+            rollbacks = pendingRollbacks,
+            deleteDbRows = { db(context).dao().deleteAll() },
+            deleteAudioFiles = { audioDir(context).deleteRecursively() },
+            clearPersistedRollbacks = { rollbackDir(context).deleteRecursively() },
+        )
     }
 
-    /** All entries (newest first) — for a backup export; serialized with fresh publication/compensation. */
+    /** All entries (newest first) — for backup, bulk export, and guarded reactive snapshots. */
     suspend fun exportAll(context: Context): List<DictateHistoryEntry> = publishMutex.withLock {
-        drainPendingRollbacks(context)
+        drainPendingRollbacksLocked(context)
         filterPendingRollbacks(db(context).dao().getAllNewestFirst())
     }
 
@@ -1048,9 +1154,16 @@ object DictateHistoryStore {
         entries: List<DictateHistoryEntry>,
         backupAudioDir: File?,
         replace: Boolean,
-    ) {
+    ) = publishMutex.withLock {
         val dao = db(context).dao()
-        if (replace) clearAll(context)
+        if (replace) {
+            dao.deleteAll()
+            runCatching { audioDir(context).deleteRecursively() }
+            pendingRollbacks.clear()
+            runCatching { rollbackDir(context).deleteRecursively() }
+        } else {
+            drainPendingRollbacksLocked(context)
+        }
         val destDir = audioDir(context)
         for (entry in entries) {
             if (entry.text.isBlank()) continue
