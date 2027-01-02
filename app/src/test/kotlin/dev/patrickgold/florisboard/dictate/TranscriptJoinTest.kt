@@ -19,6 +19,12 @@ class TranscriptJoinTest : FunSpec({
         TranscriptJoin.join("Hey there", "how are you") shouldBe "Hey there how are you"
     }
 
+    test("a word piece does not double up whitespace that is already at the end of the head") {
+        TranscriptJoin.join("Hey ", "there") shouldBe "Hey there"
+        TranscriptJoin.join("Hey ", " there ") shouldBe "Hey there"
+        TranscriptJoin.join("Done.\n", "Next") shouldBe "Done.\nNext"
+    }
+
     test("a piece that is only a sentence mark binds to the word in front of it (issue #356)") {
         // Exactly the reported case: the transducer releases the period as its own segment, seconds
         // after the words settled, because it needs the trailing silence to be sure of it.
@@ -37,15 +43,29 @@ class TranscriptJoinTest : FunSpec({
         TranscriptJoin.join("Ça va", ".", french) shouldBe "Ça va."
     }
 
+    test("custom tightening sets can add script-specific marks or disable tightening completely") {
+        val devanagari = ".,;:?!‽।॥"
+        TranscriptJoin.join("नमस्ते", "।") shouldBe "नमस्ते ।"
+        TranscriptJoin.join("नमस्ते", "।", devanagari) shouldBe "नमस्ते।"
+        TranscriptJoin.join("समाप्त", "॥", devanagari) shouldBe "समाप्त॥"
+        TranscriptJoin.join("Hey there", ".", "") shouldBe "Hey there ."
+    }
+
     test("a mark swallows spacing that is already there") {
         TranscriptJoin.join("Hey there ", ".") shouldBe "Hey there."
         TranscriptJoin.join("Hey there", "  .  ") shouldBe "Hey there."
+    }
+
+    test("a mark strips a run of boundary whitespace without touching earlier spacing") {
+        TranscriptJoin.join("First line\nAlmost  done \t ", "  . Next step  ") shouldBe
+            "First line\nAlmost  done. Next step"
     }
 
     test("an empty side is not a reason to invent a space") {
         TranscriptJoin.join("", "Hey there") shouldBe "Hey there"
         TranscriptJoin.join("Hey there", "") shouldBe "Hey there"
         TranscriptJoin.join("Hey there", "   ") shouldBe "Hey there"
+        TranscriptJoin.join("Hey there ", " \t\n") shouldBe "Hey there "
         TranscriptJoin.join("", ".") shouldBe "."
     }
 
@@ -62,6 +82,12 @@ class TranscriptJoinTest : FunSpec({
         TranscriptJoin.appendPiece(out, "Hey")
         TranscriptJoin.appendPiece(out, "")
         out.toString() shouldBe "Hey"
+    }
+
+    test("appendPiece carries the supplied tightening rule across pieces") {
+        val out = StringBuilder()
+        listOf("Bonjour", ",", "ça va", "?").forEach { TranscriptJoin.appendPiece(out, it, ".,") }
+        out.toString() shouldBe "Bonjour, ça va ?"
     }
 
     test("tighten takes the space out from in front of a mark inside one piece") {
