@@ -101,6 +101,7 @@ import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.IntRect
 import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.LayoutDirection
+import androidx.compose.ui.unit.TextUnit
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.Popup
@@ -119,6 +120,7 @@ import dev.patrickgold.florisboard.ime.theme.FlorisImeUi
 import dev.patrickgold.jetpref.datastore.model.collectAsState
 import kotlinx.coroutines.delay
 import org.florisboard.lib.compose.stringRes
+import org.florisboard.lib.snygg.ui.OneLineFirstAutoSize
 import org.florisboard.lib.snygg.ui.SnyggIcon
 import org.florisboard.lib.snygg.ui.SnyggIconButton
 import org.florisboard.lib.snygg.ui.SnyggRow
@@ -127,6 +129,13 @@ import org.florisboard.lib.snygg.ui.rememberSnyggThemeQuery
 
 /** Recording red, shared by the indicator dot and the armed slide-to-cancel bin (#235). */
 private val RecordingRed = Color(0xFFE53935)
+
+/**
+ * How far a message on the bar shrinks on one line before it takes a second one, and how far it shrinks
+ * on two before the end is cut off. See [BarMessage].
+ */
+private const val BAR_MESSAGE_ONE_LINE_RATIO = 0.85f
+private const val BAR_MESSAGE_MIN_RATIO = 0.7f
 
 /**
  * Gboard-style in-Smartbar dictation indicator. Rendered in the Smartbar's center area (left of the
@@ -505,7 +514,7 @@ private fun LanguageChip() {
 }
 
 @Composable
-private fun TranscribingContent(state: DictateController.UiState.Transcribing) {
+private fun RowScope.TranscribingContent(state: DictateController.UiState.Transcribing) {
     val transition = rememberInfiniteTransition(label = "transcribing")
     val rotation by transition.animateFloat(
         initialValue = 0f,
@@ -521,12 +530,19 @@ private fun TranscribingContent(state: DictateController.UiState.Transcribing) {
             .then(if (retrying) Modifier else Modifier.rotate(rotation)),
     )
     Spacer(modifier = Modifier.width(10.dp))
+    // Weighted, so the icons and the clock after it are measured first and keep their place when a long
+    // translation takes the second line (see [BarMessage]).
     SnyggText(
         text = if (retrying) {
             stringRes(R.string.dictate__status_retrying, "attempt" to state.attempt)
         } else {
             stringRes(R.string.dictate__status_transcribing)
         },
+        maxLines = 2,
+        overflow = TextOverflow.Ellipsis,
+        autoSizeMinRatio = BAR_MESSAGE_MIN_RATIO,
+        autoSizeOneLineRatio = BAR_MESSAGE_ONE_LINE_RATIO,
+        modifier = Modifier.weight(1f, fill = false),
     )
     // Transcribing is transcribing — the spinner and the wording stay the same wherever it happens. The
     // phone alongside them says only where: this one is running here, not on a provider's machine. It
@@ -589,7 +605,7 @@ private fun TranscribingElapsed(startedAtMs: Long) {
  * icon plus the active prompt's label. Mirrors [TranscribingContent] visually.
  */
 @Composable
-private fun RewordingContent(state: DictateController.UiState.Rewording) {
+private fun RowScope.RewordingContent(state: DictateController.UiState.Rewording) {
     val transition = rememberInfiniteTransition(label = "rewording")
     val rotation by transition.animateFloat(
         initialValue = 0f,
@@ -604,7 +620,15 @@ private fun RewordingContent(state: DictateController.UiState.Rewording) {
             .rotate(rotation),
     )
     Spacer(modifier = Modifier.width(10.dp))
-    SnyggText(text = state.label.ifBlank { stringRes(R.string.dictate__status_rewording) })
+    // A prompt's label is the user's own and can be a whole phrase, so it may take two lines too.
+    SnyggText(
+        text = state.label.ifBlank { stringRes(R.string.dictate__status_rewording) },
+        maxLines = 2,
+        overflow = TextOverflow.Ellipsis,
+        autoSizeMinRatio = BAR_MESSAGE_MIN_RATIO,
+        autoSizeOneLineRatio = BAR_MESSAGE_ONE_LINE_RATIO,
+        modifier = Modifier.weight(1f, fill = false),
+    )
 }
 
 /**
@@ -647,18 +671,15 @@ private fun RowScope.ErrorContent(state: DictateController.UiState.Error) {
                 modifier = Modifier.size(18.dp),
             )
             Spacer(modifier = Modifier.width(8.dp))
-            Text(
-                text = state.message,
-                color = errorColor,
-                fontWeight = FontWeight.Medium,
-            )
+            BarMessage(text = state.message, color = errorColor, fontWeight = FontWeight.Medium)
         }
         if (detailOpen && hasDetail) {
             ErrorDetailPopup(detail = state.detail.orEmpty(), onDismiss = { detailOpen = false })
             // Nothing outside the popup can close it (see [ErrorDetailPopup]), so it closes itself rather
-            // than sitting over the keys until the next dictation.
+            // than sitting over the keys until the next dictation. A detail that explains what to do takes
+            // longer to read than a provider's one line.
             LaunchedEffect(Unit) {
-                delay(10_000L)
+                delay(errorDetailTimeoutMs(state.detail.orEmpty()))
                 detailOpen = false
             }
         }
@@ -761,17 +782,16 @@ private fun RowScope.InterruptedContent(state: DictateController.UiState.Interru
             modifier = Modifier.size(18.dp),
         )
         Spacer(modifier = Modifier.width(6.dp))
-        // Plain Text (not SnyggText) so we can force a single line + a slightly smaller font: the themed
-        // Smartbar font wrapped onto two lines next to the send/dismiss buttons (looked cramped).
-        Text(
+        // A size smaller than the other messages: at the themed Smartbar size it wrapped onto two lines
+        // next to the three buttons and looked cramped. It still may, but only once one line would have
+        // to shrink further (see [BarMessage]).
+        BarMessage(
             text = stringRes(
                 R.string.dictate__interrupted_recording,
                 "time" to formatElapsed(state.seconds * 1000L),
             ),
             color = rowStyle.foreground(),
             fontSize = 13.sp,
-            maxLines = 1,
-            overflow = TextOverflow.Ellipsis,
         )
     }
     // Continue (🎙) resumes recording on top of the interrupted audio; send (↻) transcribes it as-is.
@@ -808,13 +828,15 @@ private fun ErrorDetailPopup(detail: String, onDismiss: () -> Unit) {
         properties = PopupProperties(focusable = false, clippingEnabled = false),
         popupPositionProvider = remember {
             object : PopupPositionProvider {
-                // Hangs from the chip's lower edge, over the keys — where the dropdown used to open.
+                // Hangs from the chip's lower edge, over the keys — where the dropdown used to open. Moved
+                // left as far as it must to stay on the screen: a short headline without a button sits in
+                // the middle, and a text wider than what is right of it was cut off at the edge.
                 override fun calculatePosition(
                     anchorBounds: IntRect,
                     windowSize: IntSize,
                     layoutDirection: LayoutDirection,
                     popupContentSize: IntSize,
-                ) = IntOffset(anchorBounds.left, anchorBounds.bottom)
+                ) = errorDetailPopupOffset(anchorBounds, windowSize, popupContentSize)
             }
         },
     ) {
@@ -921,16 +943,13 @@ private fun PromoContent(kind: DictateController.PromoKind, message: String? = n
             modifier = Modifier.size(20.dp),
         )
         Spacer(modifier = Modifier.width(8.dp))
-        // Plain Text (not SnyggText) constrained with weight + single line + ellipsis: long localized
-        // messages (e.g. a milestone celebration) must shrink/ellipsize instead of wrapping and pushing
-        // the accept/dismiss controls off-screen, which would leave the nudge un-dismissable.
-        // fill = false keeps the row compact and centered for short locales.
-        Text(
+        // Weighted, so the accept and dismiss controls are measured first: a long localized message
+        // must never push them off-screen, which would leave the nudge un-dismissable. It takes a second
+        // line instead (see [BarMessage]). fill = false keeps the row compact and centered for short
+        // locales.
+        BarMessage(
             text = message ?: stringRes(messageRes),
             color = rowStyle.foreground(),
-            fontSize = 14.sp,
-            maxLines = 1,
-            overflow = TextOverflow.Ellipsis,
             modifier = Modifier.weight(1f, fill = false),
         )
         Spacer(modifier = Modifier.width(10.dp))
@@ -962,6 +981,55 @@ private fun PromoContent(kind: DictateController.PromoKind, message: String? = n
         }
     }
 }
+
+/**
+ * A message on the bar — an error or notice, a nudge, the interrupted-recording chip — in at most two
+ * lines. It stays on one line while it fits at [BAR_MESSAGE_ONE_LINE_RATIO] of [fontSize] and takes the
+ * second line only below that, so a short message looks as it always did and a long one does not lose
+ * its last word to the next line.
+ *
+ * The bar's height is part of the fit: where two lines do not fit at the font scale in use, the text
+ * shrinks further, down to [BAR_MESSAGE_MIN_RATIO], before anything is cut.
+ */
+@Composable
+private fun BarMessage(
+    text: String,
+    color: Color,
+    modifier: Modifier = Modifier,
+    fontSize: TextUnit = 14.sp,
+    fontWeight: FontWeight? = null,
+) {
+    val autoSize = remember(fontSize) {
+        OneLineFirstAutoSize(
+            maxFontSize = fontSize,
+            oneLineMinFontSize = fontSize * BAR_MESSAGE_ONE_LINE_RATIO,
+            minFontSize = fontSize * BAR_MESSAGE_MIN_RATIO,
+        )
+    }
+    Text(
+        text = text,
+        color = color,
+        fontWeight = fontWeight,
+        maxLines = 2,
+        overflow = TextOverflow.Ellipsis,
+        autoSize = autoSize,
+        modifier = modifier,
+    )
+}
+
+/** Auto-dismiss delay for [ErrorDetailPopup]: scales with detail length between 10 and 25 seconds. */
+internal fun errorDetailTimeoutMs(detail: String): Long =
+    (detail.length * 70L).coerceIn(10_000L, 25_000L)
+
+/** Clamps [ErrorDetailPopup] horizontally within [windowSize] so a centered chip never clips off-screen. */
+internal fun errorDetailPopupOffset(
+    anchorBounds: IntRect,
+    windowSize: IntSize,
+    popupContentSize: IntSize,
+): IntOffset = IntOffset(
+    anchorBounds.left.coerceAtMost(windowSize.width - popupContentSize.width).coerceAtLeast(0),
+    anchorBounds.bottom,
+)
 
 private fun formatElapsed(ms: Long): String {
     val totalSec = (ms / 1000L).coerceAtLeast(0L)

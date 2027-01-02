@@ -2289,4 +2289,5 @@
     <string name="translate__missing">Non téléchargé : {language}</string>
     <string name="translate__failed">Échec de la traduction</string>
     <string name="translate__unsupported">La traduction n\'est pas disponible sur cet appareil</string>
+    <string name="quick_action__forward_delete__tooltip">Supprimer le caractère après le curseur</string>
 </resources>

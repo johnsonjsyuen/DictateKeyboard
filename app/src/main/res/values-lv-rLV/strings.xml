@@ -2359,4 +2359,5 @@
     <string name="translate__missing">Nav lejupielādēta: {language}</string>
     <string name="translate__failed">Tulkošana neizdevās</string>
     <string name="translate__unsupported">Tulkošana šajā ierīcē nav pieejama</string>
+    <string name="quick_action__forward_delete__tooltip">Dzēst rakstzīmi aiz kursora</string>
 </resources>

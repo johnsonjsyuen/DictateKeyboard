@@ -334,8 +334,22 @@ fun TranscribeShareScreen(
                 text = result
             } catch (c: CancellationException) {
                 throw c
+            } catch (_: MissingRewordingKeyException) {
+                // Surface the missing key explicitly and open provider settings; android:taskAffinity=""
+                // keeps this screen (and the transcript) alive in its own task.
+                Toast.makeText(
+                    context,
+                    context.getString(R.string.dictate__error_no_api_key),
+                    Toast.LENGTH_LONG,
+                ).show()
+                openProviderSettings(context)
             } catch (e: Exception) {
-                error = e.message ?: context.getString(R.string.dictate__notice_rewording_failed)
+                // A toast, because [error] is drawn in place of the transcript, and there is one by now.
+                Toast.makeText(
+                    context,
+                    e.message ?: context.getString(R.string.dictate__notice_rewording_failed),
+                    Toast.LENGTH_LONG,
+                ).show()
             } finally {
                 busy = false
                 status = ""
@@ -717,6 +731,9 @@ private fun Header(info: SharedFileInfo?, skipped: Int, providerName: String) {
     }
 }
 
+/** No API key configured for the selected rewording provider yet. */
+private class MissingRewordingKeyException : Exception()
+
 /** Runs one library prompt over [transcript] using the configured rewording provider. */
 private suspend fun rewordWith(context: Context, promptBody: String, transcript: String): String {
     val prefs by FlorisPreferenceStore
@@ -728,7 +745,7 @@ private suspend fun rewordWith(context: Context, promptBody: String, transcript:
     }
     val apiKey = rewordingKeyFor(account, accounts.getOrEmpty(prefs.dictate.transcriptionProviderId.get()))
     if (apiKey.isBlank() && account.requiresCredential) {
-        throw IllegalStateException(context.getString(R.string.dictate__error_no_api_key))
+        throw MissingRewordingKeyException()
     }
     val client = OpenAiCompatibleClient.from(
         preset,
@@ -752,6 +769,7 @@ private suspend fun rewordWith(context: Context, promptBody: String, transcript:
         systemPrompt = null,
         autoApplyPrompts = listOf(DictateRewording.Prompt(promptBody)),
         reasoningEffort = preset.reasoningEffortWhenOff(chatModel),
+        rethrowErrors = true,
     )
 }
 
@@ -774,7 +792,9 @@ private fun openProviderSettings(context: Context) {
                 // BROWSABLE is required, or FlorisAppActivity treats the intent as an extension
                 // import and lands on the wrong screen.
                 .addCategory(Intent.CATEGORY_BROWSABLE)
-                .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK),
+                // CLEAR_TASK: without it, closing the settings leads to the home screen instead of back
+                // to this screen in its own task.
+                .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TASK),
         )
     }
 }

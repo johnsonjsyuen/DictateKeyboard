@@ -17,6 +17,7 @@ import android.net.Uri
 import android.os.Bundle
 import android.provider.OpenableColumns
 import androidx.activity.ComponentActivity
+import androidx.activity.enableEdgeToEdge
 import androidx.activity.compose.setContent
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.material3.MaterialTheme
@@ -81,6 +82,9 @@ class TranscribeShareActivity : ComponentActivity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        // Edge to edge on every Android version, as Android 15 does it anyway for an app targeting 35 (6.5.1).
+        // Its screen pads itself with safeDrawingPadding.
+        enableEdgeToEdge()
         openScreens++
 
         // Only what another app can honestly share: not a file:// path and not one of our own Uris (#383).
@@ -144,11 +148,21 @@ class TranscribeShareActivity : ComponentActivity() {
 
         val MIME_TYPES = arrayOf("audio/*", "video/*")
 
-        /** Launches the screen for a file the user picked inside the app. */
+        /**
+         * Launches the screen for a file the user picked inside the app. In a task of its own, like every other
+         * way here (see the manifest): on top of the settings, opening them from here would close it.
+         * Setting [Intent.setData] and [Intent.FLAG_ACTIVITY_MULTIPLE_TASK] ensures each selected file opens
+         * as its own distinct launch rather than reusing an existing task's previous transcript.
+         */
         fun intentFor(context: Context, uri: Uri): Intent =
             Intent(context, TranscribeShareActivity::class.java)
+                .setData(uri)
                 .putExtra(EXTRA_PICKED_URI, uri)
-                .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                .addFlags(
+                    Intent.FLAG_GRANT_READ_URI_PERMISSION or
+                        Intent.FLAG_ACTIVITY_NEW_TASK or
+                        Intent.FLAG_ACTIVITY_MULTIPLE_TASK,
+                )
 
         /**
          * Launches the screen with no file yet, for a caller that cannot run a picker of its own: the
@@ -242,6 +256,12 @@ fun readSharedFileHeader(context: Context, uri: Uri): SharedFileHeader {
  * Returns null when the content could not be read at all — a share whose grant was already gone, or
  * a provider that hands back nothing. The caller shows that as an error rather than an empty screen.
  */
+internal fun allocateShareCopyTarget(cacheDir: File, displayName: String): File {
+    val shareRoot = File(cacheDir, ImportTranscriber.SHARE_DIR)
+    val dir = File(shareRoot, "share_${System.nanoTime()}_${shareCopySeq.incrementAndGet()}").apply { mkdirs() }
+    return File(dir, displayName)
+}
+
 fun copySharedFile(
     context: Context,
     uri: Uri,
@@ -253,9 +273,8 @@ fun copySharedFile(
     val resolved = header ?: readSharedFileHeader(context, uri)
     val safeName = resolved.displayName
     var size = resolved.sizeBytes
-    val shareRoot = File(context.cacheDir, ImportTranscriber.SHARE_DIR)
-    val dir = File(shareRoot, "share_${System.nanoTime()}_${shareCopySeq.incrementAndGet()}").apply { mkdirs() }
-    val target = File(dir, safeName)
+    val target = allocateShareCopyTarget(context.cacheDir, safeName)
+    val dir = target.parentFile!!
     // Register ownership before bytes are written so cancellation during copy or dispatcher return
     // can never orphan the copied file even while another share screen keeps openScreens > 0.
     onTargetCreated(target)

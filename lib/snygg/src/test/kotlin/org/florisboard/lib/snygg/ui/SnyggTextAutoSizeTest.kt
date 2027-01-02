@@ -103,6 +103,27 @@ class SnyggTextAutoSizeTest {
     }
 
     @Test
+    fun `combining marks and grapheme clusters stay attached to their word or emoji`() {
+        // Decomposed "école" ("e\u0301cole"): neither inside "e + \u0301" nor immediately after "\u0301" is a valid break.
+        val decomposed = "e\u0301cole"
+        assertTrue(breaksWord(decomposed, 1))
+        assertTrue(breaksWord(decomposed, 2))
+        // After a space following a combining mark is a clean break.
+        assertFalse(breaksWord("cafe\u0301 latte", "cafe\u0301".length))
+        // Emoji ZWJ and skin-tone modifier must not be split, while adjacent distinct emojis can break.
+        val family = "\uD83D\uDC68\u200D\uD83D\uDC69"
+        assertTrue(breaksWord(family, 2))
+        assertTrue(breaksWord(family, 3))
+        val toned = "\uD83D\uDC4D\uD83C\uDFFD"
+        assertTrue(breaksWord(toned, 2))
+        // Variation selector (heart + VS16) must stay attached to its base symbol.
+        val heartVs16 = "\u2764\uFE0F"
+        assertTrue(breaksWord(heartVs16, 1))
+        val twoEmojis = "\uD83D\uDE00\uD83D\uDE01"
+        assertFalse(breaksWord(twoEmojis, 2))
+    }
+
+    @Test
     fun `a malformed theme cannot hand a non-finite bound to the measure pass`() {
         assertNull(autoSizeFor(Float.NaN.sp, 0.75f))
         assertNull(autoSizeFor(Float.POSITIVE_INFINITY.sp, 0.75f))

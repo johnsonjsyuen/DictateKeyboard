@@ -2313,4 +2313,5 @@ Deze toestemming kan op elk moment worden gewijzigd in de systeeminstellingen.  
     <string name="translate__missing">Niet gedownload: {language}</string>
     <string name="translate__failed">Vertalen mislukt</string>
     <string name="translate__unsupported">Vertalen is niet beschikbaar op dit apparaat</string>
+    <string name="quick_action__forward_delete__tooltip">Het teken na de cursor verwijderen</string>
 </resources>

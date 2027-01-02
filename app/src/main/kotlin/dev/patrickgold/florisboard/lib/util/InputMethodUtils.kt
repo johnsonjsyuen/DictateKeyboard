@@ -41,11 +41,20 @@ private const val IME_SERVICE_CLASS_NAME = "dev.patrickgold.florisboard.FlorisIm
 private const val TIMED_QUERY_DELAY = 500L
 
 object InputMethodUtils {
+    internal fun isFlorisboardImeService(
+        packageName: String?,
+        serviceName: String?,
+        expectedPackageName: String = BuildConfig.APPLICATION_ID,
+    ): Boolean = packageName == expectedPackageName && serviceName == IME_SERVICE_CLASS_NAME
+
     fun isFlorisboardEnabled(context: Context): Boolean {
         return if (AndroidVersion.ATLEAST_API34_U) {
             context.systemServiceOrNull(InputMethodManager::class)
                 ?.enabledInputMethodList
-                ?.any { it.packageName == BuildConfig.APPLICATION_ID } ?: false
+                // The class too: our voice input for other keyboards is in the same list, and with only that
+                // one switched on the setup went on to offer a keyboard the picker did not have.
+                ?.any { isFlorisboardImeService(it.packageName, it.serviceName) }
+                ?: false
         } else {
             val enabledImeList = AndroidSettings.Secure.getString(
                 context, Settings.Secure.ENABLED_INPUT_METHODS
@@ -58,7 +67,8 @@ object InputMethodUtils {
         return if (AndroidVersion.ATLEAST_API34_U) {
             context.systemServiceOrNull(InputMethodManager::class)
                 ?.currentInputMethodInfo
-                ?.packageName == BuildConfig.APPLICATION_ID
+                ?.let { isFlorisboardImeService(it.packageName, it.serviceName) }
+                ?: false
         } else {
             val selectedIme = AndroidSettings.Secure.getString(
                 context, Settings.Secure.DEFAULT_INPUT_METHOD

@@ -2344,4 +2344,5 @@
     <string name="translate__missing">{language}はダウンロードされていません</string>
     <string name="translate__failed">翻訳に失敗しました</string>
     <string name="translate__unsupported">この端末では翻訳を利用できません</string>
+    <string name="quick_action__forward_delete__tooltip">カーソルの後ろの文字を削除</string>
 </resources>

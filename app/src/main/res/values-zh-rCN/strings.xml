@@ -78,6 +78,7 @@
     <string name="quick_action__clipboard_select_all" comment="Please mind the limited available space for the quick action strings">全选</string>
     <string name="quick_action__clipboard_select_all__tooltip">执行剪贴板全选</string>
     <string name="quick_action__forward_delete" comment="Please mind the limited available space for the quick action strings">向前删除</string>
+    <string name="quick_action__forward_delete__tooltip">删除光标后的字符</string>
     <string name="quick_action__ime_ui_mode_clipboard" comment="Please mind the limited available space for the quick action strings">剪贴板</string>
     <string name="quick_action__ime_ui_mode_clipboard__tooltip">打开剪贴板历史</string>
     <string name="quick_action__ime_ui_mode_media" comment="Please mind the limited available space for the quick action strings">表情符号</string>

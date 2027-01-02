@@ -10,10 +10,12 @@
 
 package dev.patrickgold.florisboard.dictate.provider
 
+import io.kotest.assertions.throwables.shouldThrow
 import io.kotest.core.spec.style.FunSpec
 import io.kotest.matchers.collections.shouldHaveSize
 import io.kotest.matchers.shouldBe
 import io.kotest.matchers.string.shouldEndWith
+import kotlinx.coroutines.CancellationException
 
 /**
  * The automatic chain the watch and the tethered path run. The model here answers the way a real one did
@@ -96,5 +98,64 @@ class DictateRewordingTest : FunSpec({
         model.efforts shouldBe listOf("none", "none")
         run(model, "Rewrite the dictated text.")
         model.efforts.last() shouldBe null
+    }
+
+    test("rethrowErrors propagates provider failures for explicit user-requested rewording") {
+        val failing = object : LlmProvider {
+            override suspend fun complete(request: ChatRequest): ChatResult {
+                throw IllegalStateException("API key rejected")
+            }
+
+            override suspend fun listModels(): List<ModelInfo> = emptyList()
+        }
+
+        // Best-effort automatic mode keeps the original transcript.
+        DictateRewording.apply(
+            client = failing,
+            chatModel = "mock-chat",
+            transcript = "Original text.",
+            autoFormatting = false,
+            languageName = null,
+            systemPrompt = null,
+            autoApplyPrompts = listOf(DictateRewording.Prompt("Rewrite.")),
+        ) shouldBe "Original text."
+
+        // Explicit user-triggered mode propagates the error so the caller can show an error toast.
+        val err = shouldThrow<IllegalStateException> {
+            DictateRewording.apply(
+                client = failing,
+                chatModel = "mock-chat",
+                transcript = "Original text.",
+                autoFormatting = false,
+                languageName = null,
+                systemPrompt = null,
+                autoApplyPrompts = listOf(DictateRewording.Prompt("Rewrite.")),
+                rethrowErrors = true,
+            )
+        }
+        err.message shouldBe "API key rejected"
+    }
+
+    test("coroutine cancellation is never swallowed even in best-effort mode") {
+        val cancelling = object : LlmProvider {
+            override suspend fun complete(request: ChatRequest): ChatResult {
+                throw CancellationException("user cancelled")
+            }
+
+            override suspend fun listModels(): List<ModelInfo> = emptyList()
+        }
+
+        shouldThrow<CancellationException> {
+            DictateRewording.apply(
+                client = cancelling,
+                chatModel = "mock-chat",
+                transcript = "Original text.",
+                autoFormatting = true,
+                languageName = "English",
+                systemPrompt = null,
+                autoApplyPrompts = listOf(DictateRewording.Prompt("Rewrite.")),
+                rethrowErrors = false,
+            )
+        }
     }
 })

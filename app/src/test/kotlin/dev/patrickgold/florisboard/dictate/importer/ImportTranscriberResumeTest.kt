@@ -232,6 +232,96 @@ class ImportTranscriberResumeTest {
         }
     }
 
+    @Test
+    fun `simultaneous imports with identical display names allocate isolated directories and independent cleanup`() = runBlocking {
+        withTempDir { cacheDir ->
+            val targetA = allocateShareCopyTarget(cacheDir, "voice_note.m4a").apply { writeText("audio-A") }
+            val targetB = allocateShareCopyTarget(cacheDir, "voice_note.m4a").apply { writeText("audio-B") }
+
+            // Distinct parent directories and files despite identical displayName.
+            assertTrue(targetA.parentFile != targetB.parentFile)
+            assertTrue(targetA.absolutePath != targetB.absolutePath)
+            assertEquals("audio-A", targetA.readText())
+            assertEquals("audio-B", targetB.readText())
+
+            // Seed unfinished resume progress for both identical-filename imports.
+            val jobA = listOf(targetA.path, targetA.length(), targetA.lastModified(), 2, "openai", "", "whisper-1", "en", 100)
+            val jobB = listOf(targetB.path, targetB.length(), targetB.lastModified(), 2, "openai", "", "whisper-1", "en", 100)
+            assertFailsWith<IOException> {
+                ImportTranscriber.transcribePieces(targetA, listOf(targetA, targetA), jobA) { i, _ ->
+                    if (i == 0) "A0" else throw IOException("fail A")
+                }
+            }
+            assertFailsWith<IOException> {
+                ImportTranscriber.transcribePieces(targetB, listOf(targetB, targetB), jobB) { i, _ ->
+                    if (i == 0) "B0" else throw IOException("fail B")
+                }
+            }
+
+            // Closing task A removes only A's directory and A's resume record; B's file and progress survive.
+            ImportTranscriber.clearUnfinishedFor(targetA)
+            targetA.parentFile!!.deleteRecursively()
+            assertFalse(targetA.exists())
+            assertTrue(targetB.exists())
+            assertEquals("audio-B", targetB.readText())
+
+            // Retrying B still resumes from piece 1 with B's audio intact.
+            val sentB = mutableListOf<Int>()
+            val textsB = ImportTranscriber.transcribePieces(targetB, listOf(targetB, targetB), jobB) { i, _ ->
+                sentB.add(i)
+                "B1"
+            }
+            assertEquals(listOf(1), sentB)
+            assertEquals(listOf("B0", "B1"), textsB)
+
+            // Closing task B removes B's directory cleanly.
+            ImportTranscriber.clearUnfinishedFor(targetB)
+            targetB.parentFile!!.deleteRecursively()
+            assertFalse(targetB.exists())
+
+            // Verify reverse closing order (closing D first keeps C's file and resume progress intact)
+            // and verify converted target paths are strictly unique for identical basenames.
+            val targetC = allocateShareCopyTarget(cacheDir, "same.ogg").apply { writeText("audio-C") }
+            val targetD = allocateShareCopyTarget(cacheDir, "same.ogg").apply { writeText("audio-D") }
+            val convC = dev.patrickgold.florisboard.dictate.audio.AudioConvert.allocateTargetFile(cacheDir, targetC, "m4a")
+            val convD = dev.patrickgold.florisboard.dictate.audio.AudioConvert.allocateTargetFile(cacheDir, targetD, "m4a")
+            assertTrue(convC.absolutePath != convD.absolutePath)
+
+            val jobC = listOf(targetC.path, targetC.length(), targetC.lastModified(), 2, "openai", "", "whisper-1", "en", 100)
+            val jobD = listOf(targetD.path, targetD.length(), targetD.lastModified(), 2, "openai", "", "whisper-1", "en", 100)
+            assertFailsWith<IOException> {
+                ImportTranscriber.transcribePieces(targetC, listOf(targetC, targetC), jobC) { i, _ ->
+                    if (i == 0) "C0" else throw IOException("fail C")
+                }
+            }
+            assertFailsWith<IOException> {
+                ImportTranscriber.transcribePieces(targetD, listOf(targetD, targetD), jobD) { i, _ ->
+                    if (i == 0) "D0" else throw IOException("fail D")
+                }
+            }
+
+            // Closing task D first must leave C's file and saved piece-0 progress untouched.
+            ImportTranscriber.clearUnfinishedFor(targetD)
+            targetD.parentFile!!.deleteRecursively()
+            assertFalse(targetD.exists())
+            assertTrue(targetC.exists())
+            assertEquals("audio-C", targetC.readText())
+
+            // Retrying C submits only piece 1 and retains piece 0's original transcript.
+            val sentC = mutableListOf<Int>()
+            val textsC = ImportTranscriber.transcribePieces(targetC, listOf(targetC, targetC), jobC) { i, _ ->
+                sentC.add(i)
+                "C1"
+            }
+            assertEquals(listOf(1), sentC)
+            assertEquals(listOf("C0", "C1"), textsC)
+
+            ImportTranscriber.clearUnfinishedFor(targetC)
+            targetC.parentFile!!.deleteRecursively()
+            assertFalse(targetC.exists())
+        }
+    }
+
     private inline fun withTempDir(block: (File) -> Unit) {
         val dir = Files.createTempDirectory("dictate-import-resume").toFile()
         try {

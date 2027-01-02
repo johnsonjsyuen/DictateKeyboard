@@ -2275,4 +2275,5 @@
     <string name="translate__missing">لم يتم تنزيل {language}</string>
     <string name="translate__failed">فشلت الترجمة</string>
     <string name="translate__unsupported">الترجمة غير متاحة على هذا الجهاز</string>
+    <string name="quick_action__forward_delete__tooltip">حذف الحرف الذي يلي المؤشر</string>
 </resources>

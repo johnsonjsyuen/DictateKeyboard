@@ -357,7 +357,10 @@ object ImportTranscriber {
         try {
             val speedPercent = prefs.dictate.audioSpeedUpPercent.get()
             val spedUp = if (!onDevice && speedPercent > AudioSpeedUp.MIN_PERCENT) {
-                val spedTarget = File(appContext.cacheDir, "spd_${System.nanoTime()}_${audio.nameWithoutExtension}.wav")
+                val spedTarget = File(
+                    appContext.cacheDir,
+                    "spd_${System.nanoTime()}_${partsDirSeq.incrementAndGet()}_${audio.nameWithoutExtension}.wav",
+                )
                 derivedFiles.add(spedTarget)
                 AudioSpeedUp.process(audio, spedTarget, speedPercent / 100f)
             } else {

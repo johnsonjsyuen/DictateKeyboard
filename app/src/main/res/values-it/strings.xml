@@ -2199,4 +2199,5 @@
     <string name="translate__missing">Non scaricato: {language}</string>
     <string name="translate__failed">Traduzione non riuscita</string>
     <string name="translate__unsupported">La traduzione non è disponibile su questo dispositivo</string>
+    <string name="quick_action__forward_delete__tooltip">Elimina il carattere dopo il cursore</string>
 </resources>

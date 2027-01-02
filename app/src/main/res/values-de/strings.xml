@@ -2323,4 +2323,5 @@
     <string name="translate__missing">{language} ist nicht heruntergeladen</string>
     <string name="translate__failed">Übersetzung fehlgeschlagen</string>
     <string name="translate__unsupported">Übersetzen ist auf diesem Gerät nicht verfügbar</string>
+    <string name="quick_action__forward_delete__tooltip">Das Zeichen hinter dem Cursor löschen</string>
 </resources>
