@@ -1200,6 +1200,250 @@ class DictationSeamAndPreviewTest {
     }
 
     @Test
+    fun `post-seal focus change preserves completed pending entry while uncompleted placeholder is deleted under publishLock`() = runBlocking {
+        val store = dev.patrickgold.florisboard.dictate.data.history.DictateHistoryStore
+        val publishLock = Mutex()
+        val tracker = DictateController.OverlaySensitivityTracker()
+        val baseRow = dev.patrickgold.florisboard.dictate.data.history.DictateHistoryEntry(
+            id = 55L,
+            text = "failed placeholder",
+            originalText = "",
+            createdAt = 100L,
+            providerId = "openai",
+            providerName = "OpenAI",
+            model = "whisper-1",
+            language = "en",
+            durationSecs = 4L,
+            audioPath = "/history/55.wav",
+            audioBytes = 1024L,
+            source = "overlay",
+            reworded = false,
+            pinned = false,
+            failed = true,
+        )
+        val dbRows = mutableListOf(baseRow)
+        val deletedFiles = mutableListOf<String>()
+        var exported = false
+
+        // 1. Pending row completes and seals cleanly (failed -> false).
+        val completed = store.executeCompletePending(
+            text = "accepted transcript",
+            keepAudio = true,
+            isStillAllowed = { !tracker.sensitive },
+            trySealForCommit = { tracker.trySealForHistoryCommit() },
+            publishLock = publishLock,
+            runInTransaction = { block -> block() },
+            updateText = { dbRows[0] = dbRows[0].copy(text = "accepted transcript", failed = false) },
+            readAudioPath = { dbRows.firstOrNull()?.audioPath },
+            clearAudioRow = { },
+            deleteFile = { deletedFiles.add(it) },
+            deleteRowLocked = { dbRows.clear() },
+            enqueueExport = { exported = true },
+        )
+        assertTrue(completed)
+        assertTrue(tracker.historyCommitSealed)
+        assertTrue(exported)
+
+        // 2. Late password focus event arrives BEFORE controller finally/stopTranscription runs!
+        tracker.onFocusChanged(isPassword = true) {}
+        assertTrue(tracker.sensitive)
+        assertTrue(tracker.historyCommitSealed)
+
+        // Guarded placeholder cleanup MUST refuse to delete the completed (failed=false) entry!
+        val deletedCompleted = store.executeDeletePendingPlaceholderById(
+            publishLock = publishLock,
+            lookupEntry = { dbRows.firstOrNull { it.id == 55L } },
+            deleteRowLocked = { dbRows.clear() },
+        )
+        assertFalse(deletedCompleted)
+        assertEquals("accepted transcript", dbRows.single().text)
+        assertEquals("/history/55.wav", dbRows.single().audioPath)
+
+        // 3. Contrast: an uncompleted placeholder (failed=true) IS deleted cleanly under publishLock.
+        val uncompletedRow = baseRow.copy(id = 56L, failed = true)
+        dbRows.add(uncompletedRow)
+        val deletedPending = store.executeDeletePendingPlaceholderById(
+            publishLock = publishLock,
+            lookupEntry = { dbRows.firstOrNull { it.id == 56L } },
+            deleteRowLocked = { dbRows.removeAll { it.id == 56L } },
+        )
+        assertTrue(deletedPending)
+        assertEquals(listOf(55L), dbRows.map { it.id })
+    }
+
+    @Test
+    fun `guarded failed placeholder write stages audio, rolls back on sensitivity latch, never exports, and DAO keeps pinned-first SQL`() = runBlocking {
+        val store = dev.patrickgold.florisboard.dictate.data.history.DictateHistoryStore
+        val publishLock = Mutex()
+        val tracker = DictateController.OverlaySensitivityTracker()
+        val committedDb = mutableListOf<dev.patrickgold.florisboard.dictate.data.history.DictateHistoryEntry>()
+        val deletedFiles = mutableListOf<String>()
+        var exported = false
+        val stagedFile = java.io.File("/cache/failed_stage.wav")
+        val publishedFile = java.io.File("/history/99_unique.wav")
+
+        // Case 1: sensitivity latches while staging/writing failed placeholder -> rolled back atomically, audio cleaned up.
+        val rejected = store.executeAtomicFreshRecord(
+            isStillAllowed = { !tracker.sensitive },
+            trySealForCommit = { tracker.trySealForHistoryCommit() },
+            allowExport = false,
+            publishLock = publishLock,
+            stageAudio = { stagedFile },
+            runInTransaction = { block ->
+                val snapshot = committedDb.toList()
+                try {
+                    block()
+                } catch (t: Throwable) {
+                    committedDb.clear()
+                    committedDb.addAll(snapshot)
+                    throw t
+                }
+            },
+            insertRow = {
+                committedDb.add(
+                    dev.patrickgold.florisboard.dictate.data.history.DictateHistoryEntry(
+                        id = 99L,
+                        text = "failed placeholder",
+                        originalText = "",
+                        createdAt = 100L,
+                        providerId = "openai",
+                        providerName = "OpenAI",
+                        model = "whisper-1",
+                        language = "en",
+                        durationSecs = 4L,
+                        audioPath = null,
+                        audioBytes = 0L,
+                        source = "overlay",
+                        reworded = false,
+                        pinned = false,
+                        failed = true,
+                    ),
+                )
+                99L
+            },
+            publishAudio = { _, _ ->
+                // Sensitivity latches while copying audio inside transaction -> must abort and never expose audio!
+                tracker.onFocusChanged(isPassword = true) {}
+                publishedFile
+            },
+            linkAudio = { id, dest ->
+                val idx = committedDb.indexOfFirst { it.id == id }
+                if (idx >= 0) committedDb[idx] = committedDb[idx].copy(audioPath = dest.absolutePath, audioBytes = 1024L)
+            },
+            loadAll = { committedDb.toList() },
+            maxEntries = 10,
+            ageCutoff = 0L,
+            budgetBytes = 10_000L,
+            deleteRow = { },
+            clearAudioRow = { },
+            getEntry = { id -> committedDb.firstOrNull { it.id == id } },
+            fileExistsNonEmpty = { true },
+            deleteFile = { deletedFiles.add(it) },
+            enqueueExport = { exported = true },
+        )
+        assertNull(rejected)
+        assertTrue(committedDb.isEmpty())
+        assertTrue(stagedFile.absolutePath in deletedFiles)
+        assertTrue(publishedFile.absolutePath in deletedFiles)
+        assertFalse(exported)
+
+        // Case 2: accepted failed placeholder commits atomically and NEVER enqueues external export (allowExport = false).
+        tracker.reset()
+        deletedFiles.clear()
+        val accepted = store.executeAtomicFreshRecord(
+            isStillAllowed = { !tracker.sensitive },
+            trySealForCommit = { tracker.trySealForHistoryCommit() },
+            allowExport = false,
+            publishLock = publishLock,
+            stageAudio = { stagedFile },
+            runInTransaction = { block -> block() },
+            insertRow = {
+                committedDb.add(
+                    dev.patrickgold.florisboard.dictate.data.history.DictateHistoryEntry(
+                        id = 100L,
+                        text = "failed placeholder",
+                        originalText = "",
+                        createdAt = 100L,
+                        providerId = "openai",
+                        providerName = "OpenAI",
+                        model = "whisper-1",
+                        language = "en",
+                        durationSecs = 4L,
+                        audioPath = null,
+                        audioBytes = 0L,
+                        source = "overlay",
+                        reworded = false,
+                        pinned = false,
+                        failed = true,
+                    ),
+                )
+                100L
+            },
+            publishAudio = { _, _ -> publishedFile },
+            linkAudio = { id, dest ->
+                val idx = committedDb.indexOfFirst { it.id == id }
+                if (idx >= 0) committedDb[idx] = committedDb[idx].copy(audioPath = dest.absolutePath, audioBytes = 1024L)
+            },
+            loadAll = { committedDb.toList() },
+            maxEntries = 10,
+            ageCutoff = 0L,
+            budgetBytes = 10_000L,
+            deleteRow = { },
+            clearAudioRow = { },
+            getEntry = { id -> committedDb.firstOrNull { it.id == id } },
+            fileExistsNonEmpty = { true },
+            deleteFile = { deletedFiles.add(it) },
+            enqueueExport = { exported = true },
+        )
+        assertNotNull(accepted)
+        assertEquals(100L, accepted.id)
+        assertFalse(exported)
+
+        // Production reactive flowFromDao MUST read via getAllPinnedFirst() under publishLock (not getAllNewestFirst()),
+        // and the shared Room @Query SQL MUST keep pinned-first ordering.
+        assertTrue(
+            dev.patrickgold.florisboard.dictate.data.history.QUERY_ALL_PINNED_FIRST
+                .contains("ORDER BY pinned DESC, createdAt DESC"),
+        )
+        var pinnedFirstCalled = 0
+        var newestFirstCalled = 0
+        val daoInvalidations = kotlinx.coroutines.flow.MutableSharedFlow<List<dev.patrickgold.florisboard.dictate.data.history.DictateHistoryEntry>>(extraBufferCapacity = 2)
+        val pinnedEntry = committedDb.single().copy(id = 1L, pinned = true, createdAt = 10L)
+        val unpinnedNewer = committedDb.single().copy(id = 2L, pinned = false, createdAt = 500L)
+        val fakeDao = object : dev.patrickgold.florisboard.dictate.data.history.DictateHistoryDao {
+            override fun getAllAsFlow() = daoInvalidations
+            override suspend fun getAllPinnedFirst(): List<dev.patrickgold.florisboard.dictate.data.history.DictateHistoryEntry> {
+                pinnedFirstCalled++
+                return listOf(pinnedEntry, unpinnedNewer)
+            }
+            override suspend fun getAllNewestFirst(): List<dev.patrickgold.florisboard.dictate.data.history.DictateHistoryEntry> {
+                newestFirstCalled++
+                return listOf(unpinnedNewer, pinnedEntry)
+            }
+            override suspend fun getById(id: Long) = null
+            override suspend fun insert(entry: dev.patrickgold.florisboard.dictate.data.history.DictateHistoryEntry) = 0L
+            override suspend fun updateText(id: Long, text: String, originalText: String) {}
+            override suspend fun setPinned(id: Long, pinned: Boolean) {}
+            override suspend fun setAudio(id: Long, path: String?, bytes: Long) {}
+            override suspend fun clearAudio(id: Long) {}
+            override suspend fun delete(id: Long) {}
+            override suspend fun deleteAll() {}
+        }
+        val received = CompletableDeferred<List<Long>>()
+        val collectJob = launch {
+            store.flowFromDao(fakeDao, publishLock).collect { list ->
+                received.complete(list.map { it.id })
+            }
+        }
+        yield()
+        daoInvalidations.tryEmit(emptyList())
+        assertEquals(listOf(1L, 2L), received.await())
+        assertEquals(1, pinnedFirstCalled)
+        assertEquals(0, newestFirstCalled)
+        collectJob.cancel()
+    }
+
+    @Test
     fun `overlay clipboard ownership requires positive token match and never clears or reuses unverified clips`() {
         val ownership = dev.patrickgold.florisboard.dictate.overlay.OverlayClipboardOwnership()
         // Previous dictation wrote to clipboard (not an active paste).

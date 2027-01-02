@@ -2366,7 +2366,7 @@ object DictateController {
         val appContext = context.applicationContext
         if (sensitivePendingId != null) {
             scope.launch(NonCancellable) {
-                runCatching { DictateHistoryStore.deleteById(appContext, sensitivePendingId) }
+                runCatching { DictateHistoryStore.deletePendingPlaceholderById(appContext, sensitivePendingId) }
             }
         }
         // Straight from Transcribing to where the stop ends, never through Idle. An observer that sees
@@ -2901,16 +2901,31 @@ object DictateController {
             }
             scope.launch {
                 val liveSensitive = if (originSensitive == true) true else isSensitiveDictationField(appContext)
-                val sensitiveNow = resolveBatchSessionSensitivity(
-                    originSensitive = originSensitive,
-                    liveSensitive = liveSensitive,
-                    target = sessionTarget,
-                    overlayLatched = sessionSensitivity.sensitive,
-                )
-                recordFailedHistory(
-                    appContext, audioFile, account.providerId, historyProviderName, model, historyLanguage,
-                    recordedSeconds, historySource, sensitive = sensitiveNow,
-                )
+                val isSensitiveNow = {
+                    resolveBatchSessionSensitivity(
+                        originSensitive = originSensitive,
+                        liveSensitive = liveSensitive,
+                        target = sessionTarget,
+                        overlayLatched = sessionSensitivity.sensitive,
+                    )
+                }
+                val trySeal: () -> Boolean = {
+                    !isSensitiveNow() && (sessionTarget != OutputTarget.OVERLAY || sessionSensitivity.trySealForHistoryCommit())
+                }
+                withContext(NonCancellable) {
+                    recordFailedHistoryGuarded(
+                        appContext = appContext,
+                        audioFile = audioFile,
+                        providerId = account.providerId,
+                        providerName = historyProviderName,
+                        model = model,
+                        language = historyLanguage,
+                        recordedSeconds = recordedSeconds,
+                        source = historySource,
+                        isStillAllowed = { !isSensitiveNow() },
+                        trySealForCommit = trySeal,
+                    )
+                }
                 if (audioFile.exists()) audioFile.delete()
             }
         }
@@ -3019,7 +3034,9 @@ object DictateController {
                     pendingHistoryId?.let { id ->
                         pendingHistoryId = null
                         inFlightHistoryId = null
-                        withContext(NonCancellable) { runCatching { DictateHistoryStore.deleteById(appContext, id) } }
+                        withContext(NonCancellable) {
+                            runCatching { DictateHistoryStore.deletePendingPlaceholderById(appContext, id) }
+                        }
                     }
                 } else {
                     inFlightResend = RetainedAudio(
@@ -3094,30 +3111,18 @@ object DictateController {
                 // does an attempt handed over from another engine.
                 if (replayHistoryId == null && pendingHistoryId == null && !isBatchSensitiveNow()) {
                     pendingHistoryId = withContext(NonCancellable) {
-                        if (isBatchSensitiveNow()) return@withContext null
-                        val recorded = recordFailedHistoryWithStatus(
-                            appContext, audioFile, account.providerId, historyProviderName,
-                            model, historyLanguage, recordedSeconds, historySource, false,
-                            deferPruning = true,
-                        ) ?: return@withContext null
-                        if (isBatchSensitiveNow()) {
-                            runCatching { DictateHistoryStore.deleteById(appContext, recorded.id) }
-                            return@withContext null
-                        }
-                        runCatching {
-                            DictateHistoryStore.pruneAndRefreshStatus(
-                                context = appContext,
-                                prefs = prefs,
-                                id = recorded.id,
-                                isStillAllowed = { !isBatchSensitiveNow() },
-                            )
-                        }
-                        if (isBatchSensitiveNow()) {
-                            runCatching { DictateHistoryStore.deleteById(appContext, recorded.id) }
-                            null
-                        } else {
-                            recorded.id
-                        }
+                        recordFailedHistoryGuarded(
+                            appContext = appContext,
+                            audioFile = audioFile,
+                            providerId = account.providerId,
+                            providerName = historyProviderName,
+                            model = model,
+                            language = historyLanguage,
+                            recordedSeconds = recordedSeconds,
+                            source = historySource,
+                            isStillAllowed = { !isBatchSensitiveNow() },
+                            trySealForCommit = { !isBatchSensitiveNow() },
+                        )?.id
                     }
                     currentCoroutineContext().ensureActive()
                 }
@@ -3125,7 +3130,9 @@ object DictateController {
                     inFlightResend = null
                     pendingHistoryId?.let { id ->
                         pendingHistoryId = null
-                        withContext(NonCancellable) { runCatching { DictateHistoryStore.deleteById(appContext, id) } }
+                        withContext(NonCancellable) {
+                            runCatching { DictateHistoryStore.deletePendingPlaceholderById(appContext, id) }
+                        }
                     }
                 }
                 inFlightHistoryId = pendingHistoryId
@@ -3362,28 +3369,34 @@ object DictateController {
                         if (isSensitiveFailure()) {
                             pendingHistoryId?.let { id ->
                                 pendingHistoryId = null
-                                withContext(NonCancellable) { runCatching { DictateHistoryStore.deleteById(appContext, id) } }
+                                withContext(NonCancellable) {
+                                    runCatching { DictateHistoryStore.deletePendingPlaceholderById(appContext, id) }
+                                }
                             }
                             false
                         } else if (replayHistoryId == null && pendingHistoryId == null) {
+                            val trySealFailure: () -> Boolean = {
+                                !isSensitiveFailure() &&
+                                    (sessionTarget != OutputTarget.OVERLAY || sessionSensitivity.trySealForHistoryCommit())
+                            }
                             val (historyResult, kept) = persistFailedRecoveryGuarded(
-                                isSensitiveNow = isSensitiveFailure,
+                                isSensitiveNow = { isSensitiveFailure() && !sessionSensitivity.historyCommitSealed },
                                 recordHistory = {
-                                    recordFailedHistoryWithStatus(
-                                        appContext, audioFile, account.providerId, historyProviderName, model,
-                                        historyLanguage, recordedSeconds, historySource, isSensitiveFailure(),
-                                        deferPruning = true,
-                                    )
-                                },
-                                deleteHistory = { row -> DictateHistoryStore.deleteById(appContext, row.id) },
-                                onCommitHistory = { row ->
-                                    DictateHistoryStore.pruneAndRefreshStatus(
-                                        context = appContext,
-                                        prefs = prefs,
-                                        id = row.id,
+                                    recordFailedHistoryGuarded(
+                                        appContext = appContext,
+                                        audioFile = audioFile,
+                                        providerId = account.providerId,
+                                        providerName = historyProviderName,
+                                        model = model,
+                                        language = historyLanguage,
+                                        recordedSeconds = recordedSeconds,
+                                        source = historySource,
                                         isStillAllowed = { !isSensitiveFailure() },
+                                        trySealForCommit = trySealFailure,
                                     )
                                 },
+                                deleteHistory = { row -> DictateHistoryStore.deletePendingPlaceholderById(appContext, row.id) },
+                                onCommitHistory = { row -> row },
                                 markUnverifiedAudio = { row -> row.copy(audioKept = false) },
                                 retainResend = { row ->
                                     if (isStillOwner() && shouldRetainBatchFailedAudio(isSensitiveFailure())) {
@@ -3413,7 +3426,9 @@ object DictateController {
                                 if (kept && retained?.file == audioFile) discardRetainedAudio()
                                 pendingHistoryId?.let { id ->
                                     pendingHistoryId = null
-                                    withContext(NonCancellable) { runCatching { DictateHistoryStore.deleteById(appContext, id) } }
+                                    withContext(NonCancellable) {
+                                        runCatching { DictateHistoryStore.deletePendingPlaceholderById(appContext, id) }
+                                    }
                                 }
                                 false
                             } else {
@@ -3457,28 +3472,34 @@ object DictateController {
                         if (isSensitiveFailure()) {
                             pendingHistoryId?.let { id ->
                                 pendingHistoryId = null
-                                withContext(NonCancellable) { runCatching { DictateHistoryStore.deleteById(appContext, id) } }
+                                withContext(NonCancellable) {
+                                    runCatching { DictateHistoryStore.deletePendingPlaceholderById(appContext, id) }
+                                }
                             }
                             false
                         } else if (replayHistoryId == null && pendingHistoryId == null) {
+                            val trySealFailure: () -> Boolean = {
+                                !isSensitiveFailure() &&
+                                    (sessionTarget != OutputTarget.OVERLAY || sessionSensitivity.trySealForHistoryCommit())
+                            }
                             val (historyResult, kept) = persistFailedRecoveryGuarded(
-                                isSensitiveNow = isSensitiveFailure,
+                                isSensitiveNow = { isSensitiveFailure() && !sessionSensitivity.historyCommitSealed },
                                 recordHistory = {
-                                    recordFailedHistoryWithStatus(
-                                        appContext, audioFile, account.providerId, historyProviderName, model,
-                                        historyLanguage, recordedSeconds, historySource, isSensitiveFailure(),
-                                        deferPruning = true,
-                                    )
-                                },
-                                deleteHistory = { row -> DictateHistoryStore.deleteById(appContext, row.id) },
-                                onCommitHistory = { row ->
-                                    DictateHistoryStore.pruneAndRefreshStatus(
-                                        context = appContext,
-                                        prefs = prefs,
-                                        id = row.id,
+                                    recordFailedHistoryGuarded(
+                                        appContext = appContext,
+                                        audioFile = audioFile,
+                                        providerId = account.providerId,
+                                        providerName = historyProviderName,
+                                        model = model,
+                                        language = historyLanguage,
+                                        recordedSeconds = recordedSeconds,
+                                        source = historySource,
                                         isStillAllowed = { !isSensitiveFailure() },
+                                        trySealForCommit = trySealFailure,
                                     )
                                 },
+                                deleteHistory = { row -> DictateHistoryStore.deletePendingPlaceholderById(appContext, row.id) },
+                                onCommitHistory = { row -> row },
                                 markUnverifiedAudio = { row -> row.copy(audioKept = false) },
                                 retainResend = { row ->
                                     if (isStillOwner() && shouldRetainBatchFailedAudio(isSensitiveFailure())) {
@@ -3504,7 +3525,9 @@ object DictateController {
                                 if (kept && retained?.file == audioFile) discardRetainedAudio()
                                 pendingHistoryId?.let { id ->
                                     pendingHistoryId = null
-                                    withContext(NonCancellable) { runCatching { DictateHistoryStore.deleteById(appContext, id) } }
+                                    withContext(NonCancellable) {
+                                        runCatching { DictateHistoryStore.deletePendingPlaceholderById(appContext, id) }
+                                    }
                                 }
                                 false
                             } else {
@@ -3525,11 +3548,15 @@ object DictateController {
                 )
             } finally {
                 // Centralize sensitive cleanup across every exit path (normal, failure, or cancellation
-                // during a suspending exception handler) so sensitive pending rows and audio can never strand.
+                // during a suspending exception handler) without touching an already-sealed completed row.
                 if (isSessionSensitiveNow(sensitiveField, sessionTarget, sessionSensitivity.sensitive)) {
-                    pendingHistoryId?.let { id ->
-                        pendingHistoryId = null
-                        withContext(NonCancellable) { runCatching { DictateHistoryStore.deleteById(appContext, id) } }
+                    if (!sessionSensitivity.historyCommitSealed) {
+                        pendingHistoryId?.let { id ->
+                            pendingHistoryId = null
+                            withContext(NonCancellable) {
+                                runCatching { DictateHistoryStore.deletePendingPlaceholderById(appContext, id) }
+                            }
+                        }
                     }
                     if (retained?.file == audioFile) {
                         discardRetainedAudio()
@@ -5026,26 +5053,31 @@ object DictateController {
                 Log.w(LATENCY_LOG_TAG, "segmented finalization failed: ${e.message}", e)
                 if (recoveryWav != null) {
                     val isSensitiveSession = { isSessionSensitiveNow(sensitive, sessionTarget, sessionSensitivity.sensitive) }
+                    val trySealFailure: () -> Boolean = {
+                        !isSensitiveSession() &&
+                            (sessionTarget != OutputTarget.OVERLAY || sessionSensitivity.trySealForHistoryCommit())
+                    }
                     val (_, kept) = persistFailedRecoveryGuarded(
-                        isSensitiveNow = isSensitiveSession,
+                        isSensitiveNow = { isSensitiveSession() && !sessionSensitivity.historyCommitSealed },
                         recordHistory = {
-                            recordFailedHistoryWithStatus(
-                                appContext, recoveryWav, account.providerId, providerName, model, language,
-                                recordedSeconds, source, isSensitiveSession(), deferPruning = true,
-                            )
-                        },
-                        deleteHistory = { result -> DictateHistoryStore.deleteById(appContext, result.id) },
-                        onCommitHistory = { result ->
-                            DictateHistoryStore.pruneAndRefreshStatus(
-                                context = appContext,
-                                prefs = prefs,
-                                id = result.id,
+                            recordFailedHistoryGuarded(
+                                appContext = appContext,
+                                audioFile = recoveryWav,
+                                providerId = account.providerId,
+                                providerName = providerName,
+                                model = model,
+                                language = language,
+                                recordedSeconds = recordedSeconds,
+                                source = source,
                                 isStillAllowed = { !isSensitiveSession() },
+                                trySealForCommit = trySealFailure,
                             )
                         },
+                        deleteHistory = { result -> DictateHistoryStore.deletePendingPlaceholderById(appContext, result.id) },
+                        onCommitHistory = { result -> result },
                         markUnverifiedAudio = { result -> result.copy(audioKept = false) },
                         retainResend = { result ->
-                            if (finalizeGen == segmentGeneration && prefs.dictate.resendButton.get()) {
+                            if (finalizeGen == segmentGeneration && !isSensitiveSession() && prefs.dictate.resendButton.get()) {
                                 retainFailedAudio(recoveryWav, wasLive = false, recordedSeconds, historyId = result?.id)
                             } else {
                                 false
@@ -5097,26 +5129,31 @@ object DictateController {
         val sessionTarget = outputTarget
         val initialSensitive = originSensitive || isSensitiveDictationField(appContext)
         val isSensitiveSession = { isSessionSensitiveNow(initialSensitive, sessionTarget, sessionSensitivity.sensitive) }
+        val trySealFailure: () -> Boolean = {
+            !isSensitiveSession() &&
+                (sessionTarget != OutputTarget.OVERLAY || sessionSensitivity.trySealForHistoryCommit())
+        }
         val (historyResult, kept) = persistFailedRecoveryGuarded(
-            isSensitiveNow = isSensitiveSession,
+            isSensitiveNow = { isSensitiveSession() && !sessionSensitivity.historyCommitSealed },
             recordHistory = {
-                recordFailedHistoryWithStatus(
-                    appContext, merged, providerId, providerName, model, language, recordedSeconds,
-                    source, isSensitiveSession(), deferPruning = true,
-                )
-            },
-            deleteHistory = { result -> DictateHistoryStore.deleteById(appContext, result.id) },
-            onCommitHistory = { result ->
-                DictateHistoryStore.pruneAndRefreshStatus(
-                    context = appContext,
-                    prefs = prefs,
-                    id = result.id,
+                recordFailedHistoryGuarded(
+                    appContext = appContext,
+                    audioFile = merged,
+                    providerId = providerId,
+                    providerName = providerName,
+                    model = model,
+                    language = language,
+                    recordedSeconds = recordedSeconds,
+                    source = source,
                     isStillAllowed = { !isSensitiveSession() },
+                    trySealForCommit = trySealFailure,
                 )
             },
+            deleteHistory = { result -> DictateHistoryStore.deletePendingPlaceholderById(appContext, result.id) },
+            onCommitHistory = { result -> result },
             markUnverifiedAudio = { result -> result.copy(audioKept = false) },
             retainResend = { result ->
-                finalizeGen == segmentGeneration &&
+                finalizeGen == segmentGeneration && !isSensitiveSession() &&
                     retainFailedAudio(merged, wasLive = false, recordedSeconds, historyId = result?.id)
             },
         )
@@ -6263,9 +6300,9 @@ object DictateController {
             completeOrDiscardPendingHistory(
                 text = text,
                 sensitive = sensitiveBefore,
-                deletePending = { DictateHistoryStore.deleteById(appContext, id) },
+                deletePending = { DictateHistoryStore.deletePendingPlaceholderById(appContext, id) },
                 completePending = {
-                    DictateHistoryStore.completePending(
+                    val completed = DictateHistoryStore.completePending(
                         context = appContext,
                         id = id,
                         text = text,
@@ -6274,6 +6311,9 @@ object DictateController {
                         isStillAllowed = { isSensitiveOverride() != true },
                         trySealForCommit = trySealForCommit,
                     )
+                    if (completed && inFlightHistoryId == id) {
+                        inFlightHistoryId = null
+                    }
                 },
             )
             currentCoroutineContext().ensureActive()
@@ -6313,6 +6353,37 @@ object DictateController {
                 trySealForCommit = trySealForCommit,
             )?.audioKept == true
         }
+    }
+
+    private suspend fun recordFailedHistoryGuarded(
+        appContext: Context,
+        audioFile: File,
+        providerId: String,
+        providerName: String,
+        model: String,
+        language: String,
+        recordedSeconds: Long,
+        source: String,
+        isStillAllowed: () -> Boolean,
+        trySealForCommit: () -> Boolean,
+    ): DictateHistoryStore.RecordResult? {
+        if (!prefs.dictate.historyEnabled.get()) return null
+        if (!isStillAllowed()) return null
+        if (!audioFile.exists() || audioFile.length() == 0L) return null
+        return DictateHistoryStore.recordFailedGuarded(
+            context = appContext,
+            prefs = prefs,
+            text = appContext.getString(R.string.dictate__history_failed),
+            providerId = providerId,
+            providerName = providerName,
+            model = model,
+            language = language,
+            durationSecs = recordedSeconds,
+            source = source,
+            audioFile = audioFile,
+            isStillAllowed = isStillAllowed,
+            trySealForCommit = trySealForCommit,
+        )
     }
 
     private suspend fun recordFailedHistoryWithStatus(

@@ -38,6 +38,8 @@ import kotlinx.serialization.Serializable
 import java.io.File
 
 private const val DICTATE_HISTORY_TABLE = "dictate_history"
+internal const val QUERY_ALL_PINNED_FIRST =
+    "SELECT * FROM $DICTATE_HISTORY_TABLE ORDER BY pinned DESC, createdAt DESC"
 
 /** Where a stored dictation originated — persisted verbatim in [DictateHistoryEntry.source]. */
 object DictateHistorySource {
@@ -103,10 +105,10 @@ data class DictateHistoryEntry(
 @Dao
 interface DictateHistoryDao {
     // Pinned entries float to the top; otherwise newest first.
-    @Query("SELECT * FROM $DICTATE_HISTORY_TABLE ORDER BY pinned DESC, createdAt DESC")
+    @Query(QUERY_ALL_PINNED_FIRST)
     fun getAllAsFlow(): Flow<List<DictateHistoryEntry>>
 
-    @Query("SELECT * FROM $DICTATE_HISTORY_TABLE ORDER BY pinned DESC, createdAt DESC")
+    @Query(QUERY_ALL_PINNED_FIRST)
     suspend fun getAllPinnedFirst(): List<DictateHistoryEntry>
 
     @Query("SELECT * FROM $DICTATE_HISTORY_TABLE ORDER BY createdAt DESC")
@@ -263,10 +265,13 @@ object DictateHistoryStore {
      * under [publishMutex] so transient in-flight mutations are never exposed while preserving UI ordering.
      */
     fun flow(context: Context): Flow<List<DictateHistoryEntry>> =
-        guardedFlow(db(context).dao().getAllAsFlow()) { snapshotPinnedFirst(context) }
+        flowFromDao(db(context).dao(), publishMutex)
 
-    private suspend fun snapshotPinnedFirst(context: Context): List<DictateHistoryEntry> =
-        publishMutex.withLock { db(context).dao().getAllPinnedFirst() }
+    internal fun flowFromDao(
+        dao: DictateHistoryDao,
+        publishLock: Mutex = publishMutex,
+    ): Flow<List<DictateHistoryEntry>> =
+        guardedFlow(dao.getAllAsFlow()) { publishLock.withLock { dao.getAllPinnedFirst() } }
 
     suspend fun getById(context: Context, id: Long): DictateHistoryEntry? = db(context).dao().getById(id)
 
@@ -578,16 +583,7 @@ object DictateHistoryStore {
     /**
      * Atomically records a fresh (successful) history entry, links its audio (staged in cache first),
      * enforces retention caps, and seals the privacy decision ([trySealForCommit]) inside ONE Room
-     * transaction under [publishMutex]:
-     * - No unvalidated row is ever committed or visible to concurrent readers ([BackupScreen],
-     *   [DictateHistoryExporter], or [flow]) because [trySealForCommit] linearizes the sensitivity
-     *   decision BEFORE SQLite commits.
-     * - If sensitivity latches at any point before sealing, [PrivacyAbortedException] rolls back BOTH
-     *   the new row and every retention eviction inside SQLite, unlinks only newly staged/unique audio,
-     *   and leaves existing legitimate entries and their WAV files untouched (with no post-commit
-     *   compensation or external marker files required across restarts).
-     * - Evicted older audio files are deleted from disk ONLY after the transaction commits, and
-     *   external export is enqueued ONLY if [isStillAllowed] remains true immediately before export.
+     * transaction under [publishMutex].
      */
     suspend fun recordFreshGuarded(
         context: Context,
@@ -606,6 +602,83 @@ object DictateHistoryStore {
         isStillAllowed: () -> Boolean = { true },
         trySealForCommit: () -> Boolean = isStillAllowed,
         nowMs: Long = System.currentTimeMillis(),
+    ): RecordResult? = recordGuardedAtomic(
+        context = context,
+        prefs = prefs,
+        text = text,
+        originalText = originalText,
+        providerId = providerId,
+        providerName = providerName,
+        model = model,
+        language = language,
+        durationSecs = durationSecs,
+        source = source,
+        reworded = reworded,
+        audioFile = audioFile,
+        failed = false,
+        forceAudio = forceAudio,
+        isStillAllowed = isStillAllowed,
+        trySealForCommit = trySealForCommit,
+        nowMs = nowMs,
+    )
+
+    /**
+     * Atomically records a failed/pending history placeholder with its retained audio (staged in
+     * private cache first) and retention pruning inside ONE Room transaction under [publishMutex],
+     * so unvalidated audio is never visible to concurrent backups or left behind on rollback/crash.
+     */
+    suspend fun recordFailedGuarded(
+        context: Context,
+        prefs: FlorisPreferenceModel,
+        text: String,
+        providerId: String,
+        providerName: String,
+        model: String,
+        language: String,
+        durationSecs: Long,
+        source: String,
+        audioFile: File,
+        isStillAllowed: () -> Boolean = { true },
+        trySealForCommit: () -> Boolean = isStillAllowed,
+        nowMs: Long = System.currentTimeMillis(),
+    ): RecordResult? = recordGuardedAtomic(
+        context = context,
+        prefs = prefs,
+        text = text,
+        originalText = "",
+        providerId = providerId,
+        providerName = providerName,
+        model = model,
+        language = language,
+        durationSecs = durationSecs,
+        source = source,
+        reworded = false,
+        audioFile = audioFile,
+        failed = true,
+        forceAudio = true,
+        isStillAllowed = isStillAllowed,
+        trySealForCommit = trySealForCommit,
+        nowMs = nowMs,
+    )
+
+    private suspend fun recordGuardedAtomic(
+        context: Context,
+        prefs: FlorisPreferenceModel,
+        text: String,
+        originalText: String,
+        providerId: String,
+        providerName: String,
+        model: String,
+        language: String,
+        durationSecs: Long,
+        source: String,
+        reworded: Boolean,
+        audioFile: File?,
+        failed: Boolean,
+        forceAudio: Boolean,
+        isStillAllowed: () -> Boolean,
+        trySealForCommit: () -> Boolean,
+        nowMs: Long,
     ): RecordResult? {
         if (text.isBlank()) return null
         val d = prefs.dictate
@@ -621,6 +694,7 @@ object DictateHistoryStore {
         return executeAtomicFreshRecord(
             isStillAllowed = isStillAllowed,
             trySealForCommit = trySealForCommit,
+            allowExport = !failed,
             publishLock = publishMutex,
             stageAudio = if (shouldCopyAudio) {
                 {
@@ -647,7 +721,7 @@ object DictateHistoryStore {
                         audioBytes = 0L,
                         source = source,
                         reworded = reworded,
-                        failed = false,
+                        failed = failed,
                     )
                 )
             },
@@ -679,6 +753,7 @@ object DictateHistoryStore {
     internal suspend fun executeAtomicFreshRecord(
         isStillAllowed: () -> Boolean,
         trySealForCommit: () -> Boolean = isStillAllowed,
+        allowExport: Boolean = true,
         publishLock: Mutex = Mutex(),
         stageAudio: () -> File?,
         runInTransaction: suspend (suspend () -> RecordResult) -> RecordResult,
@@ -759,8 +834,8 @@ object DictateHistoryStore {
             runCatching { deleteFile(path) }
         }
         // Re-check sensitivity immediately before enqueuing export so a latch during filesystem
-        // cleanup never hands the entry to the external exporter.
-        if (isStillAllowed()) {
+        // cleanup never hands the entry to the external exporter. Failed placeholders are never exported.
+        if (allowExport && isStillAllowed()) {
             enqueueExport(committed.id)
         }
         return committed
@@ -930,6 +1005,31 @@ object DictateHistoryStore {
      */
     suspend fun deleteById(context: Context, id: Long) {
         publishMutex.withLock { deleteByIdLocked(context, id) }
+    }
+
+    /**
+     * Deletes [id] under [publishMutex] ONLY if the stored row is still an uncompleted failed
+     * placeholder (`entry.failed == true`). Protects already-sealed, completed transcripts and their
+     * retained audio from late post-seal sensitivity cleanup or racing stop calls.
+     */
+    suspend fun deletePendingPlaceholderById(context: Context, id: Long): Boolean {
+        val dao = db(context).dao()
+        return executeDeletePendingPlaceholderById(
+            publishLock = publishMutex,
+            lookupEntry = { dao.getById(id) },
+            deleteRowLocked = { deleteByIdLocked(context, id) },
+        )
+    }
+
+    internal suspend fun executeDeletePendingPlaceholderById(
+        publishLock: Mutex = Mutex(),
+        lookupEntry: suspend () -> DictateHistoryEntry?,
+        deleteRowLocked: suspend () -> Unit,
+    ): Boolean = publishLock.withLock {
+        val entry = lookupEntry() ?: return@withLock false
+        if (!entry.failed) return@withLock false
+        deleteRowLocked()
+        true
     }
 
     private suspend fun deleteByIdLocked(context: Context, id: Long) {
