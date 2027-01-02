@@ -777,8 +777,11 @@ class DictateAccessibilityService : AccessibilityService() {
     private fun refreshAndObserveSensitivity(node: AccessibilityNodeInfo?): Boolean {
         if (node == null) return false
         observeTargetSensitivity(node)
-        val refreshed = runCatching { node.refresh() }.getOrDefault(false)
-        observeTargetSensitivity(node)
+        val refreshed = refreshNodeWithSensitivityGuard(
+            refresh = { runCatching { node.refresh() }.getOrDefault(false) },
+            isPassword = { runCatching { node.isPassword }.getOrDefault(false) },
+            onSensitive = { DictateController.noteOverlayFieldSensitive(true) },
+        )
         return refreshed
     }
 
@@ -854,7 +857,7 @@ class DictateAccessibilityService : AccessibilityService() {
         readBeforeSelection(length)?.let { return it }
         val node = dictationTarget() ?: return null
         return runCatching {
-            if (!node.refresh()) return null
+            if (!refreshAndObserveSensitivity(node)) return null
             val text = node.editableText()
             if (text.isEmpty()) return ""
             val caret = minOf(node.textSelectionStart, node.textSelectionEnd)
@@ -951,7 +954,7 @@ class DictateAccessibilityService : AccessibilityService() {
         val before = "beforeLen=${beforeText?.length ?: -1}"
         val target = node ?: return "node=none $before"
         return runCatching {
-            "cls=${target.className} refresh=${target.refresh()} " +
+            "cls=${target.className} refresh=${refreshAndObserveSensitivity(target)} " +
                 "textLen=${target.text?.length ?: -1} hintLen=${target.hintText?.length ?: -1} " +
                 "showHint=${target.isShowingHintText} " +
                 "sel=${target.textSelectionStart}..${target.textSelectionEnd} $before"
@@ -1091,7 +1094,7 @@ class DictateAccessibilityService : AccessibilityService() {
         // Reconstruct the field without the inserted text via ACTION_SET_TEXT (works pre-API-33 too and
         // lets us verify the match first, so the user's own edits are never eaten).
         val node = dictationTarget() ?: return false
-        node.refresh()
+        refreshAndObserveSensitivity(node)
         // Prefer content we could prove (the editor's own, on API 33+) over what the node claims — same
         // reason as in [setTextOnFocused]. Falling back to the node stays safe here because the match
         // below is its own guard: a placeholder never contains the text we are trying to remove.
@@ -1210,7 +1213,7 @@ class DictateAccessibilityService : AccessibilityService() {
     /** The selected text in the focused editable field, or empty when nothing is selected. */
     private fun selectedTextOfFocused(): String {
         val node = dictationTarget() ?: return ""
-        node.refresh()
+        refreshAndObserveSensitivity(node)
         val content = resolveFieldContent(node, readWholeFieldFromConnection()) ?: return ""
         if (content.text.isEmpty() || content.start == content.end) return ""
         return content.text.substring(content.start, content.end)
@@ -1226,14 +1229,14 @@ class DictateAccessibilityService : AccessibilityService() {
      */
     private fun fullTextOfFocused(): String {
         val node = dictationTarget() ?: return ""
-        node.refresh()
+        refreshAndObserveSensitivity(node)
         return resolveFieldContent(node, readWholeFieldFromConnection())?.text ?: ""
     }
 
     /** Selects the whole field so a subsequent inject replaces it. Returns true on success. */
     private fun selectAllInFocused(): Boolean {
         val node = dictationTarget() ?: return false
-        node.refresh()
+        refreshAndObserveSensitivity(node)
         // Same rule as [fullTextOfFocused]: selecting "everything" out of a length we only guessed would
         // hand a placeholder to the replacement that follows.
         val content = resolveFieldContent(node, readWholeFieldFromConnection()) ?: return false
@@ -1660,4 +1663,21 @@ class DictateAccessibilityService : AccessibilityService() {
         /** Remove the live preview entirely (recording cancelled). */
         fun clearPreview() { instance?.clearPreviewOnFocused() }
     }
+}
+
+/**
+ * Refreshes an accessibility node and immediately observes password sensitivity — even if the
+ * refresh itself returned false — so cursor-context, read-back, and commit paths can never miss
+ * a transient password field.
+ */
+internal fun refreshNodeWithSensitivityGuard(
+    refresh: () -> Boolean,
+    isPassword: () -> Boolean,
+    onSensitive: () -> Unit,
+): Boolean {
+    val refreshed = refresh()
+    if (isPassword()) {
+        onSensitive()
+    }
+    return refreshed
 }

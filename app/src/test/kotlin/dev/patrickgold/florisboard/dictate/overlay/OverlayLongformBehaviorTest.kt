@@ -567,6 +567,189 @@ class OverlayLongformBehaviorTest {
     }
 
     @Test
+    fun `transactional guarded prune preserves existing legitimate entries and audio when sensitivity latches during eviction`() =
+        kotlinx.coroutines.runBlocking {
+            val tracker = DictateController.OverlaySensitivityTracker()
+            val tempDir = java.nio.file.Files.createTempDirectory("dictate-prune-tx").toFile()
+            try {
+                val existingWav = java.io.File(tempDir, "1.wav").apply { writeBytes(ByteArray(128) { 1 }) }
+                val newWav = java.io.File(tempDir, "2.wav").apply { writeBytes(ByteArray(128) { 2 }) }
+                val dbRows = mutableMapOf(
+                    1L to dev.patrickgold.florisboard.dictate.data.history.DictateHistoryEntry(
+                        id = 1L,
+                        text = "Previous legitimate dictation",
+                        createdAt = 100L,
+                        providerId = "openai",
+                        providerName = "OpenAI",
+                        model = "whisper-1",
+                        language = "en",
+                        durationSecs = 5L,
+                        audioPath = existingWav.absolutePath,
+                        audioBytes = existingWav.length(),
+                        source = dev.patrickgold.florisboard.dictate.data.history.DictateHistorySource.OVERLAY,
+                        reworded = false,
+                    ),
+                    2L to dev.patrickgold.florisboard.dictate.data.history.DictateHistoryEntry(
+                        id = 2L,
+                        text = "New failed recording",
+                        createdAt = 200L,
+                        providerId = "openai",
+                        providerName = "OpenAI",
+                        model = "whisper-1",
+                        language = "en",
+                        durationSecs = 5L,
+                        audioPath = newWav.absolutePath,
+                        audioBytes = newWav.length(),
+                        source = dev.patrickgold.florisboard.dictate.data.history.DictateHistorySource.OVERLAY,
+                        reworded = false,
+                        failed = true,
+                    ),
+                )
+                val deletedIds = mutableListOf<Long>()
+
+                val (recorded, retained) = DictateController.persistFailedRecoveryGuarded(
+                    isSensitiveNow = {
+                        DictateController.isSessionSensitiveNow(
+                            initialSensitive = false,
+                            target = OutputTarget.OVERLAY,
+                            overlayLatched = tracker.sensitive,
+                        )
+                    },
+                    recordHistory = {
+                        dev.patrickgold.florisboard.dictate.data.history.DictateHistoryStore.RecordResult(
+                            id = 2L,
+                            audioKept = true,
+                        )
+                    },
+                    deleteHistory = { result ->
+                        deletedIds.add(result.id)
+                        dbRows.remove(result.id)?.audioPath?.let { java.io.File(it).delete() }
+                    },
+                    onCommitHistory = { result ->
+                        dev.patrickgold.florisboard.dictate.data.history.DictateHistoryStore.executeGuardedPrune(
+                            id = result.id,
+                            isStillAllowed = { !tracker.sensitive },
+                            runInTransaction = { block ->
+                                // Simulate Room transaction rollback when block throws.
+                                val snapshot = dbRows.toMap()
+                                try {
+                                    block()
+                                } catch (t: Throwable) {
+                                    dbRows.clear()
+                                    dbRows.putAll(snapshot)
+                                    throw t
+                                }
+                            },
+                            loadAll = { dbRows.values.sortedByDescending { it.createdAt } },
+                            maxEntries = 1,
+                            ageCutoff = Long.MIN_VALUE,
+                            budgetBytes = 10_000_000L,
+                            deleteRow = { rowId ->
+                                dbRows.remove(rowId)
+                                // Sensitivity latches mid-eviction right after deleting old row 1 inside tx!
+                                tracker.onFocusChanged(isPassword = true) {}
+                            },
+                            clearAudioRow = { rowId ->
+                                dbRows[rowId]?.let { dbRows[rowId] = it.copy(audioPath = null, audioBytes = 0L) }
+                            },
+                            getEntry = { rowId -> dbRows[rowId] },
+                            fileExistsNonEmpty = { path -> java.io.File(path).let { it.exists() && it.length() > 0L } },
+                            deleteFile = { path -> java.io.File(path).delete() },
+                        )
+                    },
+                    markUnverifiedAudio = { it.copy(audioKept = false) },
+                    retainResend = { true },
+                )
+
+                // New sensitive entry 2 was rolled back cleanly, while previous legitimate entry 1
+                // AND its WAV file both survived completely intact.
+                assertTrue(recorded == null)
+                assertFalse(retained)
+                assertTrue(deletedIds == listOf(2L))
+                assertTrue(dbRows.containsKey(1L))
+                assertFalse(dbRows.containsKey(2L))
+                assertTrue(existingWav.exists() && existingWav.length() == 128L)
+                assertFalse(newWav.exists())
+            } finally {
+                tempDir.deleteRecursively()
+            }
+        }
+
+    @Test
+    fun `exception during deferred pruning preserves entry id for rollback and reports audioKept false`() =
+        kotlinx.coroutines.runBlocking {
+            val tracker = DictateController.OverlaySensitivityTracker()
+            val (recorded, retained) = DictateController.persistFailedRecoveryGuarded(
+                isSensitiveNow = {
+                    DictateController.isSessionSensitiveNow(
+                        initialSensitive = false,
+                        target = OutputTarget.OVERLAY,
+                        overlayLatched = tracker.sensitive,
+                    )
+                },
+                recordHistory = {
+                    dev.patrickgold.florisboard.dictate.data.history.DictateHistoryStore.RecordResult(
+                        id = 12L,
+                        audioKept = true,
+                    )
+                },
+                deleteHistory = {},
+                onCommitHistory = {
+                    error("simulated DAO clearAudio/getById failure after pruning")
+                },
+                markUnverifiedAudio = { it.copy(audioKept = false) },
+                retainResend = { false },
+            )
+
+            assertTrue(recorded != null && recorded.id == 12L && !recorded.audioKept)
+            assertFalse(retained)
+
+            // If sensitivity also latches before/during the failing prune, entry id is still rolled back.
+            val rolledBack = mutableListOf<Long>()
+            val (sensitiveRecorded, _) = DictateController.persistFailedRecoveryGuarded(
+                isSensitiveNow = { tracker.sensitive },
+                recordHistory = {
+                    dev.patrickgold.florisboard.dictate.data.history.DictateHistoryStore.RecordResult(
+                        id = 13L,
+                        audioKept = true,
+                    )
+                },
+                deleteHistory = { rolledBack.add(it.id) },
+                onCommitHistory = {
+                    tracker.onFocusChanged(isPassword = true) {}
+                    error("simulated failure after latch")
+                },
+                markUnverifiedAudio = { it.copy(audioKept = false) },
+                retainResend = { true },
+            )
+            assertTrue(sensitiveRecorded == null)
+            assertTrue(rolledBack == listOf(13L))
+        }
+
+    @Test
+    fun `cursor-context and read-back node refresh helper latches sensitivity on transient password target`() {
+        val tracker = DictateController.OverlaySensitivityTracker()
+        // Refresh succeeds on a node that flipped to password -> latches sensitivity immediately.
+        val ok = refreshNodeWithSensitivityGuard(
+            refresh = { true },
+            isPassword = { true },
+            onSensitive = { tracker.onFocusChanged(isPassword = true) {} },
+        )
+        assertTrue(ok)
+        assertTrue(tracker.sensitive)
+
+        // Even when refresh returns false, observing isPassword=true still latches sensitivity.
+        val tracker2 = DictateController.OverlaySensitivityTracker()
+        val failed = refreshNodeWithSensitivityGuard(
+            refresh = { false },
+            isPassword = { true },
+            onSensitive = { tracker2.onFocusChanged(isPassword = true) {} },
+        )
+        assertFalse(failed)
+        assertTrue(tracker2.sensitive)
+    }
+
+    @Test
     fun `unknown event package in ONLY_SELECTED mode does not inherit cached allowed foreground app`() {
         val selected = setOf("com.example.allowed")
         assertTrue(BubbleApps.allows(DictateFloatingButtonAppScope.ONLY_SELECTED, selected, "com.example.allowed"))

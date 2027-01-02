@@ -389,6 +389,7 @@ object DictateController {
         recordHistory: suspend () -> H?,
         deleteHistory: suspend (H) -> Unit,
         onCommitHistory: suspend (H) -> H = { it },
+        markUnverifiedAudio: (H) -> H = { it },
         retainResend: (H?) -> Boolean,
     ): Pair<H?, Boolean> {
         if (isSensitiveNow()) return null to false
@@ -399,7 +400,8 @@ object DictateController {
                 runCatching { deleteHistory(entry) }
                 return@withContext null
             }
-            val refreshed = runCatching { onCommitHistory(entry) }.getOrDefault(entry)
+            val refreshed = runCatching { onCommitHistory(entry) }
+                .getOrElse { markUnverifiedAudio(entry) }
             if (isSensitiveNow()) {
                 runCatching { deleteHistory(refreshed) }
                 null
@@ -3923,6 +3925,7 @@ object DictateController {
                                 isStillAllowed = { !isSensitiveSession() },
                             )
                         },
+                        markUnverifiedAudio = { result -> result.copy(audioKept = false) },
                         retainResend = { result ->
                             if (finalizeGen == segmentGeneration && prefs.dictate.resendButton.get()) {
                                 retainFailedAudio(recoveryWav, wasLive = false, recordedSeconds, historyId = result?.id)
@@ -3992,6 +3995,7 @@ object DictateController {
                     isStillAllowed = { !isSensitiveSession() },
                 )
             },
+            markUnverifiedAudio = { result -> result.copy(audioKept = false) },
             retainResend = { result ->
                 finalizeGen == segmentGeneration &&
                     retainFailedAudio(merged, wasLive = false, recordedSeconds, historyId = result?.id)
