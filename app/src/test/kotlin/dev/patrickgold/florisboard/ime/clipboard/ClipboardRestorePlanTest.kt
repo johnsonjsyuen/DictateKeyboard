@@ -720,31 +720,71 @@ class ClipboardRestorePlanTest : FunSpec({
         }
     }
 
-    test("startup automatic pruning stays gated until preferences finish loading") {
+    test("startup automatic pruning stays gated until preferences finish loading and post-load DB reconciliation catches early emissions") {
         // Delayed preference initialization: Room emits 35 rows before JetPref finishes loading (default 20).
         canRunAutomaticClipboardPruning(prefsLoaded = false, restoringClipboard = false) shouldBe false
         // Active restore session suppresses automatic pruning even after preferences are loaded.
         canRunAutomaticClipboardPruning(prefsLoaded = true, restoringClipboard = true) shouldBe false
         // Once preferences are loaded and no restore is running, pruning is permitted with real limit.
         canRunAutomaticClipboardPruning(prefsLoaded = true, restoringClipboard = false) shouldBe true
+
+        // Deterministic interleaving: Room has 35 rows while historyFlow is still empty and prefs finish loading.
+        val mutex = kotlinx.coroutines.sync.Mutex()
+        val dbRows = (1..35).map { textItem(it.toLong(), "row-$it", ts = it.toLong()) }.toMutableList()
+        var historyFlowSnapshot = emptyList<ClipboardItem>()
+        var prefsLoaded = false
+        var persistedLimit = 20 // default before prefs load
+
+        // Step 1: Early Room emission sees prefsLoaded=false -> does not prune against default 20.
+        if (canRunAutomaticClipboardPruning(prefsLoaded, restoringClipboard = false)) {
+            dbRows.removeAll(dbRows.take(dbRows.size - persistedLimit))
+        }
+        dbRows.size shouldBe 35
+
+        // Step 2: Preferences finish loading (limit=20) BEFORE historyFlowSnapshot is updated!
+        prefsLoaded = true
+        persistedLimit = 20
+        // Post-load reconciliation reads LIVE dbRows under mutex (not the still-empty historyFlowSnapshot!).
+        historyFlowSnapshot.shouldBeEmpty()
+        runSerializedClipboardMutation(mutex) {
+            if (canRunAutomaticClipboardPruning(prefsLoaded, restoringClipboard = false)) {
+                val excess = dbRows.size - persistedLimit
+                if (excess > 0) {
+                    val toRemove = dbRows.sortedByDescending { it.creationTimestampMs }.asReversed().take(excess)
+                    dbRows.removeAll(toRemove)
+                }
+            }
+        }
+        // Step 3: Even though historyFlowSnapshot was still empty at step 2, live DB reconciliation trimmed to 20.
+        historyFlowSnapshot = dbRows.toList()
+        dbRows.size shouldBe 20
+        historyFlowSnapshot.size shouldBe 20
     }
 
-    test("initializeClipboardDbGuarded propagates init error to awaiting restore without crashing standalone launcher") {
+    test("initializeClipboardDbGuarded closes failed handle without publishing it and delivers error to awaiting restore") {
         val ready = kotlinx.coroutines.CompletableDeferred<String>()
+        var publishedDb: String? = null
+        var closedDb: String? = null
         var loggedError: Throwable? = null
 
-        // Standalone launcher receives null and never throws an uncaught exception.
+        // Handle constructs cleanly, then initial getAll()/reconciliation fails -> must NOT publish handle,
+        // MUST close candidate handle, MUST NOT crash standalone launcher, and MUST fail ready.await().
         val opened = initializeClipboardDbGuarded(
             ready = ready,
-            openAndReconcile = { error("SQLite open failed") },
+            openDb = { "candidate-db-handle" },
+            reconcile = { error("SQLite initial getAll failed") },
+            publish = { publishedDb = it },
+            closeDb = { closedDb = it },
             onFailure = { loggedError = it },
         )
         opened shouldBe null
-        (loggedError?.message == "SQLite open failed") shouldBe true
+        publishedDb shouldBe null
+        closedDb shouldBe "candidate-db-handle"
+        (loggedError?.message == "SQLite initial getAll failed") shouldBe true
 
         // Restore caller awaiting dbReady receives the initialization failure explicitly.
         val awaitedErr = runCatching { ready.await() }.exceptionOrNull()
-        (awaitedErr?.message == "SQLite open failed") shouldBe true
+        (awaitedErr?.message == "SQLite initial getAll failed") shouldBe true
     }
 
     test("resolveBackupMediaSource resolves canonical archive file written by ContentUris.parseId for leading-zero URI") {

@@ -211,19 +211,30 @@ internal suspend fun <T> runSerializedClipboardMutation(
  */
 internal suspend fun <D> initializeClipboardDbGuarded(
     ready: kotlinx.coroutines.CompletableDeferred<D>,
-    openAndReconcile: suspend () -> D,
+    openDb: () -> D,
+    reconcile: suspend (D) -> Unit,
+    publish: (D) -> Unit,
+    closeDb: (D) -> Unit,
     onFailure: (Throwable) -> Unit = {},
-): D? = try {
-    val db = openAndReconcile()
-    ready.complete(db)
-    db
-} catch (c: kotlinx.coroutines.CancellationException) {
-    ready.completeExceptionally(c)
-    throw c
-} catch (t: Throwable) {
-    ready.completeExceptionally(t)
-    onFailure(t)
-    null
+): D? {
+    var opened: D? = null
+    return try {
+        val db = openDb()
+        opened = db
+        reconcile(db)
+        publish(db)
+        ready.complete(db)
+        db
+    } catch (c: kotlinx.coroutines.CancellationException) {
+        opened?.let { runCatching { closeDb(it) } }
+        ready.completeExceptionally(c)
+        throw c
+    } catch (t: Throwable) {
+        opened?.let { runCatching { closeDb(it) } }
+        ready.completeExceptionally(t)
+        onFailure(t)
+        null
+    }
 }
 
 /**
@@ -489,25 +500,25 @@ class ClipboardManager(
         ioScope.launch {
             val db = initializeClipboardDbGuarded(
                 ready = dbReady,
-                openAndReconcile = {
-                    val opened = ClipboardHistoryDatabase.new(appCtx)
-                    clipHistoryDb = opened
+                openDb = { ClipboardHistoryDatabase.new(appCtx) },
+                reconcile = { opened ->
                     restoreMutex.withLock {
                         val committedRows = opened.clipboardItemDao().getAll()
                         ensureAbandonedRestoreFilesReconciled(appCtx, committedRows)
                     }
-                    opened
                 },
+                publish = { opened -> clipHistoryDb = opened },
+                closeDb = { opened -> opened.close() },
                 onFailure = { t ->
                     flogError { "Failed to initialize clipboard history database: ${t.message}" }
                 },
             ) ?: return@launch
-            // Once preferences finish loading, run a single limit/expiry pass against the real
-            // persisted settings so any startup emissions skipped prior to preference load reconcile cleanly.
+            // Once preferences finish loading, reconcile directly against live Room rows under
+            // restoreMutex so an earlier emission (or one racing historyFlow publication) can never be missed.
             ioScope.launch {
                 appContext.preferenceStoreLoaded.first { it }
-                enforceHistoryLimit(currentHistory)
-                enforceExpiryDate(currentHistory)
+                enforceHistoryLimitLocked(db.clipboardItemDao())
+                enforceExpiryDateLocked(db.clipboardItemDao())
             }
             try {
                 withContext(Dispatchers.Main) {
@@ -539,8 +550,8 @@ class ClipboardManager(
     private fun updateHistory(items: List<ClipboardItem>) {
         val itemsSorted = items.sortedByDescending { it.creationTimestampMs }
         val clipHistory = ClipboardHistory(itemsSorted)
-        enforceHistoryLimit(clipHistory)
         historyFlow.value = clipHistory
+        enforceHistoryLimit(clipHistory)
     }
 
     /**
@@ -760,21 +771,25 @@ class ClipboardManager(
         // Recompute pruning eligibility inside [restoreMutex] from current Room state so a stale
         // Room emission or concurrent preference/clipboard restore can never evict protected rows.
         ioScope.launch {
-            restoreMutex.withLock {
-                if (!canRunAutomaticClipboardPruning(appContext.preferenceStoreLoaded.value, restoringClipboard) ||
-                    !prefs.clipboard.historySizeLimitEnabled.get()
-                ) return@withLock
-                val dao = clipHistoryDao ?: return@withLock
-                val liveHistory = ClipboardHistory(dao.getAll().sortedByDescending { it.creationTimestampMs })
-                val liveNonPinned = liveHistory.recent + liveHistory.other
-                val nToRemove = liveNonPinned.size - prefs.clipboard.historySizeLimit.get()
-                if (nToRemove <= 0) return@withLock
-                val itemsToRemove = liveNonPinned.asReversed().take(nToRemove)
-                dao.delete(itemsToRemove)
-                val remaining = dao.getAll()
-                for (item in unreferencedMediaToDelete(itemsToRemove, remaining)) {
-                    item.close(appContext)
-                }
+            val dao = clipHistoryDao ?: return@launch
+            enforceHistoryLimitLocked(dao)
+        }
+    }
+
+    private suspend fun enforceHistoryLimitLocked(dao: ClipboardHistoryDao) {
+        restoreMutex.withLock {
+            if (!canRunAutomaticClipboardPruning(appContext.preferenceStoreLoaded.value, restoringClipboard) ||
+                !prefs.clipboard.historySizeLimitEnabled.get()
+            ) return@withLock
+            val liveHistory = ClipboardHistory(dao.getAll().sortedByDescending { it.creationTimestampMs })
+            val liveNonPinned = liveHistory.recent + liveHistory.other
+            val nToRemove = liveNonPinned.size - prefs.clipboard.historySizeLimit.get()
+            if (nToRemove <= 0) return@withLock
+            val itemsToRemove = liveNonPinned.asReversed().take(nToRemove)
+            dao.delete(itemsToRemove)
+            val remaining = dao.getAll()
+            for (item in unreferencedMediaToDelete(itemsToRemove, remaining)) {
+                item.close(appContext)
             }
         }
     }
@@ -785,28 +800,32 @@ class ClipboardManager(
             !prefs.clipboard.historyAutoCleanSensitiveEnabled.get()
         ) return
         ioScope.launch {
-            restoreMutex.withLock {
-                if (!canRunAutomaticClipboardPruning(appContext.preferenceStoreLoaded.value, restoringClipboard)) return@withLock
-                val dao = clipHistoryDao ?: return@withLock
-                val liveHistory = ClipboardHistory(dao.getAll().sortedByDescending { it.creationTimestampMs })
-                val itemsToRemove = mutableSetOf<ClipboardItem>()
-                if (prefs.clipboard.historyAutoCleanOldEnabled.get()) {
-                    val nonPinnedItems = liveHistory.recent + liveHistory.other
-                    val expiryTime = System.currentTimeMillis() - (prefs.clipboard.historyAutoCleanOldAfter.get() * 60 * 1000)
-                    itemsToRemove.addAll(nonPinnedItems.filter { it.creationTimestampMs < expiryTime })
-                }
-                if (prefs.clipboard.historyAutoCleanSensitiveEnabled.get()) {
-                    val sensitiveData = liveHistory.all.filter { it.isSensitive }
-                    val expiryTime = System.currentTimeMillis() - (prefs.clipboard.historyAutoCleanSensitiveAfter.get() * 1000)
-                    itemsToRemove.addAll(sensitiveData.filter { it.creationTimestampMs < expiryTime })
-                }
-                if (itemsToRemove.isEmpty()) return@withLock
-                val list = itemsToRemove.toList()
-                dao.delete(list)
-                val remaining = dao.getAll()
-                for (item in unreferencedMediaToDelete(list, remaining)) {
-                    item.close(appContext)
-                }
+            val dao = clipHistoryDao ?: return@launch
+            enforceExpiryDateLocked(dao)
+        }
+    }
+
+    private suspend fun enforceExpiryDateLocked(dao: ClipboardHistoryDao) {
+        restoreMutex.withLock {
+            if (!canRunAutomaticClipboardPruning(appContext.preferenceStoreLoaded.value, restoringClipboard)) return@withLock
+            val liveHistory = ClipboardHistory(dao.getAll().sortedByDescending { it.creationTimestampMs })
+            val itemsToRemove = mutableSetOf<ClipboardItem>()
+            if (prefs.clipboard.historyAutoCleanOldEnabled.get()) {
+                val nonPinnedItems = liveHistory.recent + liveHistory.other
+                val expiryTime = System.currentTimeMillis() - (prefs.clipboard.historyAutoCleanOldAfter.get() * 60 * 1000)
+                itemsToRemove.addAll(nonPinnedItems.filter { it.creationTimestampMs < expiryTime })
+            }
+            if (prefs.clipboard.historyAutoCleanSensitiveEnabled.get()) {
+                val sensitiveData = liveHistory.all.filter { it.isSensitive }
+                val expiryTime = System.currentTimeMillis() - (prefs.clipboard.historyAutoCleanSensitiveAfter.get() * 1000)
+                itemsToRemove.addAll(sensitiveData.filter { it.creationTimestampMs < expiryTime })
+            }
+            if (itemsToRemove.isEmpty()) return@withLock
+            val list = itemsToRemove.toList()
+            dao.delete(list)
+            val remaining = dao.getAll()
+            for (item in unreferencedMediaToDelete(list, remaining)) {
+                item.close(appContext)
             }
         }
     }
