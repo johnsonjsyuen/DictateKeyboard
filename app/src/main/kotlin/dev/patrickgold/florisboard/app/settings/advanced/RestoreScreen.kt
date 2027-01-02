@@ -472,7 +472,7 @@ fun RestoreScreen() = FlorisScreen {
                 clipboardManager.restoreTypesSequential(
                     replaceTypes = replaceTypes,
                     items = itemsToRestore,
-                    onCopyMediaForAcceptedItem = { item ->
+                    prepareMediaForAcceptedItem = { item ->
                         if (item.type == ItemType.IMAGE || item.type == ItemType.VIDEO) {
                             ClipboardFileStorage.insertFileFromBackupIfNotExisting(
                                 context,
@@ -482,8 +482,11 @@ fun RestoreScreen() = FlorisScreen {
                                     }"
                                 )
                             )
+                        } else {
+                            null
                         }
                     },
+                    rollbackCreatedMedia = { createdFile -> createdFile.delete() },
                 )
             }
         }

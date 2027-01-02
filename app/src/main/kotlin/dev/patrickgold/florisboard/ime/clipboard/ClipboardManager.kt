@@ -167,6 +167,54 @@ internal fun reconcileHistoryLimitForUnticked(
 }
 
 /**
+ * Executes a planned clipboard restore safely:
+ * 1. Prepares accepted media files BEFORE any destructive DB or media deletion, tracking created
+ *    handles via [prepareMedia] so a copy failure or transaction failure rolls back ONLY newly
+ *    created files and leaves existing history completely intact.
+ * 2. Runs all category deletions and insertions inside a single atomic [runInTransaction] block
+ *    while [onSetRestoring] suppresses intermediate history-limit pruning.
+ * 3. Closes obsolete media ([ClipboardRestorePlan.itemsToClose]) ONLY after the DB transaction commits.
+ */
+internal fun <M> executeClipboardRestore(
+    plan: ClipboardRestorePlan,
+    prepareMedia: (ClipboardItem) -> M?,
+    rollbackMedia: (M) -> Unit,
+    onSetRestoring: (Boolean) -> Unit,
+    runInTransaction: (() -> Unit) -> Unit,
+    deleteType: (ItemType) -> Unit,
+    insertItem: (ClipboardItem) -> Unit,
+    closeObsoleteItem: (ClipboardItem) -> Unit,
+) {
+    val createdMedia = mutableListOf<M>()
+    try {
+        for (item in plan.itemsToInsert) {
+            prepareMedia(item)?.let(createdMedia::add)
+        }
+        onSetRestoring(true)
+        try {
+            runInTransaction {
+                for (type in plan.typesToDelete) {
+                    deleteType(type)
+                }
+                for (item in plan.itemsToInsert) {
+                    insertItem(item)
+                }
+            }
+        } finally {
+            onSetRestoring(false)
+        }
+    } catch (t: Throwable) {
+        for (created in createdMedia.asReversed()) {
+            runCatching { rollbackMedia(created) }
+        }
+        throw t
+    }
+    for (item in plan.itemsToClose) {
+        closeObsoleteItem(item)
+    }
+}
+
+/**
  * [ClipboardManager] manages the clipboard and clipboard history.
  *
  * Also just going to document how all the classes here work.
@@ -217,6 +265,8 @@ class ClipboardManager(
     private val cleanUpJob: Job
     private var clipHistoryDb: ClipboardHistoryDatabase? = null
     private val clipHistoryDao: ClipboardHistoryDao? get() = clipHistoryDb?.clipboardItemDao()
+    @Volatile
+    private var restoringClipboard: Boolean = false
 
     val historyFlow: StateFlow<ClipboardHistory>
         field = MutableStateFlow(ClipboardHistory.EMPTY)
@@ -467,6 +517,7 @@ class ClipboardManager(
     }
 
     private fun enforceHistoryLimit(clipHistory: ClipboardHistory) {
+        if (restoringClipboard) return
         if (prefs.clipboard.historySizeLimitEnabled.get()) {
             val nonPinnedItems = clipHistory.recent + clipHistory.other
             val nToRemove = nonPinnedItems.size - prefs.clipboard.historySizeLimit.get()
@@ -580,16 +631,19 @@ class ClipboardManager(
     }
 
     /**
-     * Sequentially replaces any categories in [replaceTypes] (leaving unticked categories and their
-     * media files intact), copies media ONLY for accepted items via [onCopyMediaForAcceptedItem], and
-     * inserts them, guaranteeing delete-before-insert ordering and no orphaned over-capacity media files.
+     * Atomically replaces any categories in [replaceTypes] (leaving unticked categories and their
+     * media files intact): prepares accepted media first with rollback on error, performs all DB
+     * deletes and inserts in a single Room transaction with pruning suppressed, and closes obsolete
+     * media only after the transaction commits.
      */
-    suspend fun restoreTypesSequential(
+    suspend fun <M> restoreTypesSequential(
         replaceTypes: Set<ItemType>,
         items: List<ClipboardItem>,
-        onCopyMediaForAcceptedItem: (ClipboardItem) -> Unit = {},
+        prepareMediaForAcceptedItem: (ClipboardItem) -> M? = { null },
+        rollbackCreatedMedia: (M) -> Unit = {},
     ) = withContext(ioScope.coroutineContext) {
-        val dao = clipHistoryDao ?: return@withContext
+        val db = clipHistoryDb ?: return@withContext
+        val dao = db.clipboardItemDao()
         val existingAll = dao.getAll()
         val effectiveMaxNonPinned = if (prefs.clipboard.historySizeLimitEnabled.get()) {
             val currentLimit = prefs.clipboard.historySizeLimit.get()
@@ -602,16 +656,16 @@ class ClipboardManager(
             null
         }
         val plan = planClipboardRestore(existingAll, replaceTypes, items, maxNonPinnedSize = effectiveMaxNonPinned)
-        for (item in plan.itemsToClose) {
-            item.close(appContext)
-        }
-        for (type in plan.typesToDelete) {
-            dao.deleteAllFromType(type)
-        }
-        for (item in plan.itemsToInsert) {
-            onCopyMediaForAcceptedItem(item)
-            dao.insert(item)
-        }
+        executeClipboardRestore(
+            plan = plan,
+            prepareMedia = prepareMediaForAcceptedItem,
+            rollbackMedia = rollbackCreatedMedia,
+            onSetRestoring = { restoringClipboard = it },
+            runInTransaction = { block -> db.runInTransaction(block) },
+            deleteType = { type -> dao.deleteAllFromType(type) },
+            insertItem = { item -> dao.insert(item) },
+            closeObsoleteItem = { item -> item.close(appContext) },
+        )
     }
 
     /**

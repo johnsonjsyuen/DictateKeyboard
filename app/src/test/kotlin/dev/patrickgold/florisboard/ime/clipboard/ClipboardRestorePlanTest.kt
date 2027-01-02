@@ -167,4 +167,101 @@ class ClipboardRestorePlanTest : FunSpec({
         plan.itemsToInsert.shouldBeEmpty()
         plan.itemsToClose shouldContainExactly listOf(existingText)
     }
+
+    test("failed accepted-media copy rolls back newly created files without touching DB or obsolete media") {
+        val existingImage = mediaItem(1L, ItemType.IMAGE, ts = 10L)
+        val incoming1 = mediaItem(2L, ItemType.IMAGE, ts = 20L)
+        val incoming2 = mediaItem(3L, ItemType.IMAGE, ts = 30L)
+        val plan = planClipboardRestore(
+            existing = listOf(existingImage),
+            replaceTypes = setOf(ItemType.IMAGE),
+            incoming = listOf(incoming1, incoming2),
+        )
+
+        val rolledBack = mutableListOf<String>()
+        var txEntered = false
+        val deletedTypes = mutableListOf<ItemType>()
+        val inserted = mutableListOf<ClipboardItem>()
+        val closedObsolete = mutableListOf<ClipboardItem>()
+
+        val err = runCatching {
+            executeClipboardRestore(
+                plan = plan,
+                prepareMedia = { item ->
+                    if (item.creationTimestampMs == 30L) {
+                        error("disk full while copying second image")
+                    }
+                    "copied-${item.creationTimestampMs}"
+                },
+                rollbackMedia = { rolledBack.add(it) },
+                onSetRestoring = {},
+                runInTransaction = { block -> txEntered = true; block() },
+                deleteType = { deletedTypes.add(it) },
+                insertItem = { inserted.add(it) },
+                closeObsoleteItem = { closedObsolete.add(it) },
+            )
+        }.exceptionOrNull()
+
+        (err != null) shouldBe true
+        rolledBack shouldContainExactly listOf("copied-20")
+        txEntered shouldBe false
+        deletedTypes.shouldBeEmpty()
+        inserted.shouldBeEmpty()
+        closedObsolete.shouldBeEmpty()
+    }
+
+    test("multi-category restore executes deletes and inserts in one transaction while suppressing intermediate pruning") {
+        val existingVideos = (1..15).map { i -> mediaItem(i.toLong(), ItemType.VIDEO, ts = 10L + i) }
+        val existingText = textItem(20L, "old-text", ts = 500L)
+        val existingImage = mediaItem(21L, ItemType.IMAGE, ts = 600L)
+        val allExisting = existingVideos + existingText + existingImage
+        val replaceTypes = setOf(ItemType.TEXT, ItemType.IMAGE)
+
+        val reconciled = reconcileHistoryLimitForUnticked(10, allExisting, replaceTypes)
+        reconciled shouldBe 15
+        val plan = planClipboardRestore(
+            existing = allExisting,
+            replaceTypes = replaceTypes,
+            incoming = listOf(textItem(99L, "new-text", ts = 900L)),
+            maxNonPinnedSize = reconciled,
+        )
+
+        val events = mutableListOf<String>()
+        var pruningObservedDuringTx = false
+        var restoringFlag = false
+
+        executeClipboardRestore(
+            plan = plan,
+            prepareMedia = { null },
+            rollbackMedia = {},
+            onSetRestoring = { restoringFlag = it; events.add("restoring=$it") },
+            runInTransaction = { block ->
+                events.add("tx:begin")
+                block()
+                events.add("tx:commit")
+            },
+            deleteType = { type ->
+                // Simulate Room observer checking whether automatic pruning would fire mid-restore.
+                if (!restoringFlag) pruningObservedDuringTx = true
+                events.add("delete:$type")
+            },
+            insertItem = { item ->
+                if (!restoringFlag) pruningObservedDuringTx = true
+                events.add("insert:${item.type}")
+            },
+            closeObsoleteItem = { item -> events.add("close:${item.id}") },
+        )
+
+        pruningObservedDuringTx shouldBe false
+        events shouldContainExactly listOf(
+            "restoring=true",
+            "tx:begin",
+            "delete:TEXT",
+            "delete:IMAGE",
+            "tx:commit",
+            "restoring=false",
+            "close:20",
+            "close:21",
+        )
+    }
 })
