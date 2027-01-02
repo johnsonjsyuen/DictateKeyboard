@@ -97,6 +97,7 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import org.florisboard.lib.compose.stringRes
@@ -112,7 +113,11 @@ import java.io.File
  * summary is the payload, not the words.
  */
 @Composable
-fun TranscribeShareScreen(uris: List<Uri>, onClose: () -> Unit) {
+fun TranscribeShareScreen(
+    uris: List<Uri>,
+    onClose: () -> Unit,
+    onShareFileOwned: (File) -> Unit = {},
+) {
     val context = LocalContext.current
     val prefs by FlorisPreferenceStore
     val scope = rememberCoroutineScope()
@@ -278,7 +283,13 @@ fun TranscribeShareScreen(uris: List<Uri>, onClose: () -> Unit) {
         fromVideo = ImportStages.looksLikeVideo(header.displayName)
         progress = ImportProgress(ImportStage.COPY, fraction = 0f)
         val copied = withContext(Dispatchers.IO) {
-            copySharedFile(context, uri, header) { moved, total ->
+            copySharedFile(
+                context = context,
+                uri = uri,
+                header = header,
+                onTargetCreated = onShareFileOwned,
+                checkpoint = { ensureActive() },
+            ) { moved, total ->
                 report(
                     ImportProgress(
                         stage = ImportStage.COPY,
@@ -295,7 +306,7 @@ fun TranscribeShareScreen(uris: List<Uri>, onClose: () -> Unit) {
         if (!copied.second.hasAudio) {
             // The filter accepts unknown types so voice notes get through; this is where the ones
             // that are not audio stop, before a byte leaves the phone.
-            copied.first.delete()
+            runCatching { copied.first.parentFile?.deleteRecursively() }
             busy = false
             error = context.getString(R.string.dictate__import_not_audio)
             return@LaunchedEffect

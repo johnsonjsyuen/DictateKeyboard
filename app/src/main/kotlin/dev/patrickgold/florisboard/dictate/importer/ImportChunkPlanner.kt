@@ -75,6 +75,6 @@ object ImportChunkPlanner {
     private fun midpoint(before: IntRange, after: IntRange): Int {
         val gapStart = before.last + 1
         val gapEnd = after.first
-        return if (gapEnd > gapStart) (gapStart + gapEnd) / 2 else gapStart
+        return if (gapEnd > gapStart) gapStart + (gapEnd - gapStart) / 2 else gapStart
     }
 }
