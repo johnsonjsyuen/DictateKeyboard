@@ -119,10 +119,13 @@ class FlorisApplication : Application() {
 
     override fun onTrimMemory(level: Int) {
         super.onTrimMemory(level)
-        // Under memory pressure, free the on-device STT model from RAM (it can be ~100 MB up to ~700 MB).
-        // Safe mid-transcription (deferred until it finishes); the next on-device dictation rebuilds it.
+        // Under memory pressure, free the on-device STT model from RAM (it can be ~100 MB up to ~4 GB).
+        // Dispatch off the main thread so a speculative preload holding the cache monitor cannot ANR the UI;
+        // still safe mid-transcription (deferred until active users finish).
         if (level >= android.content.ComponentCallbacks2.TRIM_MEMORY_RUNNING_LOW) {
-            dev.patrickgold.florisboard.dictate.provider.LocalTranscriptionProvider.unloadCachedModel()
+            scope.launch {
+                dev.patrickgold.florisboard.dictate.provider.LocalTranscriptionProvider.unloadCachedModel()
+            }
         }
     }
 

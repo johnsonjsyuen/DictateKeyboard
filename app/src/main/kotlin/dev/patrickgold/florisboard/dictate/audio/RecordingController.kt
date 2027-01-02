@@ -55,6 +55,8 @@ class RecordingController(private val context: Context) {
     @Volatile private var longestSilentMs = 0L
     @Volatile private var recording = false
     @Volatile private var paused = false
+    private val sessionId = System.nanoTime()
+    private val sessionAudioFileName = "dictate_audio_${sessionId}.wav"
     @Volatile private var pcmBytes = 0L
     /** Peak |sample| (0..32767) seen since the last [maxAmplitude] call; drives the waveform. */
     @Volatile private var peak = 0
@@ -99,7 +101,7 @@ class RecordingController(private val context: Context) {
         require(minBuf > 0) { "AudioRecord unavailable on this device" }
         val bufferSize = minBuf * 2
         val rec = acquire(audioSource, bufferSize) ?: error("AudioRecord failed to initialize")
-        val file = File(context.cacheDir, AUDIO_FILE_NAME)
+        val file = File(context.cacheDir, sessionAudioFileName)
         val out = try {
             RandomAccessFile(file, "rw").apply {
                 setLength(0)
@@ -317,7 +319,7 @@ class RecordingController(private val context: Context) {
             old.write(wavHeader(bytes))
             old.close()
             if (bytes > 0 && base != null) {
-                val seg = File(context.cacheDir, "dictate_seg_${segmentSeq++}.wav")
+                val seg = File(context.cacheDir, "dictate_seg_${sessionId}_${segmentSeq++}.wav")
                 seg.delete()
                 if (base.renameTo(seg)) seg else null
             } else null
@@ -325,7 +327,7 @@ class RecordingController(private val context: Context) {
             null
         }
         // Reopen a fresh WAV (the base name is now free after the rename) for the continuing recording.
-        val file = File(context.cacheDir, AUDIO_FILE_NAME)
+        val file = File(context.cacheDir, sessionAudioFileName)
         raf = try {
             RandomAccessFile(file, "rw").apply {
                 setLength(0)
