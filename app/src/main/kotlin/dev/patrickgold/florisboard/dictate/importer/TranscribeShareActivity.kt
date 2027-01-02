@@ -116,21 +116,20 @@ class TranscribeShareActivity : ComponentActivity() {
 
     override fun onDestroy() {
         super.onDestroy()
-        // Finished with, one way or another: transcript read, cancelled, or backed out of. Delete
-        // only this screen's own share copy and unfinished resume record so another open share screen
-        // keeps its audio untouched. When the last screen closes, sweep any leftover cache directories.
+        // Delete this activity instance's own share copies and resume records on every destruction
+        // (including configuration changes, where the recreated activity makes its own copy), so
+        // large files are never orphaned while another share screen keeps openScreens > 0. Sweep
+        // any leftover cache directories only when the last screen finishes.
         openScreens--
-        if (isFinishing) {
-            val files = synchronized(shareFilesLock) {
-                finishedForCleanup = true
-                ownedShareFiles.toList().also { ownedShareFiles.clear() }
-            }
-            for (file in files) {
-                ImportTranscriber.clearUnfinishedFor(file)
-                runCatching { file.parentFile?.deleteRecursively() }
-            }
-            if (openScreens == 0) ImportTranscriber.clearCache(this)
+        val files = synchronized(shareFilesLock) {
+            finishedForCleanup = true
+            ownedShareFiles.toList().also { ownedShareFiles.clear() }
         }
+        for (file in files) {
+            ImportTranscriber.clearUnfinishedFor(file)
+            runCatching { file.parentFile?.deleteRecursively() }
+        }
+        if (isFinishing && openScreens == 0) ImportTranscriber.clearCache(this)
     }
 
     companion object {
